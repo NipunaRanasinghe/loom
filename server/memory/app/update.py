@@ -1020,6 +1020,8 @@ async def _land_revision(
     *,
     searchable: bool,
     high: bool,
+    pipeline: bool,
+    sends_value: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
 ) -> pg_lease.PublicationPending | None:
@@ -1031,7 +1033,16 @@ async def _land_revision(
     caller's follow-ups still run; any other failure raises."""
     if pg.enabled():
         return await _land_committed(
-            existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op
+            existing,
+            memory_row,
+            emb_rows,
+            policy,
+            ch,
+            high=high,
+            pipeline=pipeline,
+            sends_value=sends_value,
+            record=record,
+            op=op,
         )
     await _land_inserted(
         existing,
@@ -1103,6 +1114,8 @@ async def _land_committed(
     ch: Any,
     *,
     high: bool,
+    pipeline: bool,
+    sends_value: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
 ) -> pg_lease.PublicationPending | None:
@@ -1115,7 +1128,9 @@ async def _land_committed(
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
-        committed = await _commit_revision(existing, memory_row, emb_rows, policy)
+        committed = await _commit_revision(
+            existing, memory_row, emb_rows, policy, pipeline=pipeline, sends_value=sends_value
+        )
         answer.mark_committed()
         try:
             return await _publish_revision(committed)
@@ -1166,14 +1181,23 @@ async def _commit_revision(
     memory_row: dict[str, Any],
     emb_rows: list[dict[str, Any]],
     policy: dict[tuple[str, str], int] | None,
+    *,
+    pipeline: bool,
+    sends_value: bool,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
     (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
     guard ran at, owing its document (the commit decides the old vectors' retirement from
-    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a
-    policy that moved rolls the commit back and raises `ContendedBeforeCommitError`."""
+    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a policy
+    that moved rolls the commit back and raises `ContendedBeforeCommitError`. A caller's
+    revision that sends a value supersedes the key's held writes, which it would have
+    overwritten. Any other carries their base to the new head, so they commit over it as
+    they would have before it: one that keeps the value (tags or concepts alone), as an
+    unpin does, even over a redacted head, whose stored hash is not its value's; and a
+    `pipeline`'s, which nobody asked for."""
     from server.memory.app import pg_admission
 
+    supersedes = sends_value and not pipeline
     owed = pg_memory.SEARCH_DOC if emb_rows else 0
     try:
         committed = await pg_publish.commit(
@@ -1184,6 +1208,8 @@ async def _commit_revision(
                 recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}),
             ),
             documents=emb_rows,
+            carry_held=not supersedes,
+            supersedes_held=[identity_key(memory_row)] if supersedes else [],
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
         raise ContendedBeforeCommitError(
@@ -1344,7 +1370,6 @@ async def _write_revision(
         attested=attested,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
-    revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
@@ -1354,7 +1379,7 @@ async def _write_revision(
         value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
         version=new_version,
         updated_at=memory_repo.written_now(),
-        run_id=revision_run_id,
+        run_id=_revision_run_id(input, existing),
         **app_provenance.revision_authorship(existing, pipeline),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),
@@ -1390,8 +1415,7 @@ async def _write_revision(
     )
     if pipeline:
         _refuse_unsettled(conflict_result, mark, owed_ok=owed_ok)
-    # If searchable, prepare the embedding row too. The authority commits the
-    # memory row before publishing its embedding, as memory.set does.
+    # If searchable, the embedding row: the memory row commits first, as in memory.set.
     emb_rows = (
         [
             _update_embedding_row(
@@ -1415,6 +1439,8 @@ async def _write_revision(
         ch,
         searchable=searchable,
         high=sensitivity == "high",
+        pipeline=pipeline,
+        sends_value=input.value is not None,
         record=functools.partial(
             _record_revision,
             memory_row,

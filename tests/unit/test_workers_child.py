@@ -606,6 +606,26 @@ async def test_the_child_adopts_the_runtime_overrides_before_its_workers_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+async def test_the_child_starts_the_token_state_the_held_admission_reads(monkeypatch) -> None:
+    """The child's services include the token state the held-write admission's claims
+    check reads, started where that worker runs (`worker_main._start_token_state`)."""
+    from server import worker_main
+
+    token_state = asyncio.create_task(asyncio.sleep(3600), name="token-state")
+
+    async def _start_token_state() -> list[asyncio.Task[None]]:
+        return [token_state]
+
+    monkeypatch.setattr(worker_main, "_start_token_state", _start_token_state)
+    tasks = await worker_main._start_services(object())
+    try:
+        assert token_state in tasks
+    finally:
+        await _stop([*tasks, token_state])
+
+
+@pytest.mark.asyncio
 async def test_the_child_tags_its_boot_reads_and_its_tracker_loop(monkeypatch, child_stubs) -> None:
     """Its boot reads and its tracker-registry loop run where no request or pass
     tag reaches; each carries its own, and the caller's context keeps none."""

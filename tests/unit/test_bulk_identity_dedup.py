@@ -622,7 +622,11 @@ async def test_under_postgres_the_lookup_holds_a_deleted_head_apart_from_the_liv
         rows = [_head("live"), _head("gone", tombstoned_at=datetime(2026, 1, 2))]
         return {k: r for k in keys for r in rows if r.memory_key == k[5]}
 
+    async def _held_keys(*_: Any) -> set[str]:
+        return set()  # no write is held to these keys
+
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.pg_held.held_keys", _held_keys)
     monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _heads)
     inp = _input("live")
     inp.entries.append(_BulkSetEntry(memory_key="gone", memory_type="semantic", value="back"))

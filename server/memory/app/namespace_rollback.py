@@ -16,7 +16,7 @@ import server.memory.store as store
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
@@ -24,7 +24,7 @@ from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_memory
+from server.memory.store import pg_held, pg_memory
 from server.memory.store.rows import stored_value_text
 
 log = logging.getLogger(__name__)
@@ -156,6 +156,30 @@ def _reinstate_row(
     return store.build_memory_version_row(
         historical, version=store.version_over(head), updated_at=updated_at, **kept
     )
+
+
+async def refuse_held(org: str, namespace: str, memory_keys: list[str] | None) -> None:
+    """Under Postgres, refuse a rollback while writes held in the namespace (to `memory_keys`;
+    None or empty: any key) wait for their verdict: admitted after the rollback, one would
+    land over the heads the rollback returns to. Once admitted, it is a commit the plan reads
+    (storage-authority.md#held-writes). The refusal names their first keys: a write held
+    while its embedder is unreachable waits until it answers, and a rollback that leaves its
+    key out applies meanwhile."""
+    if not pg.enabled():
+        return
+    waiting = await pg_held.undecided(org, namespace, memory_keys)
+    if waiting:
+        limit = 20  # not a setting: enough keys to act on, not the whole table
+        keys = await pg_held.undecided_keys(org, namespace, memory_keys, limit)
+        raise PreconditionFailedError(
+            f"{waiting} write(s) held in {org}/{namespace} wait for their admission (up to "
+            f"{limit} of their keys in held_keys): send the rollback again once they are "
+            "decided, and it undoes the admitted ones with the other commits since as_of. To "
+            "roll back first, leave those keys out of memory_keys",
+            reason="held_writes",
+            held_writes=waiting,
+            held_keys=keys,
+        )
 
 
 async def apply_rollback(

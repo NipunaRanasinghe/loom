@@ -15247,6 +15247,7 @@ class ErasureExportOutput(TypedDict, total=False):
     conversation_threads: Required["ErasureExportSection"]
     agent_events: Required["ErasureExportSection"]
     audit_log: Required["ErasureExportSection"]
+    held_writes: NotRequired[Optional["ErasureExportSection"]]
 
 
 class ErasureExportSection(TypedDict, total=False):

@@ -521,6 +521,10 @@ class PreconditionFailedError(LoomServerError):
     document changed since the preview: show the person's documents again and preview
     again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
     erased people out of later syncs: remove entries no longer needed, then erase again.
+    `namespace.rollback` answers an apply with `reason: "held_writes"` while writes held to
+    its keys wait for their admission, with their count in `held_writes` and up to 20 of
+    their keys in `held_keys`: send it again once they are decided, or leave those keys
+    out of `memory_keys`.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

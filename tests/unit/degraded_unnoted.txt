@@ -477,6 +477,11 @@ server/memory/app/handlers.py::_retire_derived::3                               
 server/memory/app/handlers.py::_retire_derived::4                                      write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
 server/memory/app/handlers.py::handle_memory_touch::1                                  write
+server/memory/app/held_admission.py::_admit_within::1                                  logged_only_nonanswer  # the held_admission worker's pass: a write whose admission fails stays held for a later pass
+server/memory/app/held_admission.py::_admit_within::timeout::1                         deadline  # the admission's own budget: the write waits, keeping its lease, with no attempt
+server/memory/app/held_admission.py::_judge_and_replay::1                              fail_closed  # a claims check that cannot be read defers the write and never admits it
+server/memory/app/held_admission.py::_replay::1                                        logged_only_nonanswer  # the held_admission worker's pass: a replay that failed before its commit records its verdict (`_failed`); one whose commit may have landed is `admit`'s to read back
+server/memory/app/held_admission.py::admit::1                                          logged_only_nonanswer  # the held_admission worker's pass: a commit that may have landed is read back, and otherwise the error is raised
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write

@@ -167,6 +167,8 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
                 return []
             if sql == pg_memory._JUDGE:
                 return [{**head, "row": head, "seq": 5, "generations": [5]}]
+            if sql == pg_memory._LOCK_GENERATIONS:  # a status change at the head's value carries
+                return [{"org": o, "scope": n, "generation": 5} for o, n in zip(*args, strict=True)]
             wrote.append((sql, args))
             return [{"written": True, "idempotency_held": False, "org": None}]
 

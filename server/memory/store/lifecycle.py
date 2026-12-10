@@ -1457,7 +1457,8 @@ async def _tombstone_heads(
     """`bulk_tombstone_scope` under the Postgres authority: a tombstone version of every
     unlocked live head in scope, a page at a time in key order, each page committed
     with its heads rechecked (a lock since leaves its key alone; any other change reads the
-    page again) and announced.
+    page again) and announced. A tombstone carries no held write's base (`supersedes_held`),
+    so a write held to its key is superseded at its admission.
     Each tombstone retires its key's vectors at its own version, so a search document
     a writer still owes, at an older version, lands under it. Returns (memory rows,
     vector rows) tombstoned and the locked heads left."""
@@ -1484,6 +1485,7 @@ async def _tombstone_heads(
                     rows,
                     refuse_values=True,
                     admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
+                    supersedes_held=[identity_key(r) for r in rows],
                 )
             except pg_memory.HeadMoved:
                 rereads += 1

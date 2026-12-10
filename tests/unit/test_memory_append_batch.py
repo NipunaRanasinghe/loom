@@ -17,7 +17,7 @@ from server.core.pg import PostgresUnavailableError
 from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryAppendBatchInput
 from server.memory.app import blacklist_guard, bulk_rows, bulk_set
-from server.memory.store import identity_key, pg_memory, pg_publish
+from server.memory.store import identity_key, pg_held, pg_memory, pg_publish
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
@@ -87,6 +87,7 @@ class _Authority:
             AsyncMock(side_effect=AssertionError("entity lookup")),
         )
         monkeypatch.setattr(pg_memory, "capture", AsyncMock(return_value=({}, 0)))
+        monkeypatch.setattr(pg_held, "held_keys", AsyncMock(return_value=set()))
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", self.read_heads)
         monkeypatch.setattr(blacklist_guard, "find_match", self.find_match)
         monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
@@ -119,10 +120,12 @@ class _Authority:
         admission: pg_memory.Admission,
         idempotent: bool,
         documents: list[dict[str, Any]],
+        supersedes_held: list[Any],
     ) -> pg_memory.Committed:
         self.commit_attempts += 1
         assert idempotent
         assert not documents  # an episodic append embeds nothing to stage
+        assert supersedes_held == [identity_key(row) for row in rows]  # a caller's write
         assert admission.recheck is not None
         for row in rows:
             key = identity_key(row)

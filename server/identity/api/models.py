@@ -918,6 +918,14 @@ class NamespaceRollbackInput(BaseModel):
     regenerated from the reinstated heads by the embedding worker. Defaults
     to a dry run that reports the plan; set `dry_run=false` to apply.
     Refuses an `as_of` older than the namespace's history or in the future.
+    Under the Postgres memory authority an apply answers 409
+    PRECONDITION_FAILED (`reason: "held_writes"`) while writes held in the
+    namespace, to `memory_keys` when it names any, wait for their
+    admission: `held_writes` says how many and `held_keys` names up to 20
+    of their keys. Send it again once they are decided, and it undoes
+    those admitted with the other commits since `as_of`. A write held
+    while its embedder is unreachable waits until it answers; to roll back
+    before then, leave its key out of `memory_keys`.
     """
 
     org: str

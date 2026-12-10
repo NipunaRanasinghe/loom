@@ -172,6 +172,29 @@ async def export_memory_heads(
     return out
 
 
+async def export_held_writes(
+    org: str, scope_type: str, scope_value: str, *, limit: int, shown: Shown = _EVERY
+) -> list[dict[str, Any]]:
+    """The writes the Postgres authority holds or held in scope with their verdicts: a
+    write still held keeps its request (the value it would write), a decided one only
+    its verdict. Returns +1 row beyond the requested limit."""
+    if pg.unstorable((org, scope_value)):
+        return []
+    column = "user_id" if scope_type == "user_id" else "namespace"
+    shown_sql, shown_args = shown.pg_clause(4)
+    rows = await pg.fetch(
+        "SELECT held_id::text AS held_id, namespace, agent, user_id, session_id, memory_key, "
+        "operation, request, content_sha256, reason, held_at, verdict, verdict_at, revision, "
+        f"detail FROM loom.memory_held_writes WHERE org = $1 AND {column} = $2{shown_sql} "
+        "ORDER BY held_at LIMIT $3",
+        org,
+        scope_value,
+        int(limit),
+        *shown_args,
+    )
+    return [dict(r) for r in rows]
+
+
 async def export_knowledge(
     org: str,
     scope_type: str,

@@ -336,11 +336,12 @@ the publish revision brings that strategy back too: follow it the same way. Then
   opens: they are not rewritten, and expire within minutes; the check names when the last
   one does. A value it lists as opening with neither root was lost before this rotation:
   enter it again. A held write it lists as opening with neither root is refused at its
-  admission, and its writer sends it again. Without `secrets.jwtSecretPrevious`, the stored
-  credentials stop opening: enter them again. Neither the reseal nor its check reaches a
-  tracker feed's token or API key, which is kept in the team's own record database: a
-  successful `loom tracker-feed sync` turn seals it again, so let one finish for every feed
-  repository with a sealed credential before removing the previous root.
+  admission while auth is required, and its writer sends it again. Without
+  `secrets.jwtSecretPrevious`, the stored credentials stop opening: enter them again.
+  Neither the reseal nor its check reaches a tracker feed's token or API key, which is kept
+  in the team's own record database: a successful `loom tracker-feed sync` turn seals it
+  again, so let one finish for every feed repository with a sealed credential before
+  removing the previous root.
   If the old root leaked, also rotate the signing keys and retire the old kids
   ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
 - **New embedding model:** run `loom reembed` in a pod

@@ -734,3 +734,43 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
     assert out.updated
     [row] = _audit_rows(ch)
     assert row["actor"] == (trust.actor_for("bob", is_service_account=False) if token else "-")
+
+
+@pytest.mark.parametrize("op", ["memory.update_by_id", "memory.update", "pipeline", "tags"])
+async def test_a_revision_tells_its_landing_whether_it_is_a_pipelines_and_sends_a_value(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A caller's revision lands as its own, so under Postgres one that sends a value
+    supersedes the writes held to its key; one of its tags alone and `revise_as_pipeline`'s,
+    which nobody asked for, carry them (`update._commit_revision`)."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    land = update_mod._land_revision
+    landed: list[tuple[bool, bool]] = []
+
+    async def _land(*args: Any, pipeline: bool, sends_value: bool, **kw: Any) -> Any:
+        landed.append((pipeline, sends_value))
+        return await land(*args, pipeline=pipeline, sends_value=sends_value, **kw)
+
+    monkeypatch.setattr(update_mod, "_land_revision", _land)
+    old, new = "Deploys happen on Tuesday", "Deploys happen on Thursday"
+    wired([_cand(_ID_A)], _row(value=old))
+    if op == "pipeline":
+        sha = served_content_sha256(old)
+        out = await update_mod.revise_as_pipeline(
+            "test", "personal", _ID_A, new, if_match_sha256=sha, if_match_files=[]
+        )
+    elif op == "memory.update":
+        out = await update_mod.handle_memory_update(
+            MemoryUpdateInput(org="test", namespace="personal", memory_key="deploy_day", value=new)
+        )
+    elif op == "tags":
+        out = await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, tags=["deploys"])
+        )
+    else:
+        out = await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value=new)
+        )
+    assert out.updated
+    assert landed == [(op == "pipeline", op != "tags")]

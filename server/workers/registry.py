@@ -398,6 +398,26 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
+    # Commits the writes the Postgres authority held, or records why not. A pass's deadline
+    # is the lease, so a longer lease gives a slow admission more time.
+    _Worker(
+        "held_admission",
+        "server.memory.workers.held_admission",
+        "pg_held_admission_enabled",
+        "pg_held_admission_interval_seconds",
+        idle_interval="pg_held_admission_idle_interval_seconds",
+        max_pass_setting="pg_held_admission_lease_seconds",
+        runs_under="postgres",
+    ),
+    # Always on under the Postgres authority: deletes the held writes an ended erasure
+    # covers and the verdicts past their retention.
+    _Worker(
+        "held_erasure_sweep",
+        "server.memory.workers.held_erasure_sweep",
+        None,
+        "pg_held_erasure_sweep_interval_seconds",
+        runs_under="postgres",
+    ),
     # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
     # ahead, and the drop of those past its horizon. Every 10 s, which is how soon a
     # partition whose lock was refused is tried again.
@@ -1270,6 +1290,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
+    "held_erasure_sweep": (
+        "finishes erasures their writers asked for on held writes: deletes them and refuses"
+        " their text, as erasure_recovery's steps do; deletes old verdicts by age"
+    ),
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
@@ -1284,6 +1308,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "erasure_reclaim": _picks(
         "server.erasure.store.ledger.unstamped_completed",
         "server.erasure.app.storage_clear.stamp",
+    ),
+    "held_admission": _picks(
+        "server.memory.store.pg_held_admission.lease_batch",
+        "server.memory.app.held_admission.admit_batch",
     ),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
@@ -1509,6 +1537,9 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
+    "server.memory.store.pg_held_admission.RELEASE": "ends leases `lease_batch` took",
+    "server.memory.store.pg_held_admission.SWEEP_VERDICTS": "deletes old verdicts",
+    "server.memory.store.pg_held_admission.sweep_erased": "deletes writes an erasure covers",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",

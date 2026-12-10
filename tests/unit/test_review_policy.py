@@ -9,6 +9,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -412,6 +413,7 @@ class _Commit:
         self.moved = moved
         self.order: list[str] = []
         self.kwargs: dict[str, Any] = {}
+        self.committed = SimpleNamespace(admitted_held=False)
 
     async def policy_generations(self, org: str) -> dict[tuple[str, str], int]:
         self.order.append("generations")
@@ -421,12 +423,12 @@ class _Commit:
         self.order.append("rules")
         return dict(ON) if review_gate.orgs_asked(rows, writer=writer) else {}
 
-    async def commit_versions(self, rows: Any, audits: Any, **kwargs: Any) -> str:
+    async def commit_versions(self, rows: Any, audits: Any, **kwargs: Any) -> SimpleNamespace:
         self.order.append("commit")
         self.kwargs = kwargs
         if self.moved is not None:
             raise pg_memory.AdmissionMoved(self.moved)
-        return "committed"
+        return self.committed
 
 
 @asynccontextmanager
@@ -449,7 +451,7 @@ async def test_a_postgres_commit_holds_the_policy_generations_from_before_the_ru
     between would move nothing the commit holds), or when the commit is not handed the
     writer and the rules."""
     async with _committing(monkeypatch, BOT) as fake:
-        assert await pg_publish.commit([_new()]) == "committed"
+        assert await pg_publish.commit([_new()]) is fake.committed
     assert fake.order == ["generations", "rules", "commit"]
     assert fake.kwargs["writer"] == BOT and fake.kwargs["rules"] == ON
     assert fake.kwargs["admission"].generations == {("", "*"): 3, ("o", "*"): 5}

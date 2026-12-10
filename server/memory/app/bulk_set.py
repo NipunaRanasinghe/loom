@@ -103,7 +103,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
-from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
+from server.memory.store import identity_key, pg_held, pg_memory, pg_publish, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -155,6 +155,12 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     import server.memory.store as memory_repo
 
     try:
+        if pg.enabled():
+            # Before the heads: a write held to a key and admitted since is in that read.
+            state.held_write_keys = await pg_held.held_keys(
+                (input.org, input.namespace, input.agent, input.user_id, input.session_id),
+                [entry.memory_key for entry in input.entries],
+            )
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
         # Postgres a deleted head comes in the same read: a write goes above it too.
@@ -906,6 +912,7 @@ async def _commit_batch(
                 admission=admission,
                 idempotent=True,
                 documents=state.embedding_rows,
+                supersedes_held=[identity_key(r) for r in state.memory_rows],
             )
             break
         except AdmissionMoved as moved:

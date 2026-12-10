@@ -74,6 +74,10 @@ async def handle_namespace_rollback(
     # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
     version_at = record_bound_ns(as_of)
 
+    if not input.dry_run:
+        # Before the plan's barrier: a write decided before this read is a commit the plan
+        # reads, or none, and one held after it runs beside the rollback, as a commit does.
+        await memory_rollback.refuse_held(input.org, input.namespace, input.memory_keys)
     # A key written just before is planned too. A rollback that applies also waits for the
     # search documents: each stub keeps the resolver mark of the vector row it replaces.
     await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
