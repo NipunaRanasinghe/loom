@@ -3033,6 +3033,15 @@ class MemoryOps:
             "_ops.MemoryHealthOutput", await self._agent.call("memory.health", body, **options)
         )
 
+    async def held_status(
+        self, body: _ops.MemoryHeldStatusBody | None = None, /, **options: Any
+    ) -> _ops.MemoryHeldStatusOutput:
+        """`memory.held_status`."""
+        return cast(
+            "_ops.MemoryHeldStatusOutput",
+            await self._agent.call("memory.held_status", body, **options),
+        )
+
     async def history(
         self, body: _ops.MemoryHistoryBody | None = None, /, **options: Any
     ) -> _ops.MemoryHistoryOutput:

@@ -18,8 +18,8 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -35,7 +35,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, review_gate
+from server.memory.store import pg_held, pg_memory, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -77,6 +77,36 @@ class WriterNotWired(RuntimeError):
 # Who the request writes as (`server.memory.app.provenance.writer_actor`): the store
 # cannot read the request's token, so `server.wiring.wire` installs it (`use_writer`).
 _writer: Callable[[], str] | None = None
+
+
+@dataclass
+class _Watch:
+    committed: bool = False
+
+
+# Whether a commit landed while an op watches (`watching`): a write that committed is never
+# held, whatever fails after its commit, nor is one no op watches. A shared cell, so a
+# commit made in a task the op started is seen too.
+_watch: contextvars.ContextVar[_Watch | None] = contextvars.ContextVar(
+    "loom_pg_commit_watch", default=None
+)
+
+
+@contextlib.contextmanager
+def watching() -> Iterator[None]:
+    """Note whether a commit is made inside, for `committed`."""
+    token = _watch.set(_Watch())
+    try:
+        yield
+    finally:
+        _watch.reset(token)
+
+
+def committed() -> bool:
+    """Whether a commit landed inside the innermost `watching`, or may have: outside any,
+    a commit would not be seen, so the answer is yes and nothing is held."""
+    watch = _watch.get()
+    return watch is None or watch.committed
 
 
 def use_writer(writer: Callable[[], str]) -> None:
@@ -126,6 +156,7 @@ async def commit(
     follow_ups: bool = False,
     refuse_values: bool = False,
     caused: Sequence[jobs.Spec] = (),
+    forget_held: pg_held.HeldForget | None = None,
 ) -> Committed:
     """The commit; the lanes publish it, and `publish` waits for them. `idempotent`: these
     are the op's own rows, which the request's idempotency key records as committed
@@ -134,6 +165,8 @@ async def commit(
     `follow_ups`: the writer makes ClickHouse writes of its own under the commit's lease,
     and then hands the deliveries over (`hand_over`). `caused`: the jobs the rows cause,
     enqueued in the commit.
+    `forget_held`: the held writes a memory.delete supersedes, kept only when a read made
+    here, before the transaction, finds one held to the key (`pg_held.held_to_forget`).
 
     A batch the namespace review rule judges holds its organisation's policy generations
     from before the read of the rule to the commit. A rule turned on in between moves
@@ -158,8 +191,9 @@ async def commit(
     if added:
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    forget_held = await pg_held.held_to_forget(forget_held)
     try:
-        return await pg_memory.commit_versions(
+        done = await pg_memory.commit_versions(
             rows,
             # the caller, never the earlier writer a copy carries
             [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
@@ -173,6 +207,7 @@ async def commit(
             follow_ups=follow_ups,
             refuse_values=refuse_values,
             caused=caused,
+            forget_held=forget_held,
         )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
@@ -181,6 +216,10 @@ async def commit(
                 "the review policy changed while the write was checked"
             ) from None
         raise
+    watch = _watch.get()
+    if watch is not None:
+        watch.committed = True
+    return done
 
 
 # What a read of ClickHouse sees of a commit, which its writer waits for: all it owes

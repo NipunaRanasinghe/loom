@@ -51,7 +51,7 @@ from server.knowledge.app import removal_requests
 from server.memory.api.models_crud import MemoryRedactOutput, MemoryUpdateByIdOutput
 from server.memory.api.models_decision import DecisionReviewOutput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import apply_everywhere, curation, decision_review
+from server.memory.app import apply_everywhere, curation, decision_review, held_writes
 from server.memory.app import blacklist as blacklist_app
 from server.memory.app import handlers as memory_handlers
 from server.memory.app import update as memory_update
@@ -86,6 +86,7 @@ from tests.unit.test_ledger_row_handler_namespace import (
 _TEXT = "text-canary"
 _PATTERN = "p1"
 _ERASURE = "e1"
+_HELD = "h1"
 _REPO = "acme/app"
 _RULE = "no-calls-here"
 # A count is never below zero, so a `forbid` rule on this leaf denies every call it
@@ -199,8 +200,8 @@ class _Answer:
 @dataclasses.dataclass
 class _Served:
     """The ops behind both transports with their own handlers, over stand-in stores:
-    namespace `holder` holds `held` under `_MID`, a pattern, an erasure and a version, and
-    is the trunk of the repository `_REPO`."""
+    namespace `holder` holds `held` under `_MID`, a pattern, an erasure, a held write and a
+    version, and is the trunk of the repository `_REPO`."""
 
     wired: Transports
     rows: list[Any]  # the ledger rows the transports filed
@@ -274,6 +275,10 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     async def _swept(*, namespace: str, scope: str, pattern_id: str, **_: Any) -> SweepResult:
         out.reached.append(f"swept namespace {namespace} scope {scope}")
         return SweepResult(pattern_id, 3, 3, False)
+
+    async def _held_write(_org: str, held_id: str) -> dict[str, Any] | None:
+        held = {"namespace": out.holder, "user_id": "-", "session_id": "-"}
+        return held if held_id == _HELD else None
 
     async def _erasure(erasure_id: str) -> dict[str, Any] | None:
         scope_type, scope_value = out.erased or ("namespace", out.holder)
@@ -367,6 +372,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(erasure_handlers, "_scope_for_reader", _scope_shown)
     monkeypatch.setattr(erasure_handlers, "_hold_fields", _no_holds)
     monkeypatch.setattr(erasure_handlers, "_sources_left", reaches("sources", ([], False)))
+    # Held writes are Postgres's: the handler reads one only under its authority.
+    monkeypatch.setattr(held_writes, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(held_writes.pg_held, "status", _held_write)
     monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)
     monkeypatch.setattr("server.memory.app.instructions.instruction_refs_of", reaches("refs", []))
     monkeypatch.setattr(memory_handlers, "upstream_changes", _nothing_upstream)
@@ -421,6 +429,7 @@ _CALLS: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
     "memory.get_by_id": ("memory.get_by_id", _BY_ID, {}),
     "memory.get_by_id at another time": ("memory.get_by_id", {**_BY_ID, "known_as_of": _THEN}, {}),
     "erasure.status": ("erasure.status", {"erasure_id": _ERASURE}, {}),
+    "memory.held_status": ("memory.held_status", {"org": "o", "held_id": _HELD}, {}),
     "code.why": ("code.why", {**_FILE, "start_line": 1, "end_line": 2}, {}),
     "code.catch_up": ("code.catch_up", _FILE, {}),
     "code.draft_targets": ("code.draft_targets", _FILE, {}),
@@ -647,13 +656,19 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
     assert rules.decisions == []
 
 
-_UNHELD_IDS = {"memory_id": _UNHELD, "pattern_id": "p0", "erasure_id": "e0", "repo": "acme/none"}
+_UNHELD_IDS = {
+    "memory_id": _UNHELD,
+    "pattern_id": "p0",
+    "erasure_id": "e0",
+    "held_id": "h0",
+    "repo": "acme/none",
+}
 
 
 def _without_ids(answer: _Answer) -> tuple[bool, int | None, str]:
     """The answer, but for the id the call named."""
     said = json.dumps(answer.body, sort_keys=True, default=str)
-    for named in (_MID, _PATTERN, _ERASURE, _REPO, *_UNHELD_IDS.values()):
+    for named in (_MID, _PATTERN, _ERASURE, _HELD, _REPO, *_UNHELD_IDS.values()):
         said = said.replace(f'"{named}"', '"<id>"').replace(f"'{named}'", "'<id>'")
         said = said.replace(f" {named} ", " <id> ")  # a repository, named in a sentence
     return answer.refused, answer.status, said

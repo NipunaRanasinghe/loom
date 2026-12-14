@@ -137,7 +137,8 @@ class Batch:
 
 # In the order the job walks them: the deliveries first, each one's lease and audit row left
 # behind (`delete_pg_batch`), then the revisions an older build wrote, which hold the audit
-# row of a delivery that points at no journal row.
+# row of a delivery that points at no journal row. A new table goes last: a running
+# deletion's cursor is a position in this list.
 PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.memory_deliveries", (("namespace", "text"), ("seq", "bigint")), leased=True),
     Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint"))),
@@ -306,6 +307,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
+    Batch("loom.memory_held_writes", (("held_id", "uuid"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

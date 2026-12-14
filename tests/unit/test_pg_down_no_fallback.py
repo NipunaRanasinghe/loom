@@ -120,6 +120,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.outcome": ("memory.outcome", {**_KEY, "outcome": "positive"}),
     "memory.get": ("memory.get", _KEY),
     "memory.get_by_id": ("memory.get_by_id", {"org": "o", "memory_id": _ID}),
+    "memory.held_status": ("memory.held_status", {"org": "o", "held_id": _ID}),
     "memory.bulk_get": ("memory.bulk_get", {**_IDENT, "memory_keys": ["k"]}),
     "memory.history": ("memory.history", _KEY),
     "memory.provenance": ("memory.provenance", _KEY),

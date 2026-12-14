@@ -366,6 +366,7 @@ OpName = Literal[
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -914,6 +915,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -4983,6 +4985,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "memory.held_status": OpSpec(
+        "memory.held_status",
+        "MemoryHeldStatusInput",
+        "MemoryHeldStatusBody",
+        "MemoryHeldStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        50,
         False,
         True,
     ),
@@ -23972,6 +23986,7 @@ class MemoryGetOutput(TypedDict, total=False):
     next: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
+    held_version: NotRequired[Optional["HeldVersion"]]
     memory_id: NotRequired[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     memory_type: NotRequired[Optional[str]]
@@ -24038,6 +24053,15 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class HeldVersion(TypedDict, total=False):
+    'A write to the key still held for its admission (`admission: "held"`).'
+
+    held_id: Required[str]
+    held_at: Required[str]  # date-time as ISO-8601 text
+    content_sha256: NotRequired[str]
+    operation: NotRequired[str]
 
 
 class EventRef(TypedDict, total=False):
@@ -25802,6 +25826,40 @@ class MemoryHealthIdentity(TypedDict, total=False):
     swept_at: NotRequired[Optional[str]]
 
 
+class MemoryHeldStatusInput(TypedDict, total=False):
+    "What became of a held memory write: still held, or its admission's verdict."
+
+    org: Required[str]
+    held_id: Required[str]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+
+
+class MemoryHeldStatusBody(TypedDict, total=False):
+    "What became of a held memory write: still held, or its admission's verdict."
+
+    org: NotRequired[str]
+    held_id: Required[str]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+
+
+class MemoryHeldStatusOutput(TypedDict, total=False):
+    found: Required[bool]
+    held_id: NotRequired[str]
+    status: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: NotRequired[str]
+    operation: NotRequired[str]
+    content_sha256: NotRequired[str]
+    reason: NotRequired[str]
+    held_at: NotRequired[Optional[str]]
+    decided_at: NotRequired[Optional[str]]
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    detail: NotRequired[str]
+
+
 class MemoryHistoryInput(TypedDict, total=False):
     "Enumerate the version history of one memory_key. Returns rows"
 
@@ -27044,6 +27102,8 @@ class MemorySetOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     advisories: NotRequired[list[str]]
     chunks_written: NotRequired[int]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):
@@ -28905,6 +28965,8 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):

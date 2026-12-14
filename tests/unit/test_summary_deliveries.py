@@ -267,6 +267,12 @@ class _PageConn:
         self.log.append(("sql", sql))
         return {"n": 1, "live": 1, "old_revisions": 0, "left_s": [2.0]}
 
+    async def cursor(self, sql: str, *args: Any) -> AsyncIterator[Any]:
+        """No held write in the scope (`steps_pg._erase_held`)."""
+        self.log.append(("sql", sql))
+        for row in ():
+            yield row
+
 
 async def _one_page(
     monkeypatch: pytest.MonkeyPatch,

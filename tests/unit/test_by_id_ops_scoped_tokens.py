@@ -6,13 +6,13 @@ reads (`audit.list`, `erasure.list`), whose handlers scope the statement, and
 `code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
 `repo` names a repository whose code namespace their handler authorizes.
 
-`memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
-and `blacklist.remove` carry no `namespace` field: the id names the row, and
-the handler finds the row's namespace and checks it (`row_in_scope`);
-`memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone. The transport's
-gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
-handler runs — these are the ops the MCP core
+`memory.get_by_id`, `memory.update_by_id`, `memory.held_status`,
+`memory.redact`, `erasure.status` and `blacklist.remove` carry no `namespace`
+field: the id names the row, and the handler finds the row's namespace and
+checks it (`row_in_scope`); `memory.apply_everywhere` and `memory.verify` read
+their `namespace` only with a key, and `decision.review` names a decision by id
+alone. The transport's gate must not answer a scoped (ns_roles) token
+IDENTITY_INCOMPLETE before the handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
 scoped token must reach the handler, and the
 handler's check must stay the only thing that decides: a token scoped to
@@ -59,6 +59,7 @@ _ROW_SCOPED = [
     "knowledge.source.worker.claim",
     "memory.apply_everywhere",
     "memory.get_by_id",
+    "memory.held_status",
     "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.redact",
@@ -226,13 +227,16 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "readable_repository",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises, and
-    # decision.review where it finds the decision its id names.
+    # decision.review where it finds the decision its id names, and memory.update_by_id in
+    # the write path its op handler wraps (holding what it can).
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
+        "memory.update_by_id": update_mod.handle_memory_update_by_id,
     }
+    assert _op("memory.update_by_id").handler is update_mod.handle_memory_update_by_id_op
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
         assert any(g in src for g in gates), name

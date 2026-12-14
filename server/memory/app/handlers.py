@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.code.app.member_writes import assert_own_row
+from server.code.app.member_writes import admitted_as_code_member, assert_own_row
 from server.core import pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -34,6 +34,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
     CodeLink,
+    HeldVersion,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -80,13 +81,15 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks
+from server.memory.store import key_write_lock, pg_delete_checks, pg_held
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
+from server.memory.store.pg_held import HeldForget, HeldKey
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
+    identity_key,
     key_in_namespace,
     next_version,
     row_field,
@@ -600,7 +603,15 @@ async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
     return await memory_repo.get_many_by_keys(wide, keys, scope=request_scope())
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """The `memory.get` op: the read, with the key's newest held write (`held_version`)
+    when the answer shows it, which an in-process reader does not read."""
+    return await handle_memory_get(input, with_held_version=True)
+
+
+async def handle_memory_get(
+    input: MemoryGetInput, *, with_held_version: bool = False
+) -> MemoryGetOutput:
     from server.operations import read_projection
 
     input = _within_read_scope(input)
@@ -631,14 +642,48 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         return out
     from server.core.ch import own_write_reads
 
+    shown = keep is None or "held_version" in keep
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input)
+    # After the read, not beside it, so a get holds one pooled connection at a time. A
+    # `chunk:` key is answered from the chunk plane, which holds no write.
+    if with_held_version and shown and pg.enabled() and not input.memory_key.startswith("chunk:"):
+        out.held_version = await _held_version(input)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def _held_version(input: MemoryGetInput) -> HeldVersion | None:
+    """The newest write to the key held under the reader's user, any agent's, in the
+    sessions a delete of the key forgets (`_own_session`)."""
+    key = HeldKey(input.org, input.namespace, input.memory_key, input.user_id, _own_session())
+    held = await pg_held.newest_held(key)
+    return None if held is None else HeldVersion(**held)
+
+
+def _own_session() -> str | None:
+    """The session a token that reads only its own session reads; None for any other
+    reader, which reads the user's head in every session."""
+    scope = request_scope()
+    return scope.session_id if scope.scope == "own_session" else None
+
+
+async def _forget_held_without_head(key: HeldKey) -> None:
+    """A delete that named no version and found no head forgets the writes held to its key
+    (`pg_held.forget`)."""
+    if not pg.enabled():
+        return
+    await pg_held.forget(key, actor=_member_actor())
+
+
+def _member_actor() -> str | None:
+    """The deleter's actor under the code namespaces' member rule, which deletes only the
+    member's own rows and so only its own held writes; None for any other deleter."""
+    return writer_actor() if admitted_as_code_member() else None
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:
@@ -944,10 +989,16 @@ async def handle_memory_delete(
         existing = await memory_repo.get_by_key(
             identity, input.memory_key, fresh=True, strong=True, scope=delete_scope
         )
+    # Whether it deletes the key as such, whose held writes go too (`HeldForget`).
+    deletes_key = identity.agent == "*"
+    # The held writes to the key, in the sessions the lookups read: one only for a token
+    # reading its own session.
+    key = HeldKey(input.org, input.namespace, input.memory_key, input.user_id, _own_session())
     if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
         # miss would read as success. Look namespace-wide.
+        deletes_key = True
         wide = memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -962,20 +1013,25 @@ async def handle_memory_delete(
             existing = None  # the wide form ignores user_id; another user's row is not ours
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
-        held = (
-            ""
-            if expected_version is not None
-            else await _held_by_another_user(identity, input.memory_key)
-        )
-        return _nothing_deleted(input.user_id, held)
+        elsewhere = ""
+        if expected_version is None:  # a versioned delete names that row alone
+            await _forget_held_without_head(key)
+            elsewhere = await _held_by_another_user(identity, input.memory_key)
+        return _nothing_deleted(input.user_id, elsewhere)
     if expected_version is not None:
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    # A versioned delete names that row alone, and supersedes no held write.
+    forget = None
+    if expected_version is None:
+        forget = HeldForget(
+            head=identity_key(existing), key=key if deletes_key else None, actor=_member_actor()
+        )
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
+    await _write_tombstone_row(existing, version=version, refuse_value=True, forget_held=forget)
     try:
         tombstoned, downgraded = await _retire_derived(
             existing,
@@ -1591,11 +1647,13 @@ async def _write_tombstone_row(
     exact: bool = False,
     moved_to: str = "",
     owed: dict[str, Any] | None = None,
+    forget_held: HeldForget | None = None,
 ) -> None:
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
     `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
     under Postgres only: the memory.delete_version check whose job the tombstone's commit
-    inserts (`pg_delete_checks.job`)."""
+    inserts (`pg_delete_checks.job`). The writes held that `forget_held` names
+    (memory.delete's) are superseded in its commit."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1620,6 +1678,7 @@ async def _write_tombstone_row(
             exact=exact or refuse_value,
             refuse_values=refuse_value,
             caused=[] if owed is None else [pg_delete_checks.job(owed)],
+            forget_held=forget_held,
         )
 
 

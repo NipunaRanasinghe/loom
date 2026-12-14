@@ -72,6 +72,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "working_memory": "empty by design",
     "document_catalog": "empty by design",
     "document_uploaders": "empty by design",
+    # Nothing is held under the ClickHouse authority.
+    "memory_held_writes": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

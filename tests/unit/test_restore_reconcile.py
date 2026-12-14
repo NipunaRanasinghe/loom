@@ -569,6 +569,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     namespace_rows = {
         "loom.memory_journal": "committed_at",
         "loom.memory_revisions": "committed_at",
+        "loom.memory_held_writes": "held_at",
         "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
         "loom.mcp_worker_accounts": "updated_at",
         "loom.mcp_worker_source_readers": "updated_at",
@@ -582,6 +583,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
+    sql, args = asked.pop()
+    assert "loom.memory_held_writes t WHERE org = $1 AND user_id = $2 AND held_at > $3" in sql
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
     assert sql == f"SELECT ({jobs.USER_ENQUEUED_AFTER})" and args == ("o", "u1", after)

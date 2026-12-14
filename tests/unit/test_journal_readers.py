@@ -29,7 +29,8 @@ _READERS = {
         "an erasure and a decision purge remove the table's rows, so they find them there "
         "until it is emptied"
     ),
-    ("server/erasure/store/steps_pg.py", "_DEPENDENTS"): _ERASER,
+    # A user page's source tags, which `_DEPENDENTS` and the held writes' search share.
+    ("server/erasure/store/steps_pg.py", "_SOURCES"): _ERASER,
     ("server/erasure/store/steps_pg.py", "_capture_history"): _ERASER,
     ("server/erasure/store/steps_pg.py", "_NOT_A_COPY"): (
         "the later-writes count dates a revision copied into the journal by the row an older "

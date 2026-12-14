@@ -1401,7 +1401,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the five checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the thirteen functions listed, which decide the
+    `files_row` is passed by the checks of the fourteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
     for the namespace a stored answer of a call by a row's id records. And
@@ -1434,6 +1434,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
             "server/memory/app/extraction_policy.py",
             "handle_extraction_policy_get",
         ): 1,
+        ("files_row", "server/memory/app/held_writes.py", "handle_memory_held_status"): 1,
         ("files_row", "server/memory/app/verify.py", "handle_memory_verify"): 1,
         ("files_row", "server/transport/gates.py", "_stored_answer_admitted"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
@@ -1475,6 +1476,7 @@ _ASKS_THE_RULES = {
         "handle_extraction_policy_get",
     ): "extraction_policy.get",
     ("server/identity/app/namespace.py", "handle_namespace_register"): "namespace.register",
+    ("server/memory/app/held_writes.py", "handle_memory_held_status"): "memory.held_status",
 }
 _REPO_SCOPE = "server/code/app/repo_scope.py"
 # A function that finds the row's namespace for other functions, of its file or of
@@ -1530,7 +1532,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the eighteen whose handler notes a row's namespace, or
+    those functions ask for are not the nineteen whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it."""
@@ -1545,7 +1547,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
             assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 18
+    assert len(judged) == 19
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace
     # the one it updates, which the handler's check notes. A sweep names a namespace the
@@ -1637,6 +1639,8 @@ _FINDS_THE_ROW_IN = {
     "code.draft_doc": "_require_target",
     "code.why": "requested_repository",
     "decision.review": "_reviewed_row",
+    # The op's handler runs this one inside its commit watch (`held_writes`).
+    "memory.update_by_id": "handle_memory_update_by_id",
 }
 
 

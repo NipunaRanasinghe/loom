@@ -34,7 +34,7 @@ from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_held, pg_memory, pg_publish
 from server.memory.store.embeddings import (
     mirror_status_to_embeddings,
     reemit_embedding_rows_for_keys,
@@ -536,6 +536,7 @@ async def insert_versions_over_heads(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     caused: Sequence[jobs.Spec] = (),
     reinstates: bool = False,
+    forget_held: pg_held.HeldForget | None = None,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -563,7 +564,8 @@ async def insert_versions_over_heads(
     pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
-    its old version even over a live head.
+    its old version even over a live head. `forget_held` (a memory.delete's tombstones,
+    under Postgres): the held writes superseded in the commit.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -604,6 +606,7 @@ async def insert_versions_over_heads(
             follow_ups=then is not None,
             refuse_values=refuse_values,
             caused=caused,
+            forget_held=forget_held,
         )
     except pg_memory.HeadMoved:
         raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
