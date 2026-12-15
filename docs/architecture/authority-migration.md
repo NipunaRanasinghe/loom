@@ -233,10 +233,11 @@ stops the run instead of leaving rows uncopied behind a verified fingerprint.
 pending fingerprints; a scope that verifies promotes them. A pass that stops at any point
 leaves the scope's rows pending, which no fingerprint matches, so the next pass copies the
 scope again. A pass records each recomputed partition's part set at its end, except where a
-unit it left for the next pass, a scope or an org's refusals, holds rows or a mover row:
-that unit may keep an older copy's verified fingerprints there. One pass runs at a time: a
-pass holds a Postgres advisory lock and a second one refuses, as does a first pass binding
-Postgres while another one binds it.
+unit it left for the next pass, a scope or an org's refusals, holds rows or a mover row: its
+rows there may be recorded by no mover row, by a pending or forgotten one, or by an older
+copy's fingerprint, and the next pass must read those partitions again. One pass runs at a
+time: a pass holds a Postgres advisory lock and a second one refuses, as does a first pass
+binding Postgres while another one binds it.
 
 **An erasure, a redaction, a privacy purge or an org's deletion during the pre-copy.** The
 first pass draws a copy id, which the Postgres keeps in `loom.authority_mover_copy`, and
@@ -303,11 +304,11 @@ refusals, checks that its server applies no mutation of a copied table or of `lo
 (whose erased chunks name the document heads an erasure reached), the usage fold's counter
 update excepted (below), and that its replicas of them are neither read-only nor without
 their Keeper session (such a replica never loads a mutation another one applied); when one
-is applying or a replica is degraded, it leaves the unit for the next pass, and that pass
-records no part set of the unit's partitions, so they are read again. A pass first waits for
-both to clear, refusing after 10 minutes and naming the mutation and its last failure or the
-degraded replica, so its copies rarely meet one. A writer's own delete (a dataset's
-retirement, the retired-chunk purge, a restore's undo) is a mutation too, and
+is applying or a replica is degraded, it leaves the unit for the next pass, and the pass
+records no part set of the unit's partitions, so the next one reads them again. A pass first
+waits for both to clear, refusing after 10 minutes and naming the mutation and its last
+failure or the degraded replica, so its copies rarely meet one. A writer's own delete (a
+dataset's retirement, the retired-chunk purge, a restore's undo) is a mutation too, and
 `system.mutations` does not say which statement issued one, so the copy waits on it as on an
 erasure's: a deployment that deletes steadily defers more copies and waits longer, and
 copies nothing wrong. The one mutation it tells apart, by its command text
@@ -343,8 +344,8 @@ A scope whose read-back fails after a removal from the copy marked a mover row t
 recorded is left for the next pass instead: the copy rewrote those rows under the org's
 lock, so only a removal after its commit marked them; that removal emptied the scope, and
 its mark has the next pass copy the scope again. A mark a removal before the copy left on
-another partition does not count. The pass keeps the part sets of such a scope's partitions,
-as of any unit it leaves for the next pass.
+another partition does not count. The pass records no part set of such a scope's partitions,
+as for any unit it leaves for the next pass.
 
 ### Document heads
 
