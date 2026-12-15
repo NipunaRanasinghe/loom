@@ -1680,8 +1680,8 @@ async def test_a_live_process_of_an_older_build_refuses_the_pass(
     with pytest.raises(
         mover.Refused,
         match=f"^these live processes run a build before migration {mover.COPY_MIGRATION}, "
-        "whose erasures, redactions and org deletions do not reach the copy: i2; roll this "
-        "build out first$",
+        "whose erasures, redactions, privacy purges and org deletions do not reach the copy: "
+        "i2; roll this build out first$",
     ):
         await mover.check_live_builds(None)
 

@@ -1,10 +1,11 @@
-"""An erasure, a redaction or an org's deletion under the ClickHouse authority reaches a
-`loom authority migrate` pre-copy (`server/core/authority_copy.py`): the marker says whether
-one exists; an erasure's removal deletes the namespaces' rows from every scope table and
-marks them to be copied again, and an org's removal deletes all the org's rows a batch at a
-time, under the per-org lock a copy holds; the org's deletion counts what the copy still
-holds of the org; a process without the copy's Postgres fails the step, and a census residue
-in the copy reopens the step."""
+"""An erasure, a redaction, a privacy purge or an org's deletion under the ClickHouse
+authority reaches a `loom authority migrate` pre-copy (`server/core/authority_copy.py`): the
+marker says whether one exists; an erasure's removal deletes the namespaces' rows from every
+scope table and marks them to be copied again, and an org's removal deletes all the org's
+rows a batch at a time, under the per-org lock a copy holds; the org's deletion counts what
+the copy still holds of the org, and a privacy purge what it holds of its addresses below
+their floors; a process without the copy's Postgres fails the step, and a census residue in
+the copy reopens the step."""
 
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
-        if "source_uri = ANY" in sql:  # a purge's count of its addresses
+        if "AS f(source_uri, floor, vfloor)" in sql:  # a purge's count of its addresses
             return self.addressed.get(sql.split(" FROM loom.")[1].split()[0], [])
         return [{"namespace": n, "n": 3} for n in self.namespaces]
 
@@ -261,8 +262,9 @@ def test_a_purge_counts_by_address_every_copied_table_with_one() -> None:
 async def test_a_purges_count_in_the_copy_reads_each_table_with_an_address_under_the_org_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a privacy purge's residue misses the copy's rows of its addresses, a
-    document's head or catalog, or counts them outside the lock a copy in flight holds."""
+    """Fails when a privacy purge's residue misses the copy's rows of its addresses below
+    their floors, a document's head, live or not, or its catalog, counts a row written
+    since, or counts them outside the lock a copy in flight holds."""
     conn = _Conn(
         addressed={
             "knowledge_heads": [{"source_uri": "a.md", "n": 1}],
@@ -270,21 +272,28 @@ async def test_a_purges_count_in_the_copy_reads_each_table_with_an_address_under
         }
     )
     _dedicated(monkeypatch, conn)
-    left = await authority_copy.address_residue(COPY, "o", "n", ["a.md", "c\x00.md", "b.md"])
+    left = await authority_copy.address_residue(
+        COPY, "o", "n", ["a.md", "c\x00.md", "b.md"], [4, 9, 2**63 - 1], [3, 9, 7]
+    )
     assert left == [
         ("a.md", "copy:loom.knowledge_heads", 1),
         ("a.md", "copy:loom.knowledge_datasets", 2),
         ("b.md", "copy:loom.knowledge_datasets", 3),
     ]
     statements = conn.in_one_transaction()
-    counts = [(s, a) for s, a in statements if "source_uri = ANY" in s]
+    counts = [(s, a) for s, a in statements if "AS f(source_uri, floor, vfloor)" in s]
     assert [s for s, _ in counts] == [
-        f"SELECT source_uri, count(*) AS n FROM loom.{t} WHERE org = $1 AND namespace = $2 "
-        "AND source_uri = ANY($3::text[]) GROUP BY source_uri"
-        for t in ("knowledge_heads", "knowledge_datasets")
+        f"SELECT t.source_uri, count(*) AS n FROM loom.{t} t"
+        " JOIN unnest($3::text[], $4::bigint[], $5::bigint[])"
+        " AS f(source_uri, floor, vfloor) ON t.source_uri = f.source_uri"
+        f" WHERE t.org = $1 AND t.namespace = $2 AND {below} GROUP BY t.source_uri"
+        for t, below in (
+            ("knowledge_heads", "t.revision < f.floor"),
+            ("knowledge_datasets", "t.doc_version < f.vfloor"),
+        )
     ]
-    # An address Postgres cannot store was never copied, and is not bound.
-    assert all(args == ("o", "n", ["a.md", "b.md"]) for _, args in counts)
+    # An address Postgres cannot store was never copied, and is not bound, nor its floors.
+    assert all(args == ("o", "n", ["a.md", "b.md"], [4, 2**63 - 1], [3, 7]) for _, args in counts)
     sql = [s for s, _ in statements]
     assert sql.index("SELECT pg_advisory_xact_lock($1, hashtext($2))") < sql.index(counts[0][0])
     assert not any(s.startswith("SET LOCAL statement_timeout") for s in sql)
@@ -679,9 +688,9 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
     assert await authority_copy.residue("o", "namespace", ["a\x00"]) == zero
     assert await authority_copy.residue("o", "user_id", "u\ud800") == zero
-    assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"]) == []
-    assert await authority_copy.address_residue(COPY, "o", "n\ud800", ["a.md"]) == []
-    assert await authority_copy.address_residue(COPY, "o\x00", "n", ["a.md"]) == []
+    assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"], [1], [1]) == []
+    assert await authority_copy.address_residue(COPY, "o", "n\ud800", ["a.md"], [1], [1]) == []
+    assert await authority_copy.address_residue(COPY, "o\x00", "n", ["a.md"], [1], [1]) == []
 
 
 @pytest.mark.asyncio

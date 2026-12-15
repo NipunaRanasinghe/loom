@@ -97,10 +97,15 @@ TABLE_CLASSES: Mapping[str, str] = {
 # fenced, so no erasure meets them.
 SCOPE_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, scope unit")
 ORG_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, org unit")
-# The tables with a `source_uri` column, whose rows a privacy purge of documents counts by
-# address (`address_residue`).
-_ADDRESSED = frozenset({"knowledge_heads", "knowledge_datasets"})
-ADDRESS_TABLES = tuple(t for t in SCOPE_TABLES if t in _ADDRESSED)
+# The tables with a `source_uri` column, whose rows below a privacy purge's floors it counts
+# by address (`address_residue`): a head below the address's revision floor, live or not, as
+# the copy may hold a version from before the removal, and a catalog row below its version
+# floor (the Postgres authority's purge, `pg_documents.delete_pg_knowledge_by_uris`).
+_BELOW_FLOOR = {
+    "knowledge_heads": "t.revision < f.floor",
+    "knowledge_datasets": "t.doc_version < f.vfloor",
+}
+ADDRESS_TABLES = tuple(t for t in SCOPE_TABLES if t in _BELOW_FLOOR)
 
 # A mover row an erasure, a redaction, a privacy purge or an org's deletion marked: its
 # namespace, or its org's refusals, are copied again by the next pass. Not a verified
@@ -109,8 +114,8 @@ FORGOTTEN = "forgotten"
 
 # The advisory lock class (`pg_advisory_xact_lock(int, int)`, with the org's hash) a copy (a
 # scope's or an org's refusals), the promotion of its mover rows and a removal from the copy
-# take: a copy that read ClickHouse before an erasure or an org's deletion commits before
-# that removal runs, never after it.
+# take: a copy that read ClickHouse before an erasure, a redaction, a privacy purge or an
+# org's deletion commits before that removal runs, never after it.
 ORG_LOCK = 0x6C6D6F76  # "lmov"
 
 MARKER = "loom.authority_copy"
@@ -406,8 +411,8 @@ async def forget_org(copy: Marker, org: str, left_s: Callable[[], float]) -> Non
         while n == limit:  # fewer rows than a batch: none of them left
             # No session once the time ran out, nor a wait for one past it.
             wait_s = _ms_left(org, left_s) / 1000
-            # A session a transaction: the long place is free between them for an erasure's
-            # or a redaction's removal from the copy.
+            # A session a transaction: the long place is free between them for an erasure's,
+            # a redaction's or a privacy purge's removal from the copy.
             async with _session(wait_s) as conn, _locked(conn, copy, org, left_s):
                 row = await conn.fetchrow(
                     _batch_sql(table, after is not None), org, limit, *marked, *(after or [])
@@ -466,24 +471,40 @@ def residue_tables() -> list[str]:
 
 
 async def address_residue(
-    copy: Marker, org: str, namespace: str, uris: Sequence[str]
+    copy: Marker,
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    floors: Sequence[int],
+    version_floors: Sequence[int],
 ) -> list[tuple[str, str, int]]:
-    """The rows the copy still holds of these addresses of `(org, namespace)`, in each table
-    of `ADDRESS_TABLES`: `(source_uri, "copy:loom.<table>", n)` for each with some. Counted
-    under the org's lock, so a copy in flight counts once it commits. An org, a namespace or
-    an address Postgres cannot store was never copied: it counts nothing."""
-    names = [u for u in uris if not pg.unstorable(u)]
-    if not names or pg.unstorable((org, namespace)):
+    """The rows the copy still holds of these addresses of `(org, namespace)` below each
+    address's revision floor and version floor, in each table of `ADDRESS_TABLES`:
+    `(source_uri, "copy:loom.<table>", n)` for each with some. A head written since the
+    purge read its floors numbers above them and stays. Counted under the org's lock, so a
+    copy in flight counts once it commits. An org, a namespace or an address Postgres cannot
+    store was never copied: it counts nothing."""
+    kept = [
+        (uri, floor, version)
+        for uri, floor, version in zip(uris, floors, version_floors, strict=True)
+        if not pg.unstorable(uri)
+    ]
+    if not kept or pg.unstorable((org, namespace)):
         return []
     out: list[tuple[str, str, int]] = []
     async with _copy(copy, org) as conn:
         for table in ADDRESS_TABLES:
             rows = await conn.fetch(
-                f"SELECT source_uri, count(*) AS n FROM loom.{table} WHERE org = $1 "
-                "AND namespace = $2 AND source_uri = ANY($3::text[]) GROUP BY source_uri",
+                f"SELECT t.source_uri, count(*) AS n FROM loom.{table} t"
+                " JOIN unnest($3::text[], $4::bigint[], $5::bigint[])"
+                " AS f(source_uri, floor, vfloor) ON t.source_uri = f.source_uri"
+                f" WHERE t.org = $1 AND t.namespace = $2 AND {_BELOW_FLOOR[table]}"
+                " GROUP BY t.source_uri",
                 org,
                 namespace,
-                names,
+                [uri for uri, _, _ in kept],
+                [floor for _, floor, _ in kept],
+                [version for _, _, version in kept],
             )
             out += [(str(r["source_uri"]), f"copy:loom.{table}", int(r["n"])) for r in rows]
     return out
