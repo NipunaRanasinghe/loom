@@ -304,16 +304,16 @@ async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str
         raise Refused(f"{next_user} lacks INSERT on loom.memory")
 
 
-# The ClickHouse migration whose marker an erasure, a redaction and an org's deletion read
-# to reach the copy.
+# The ClickHouse migration whose marker an erasure, a redaction, a privacy purge and an
+# org's deletion read to reach the copy.
 COPY_MIGRATION = 162
 
 
 async def check_live_builds(ch: Any) -> None:
     """Every live process sharing this ClickHouse runs a build that reaches the copy from
-    its erasures, redactions and org deletions: one before the marker's migration leaves
-    erased content, or a deleted org, in the copy (docs/architecture/rolling-upgrades.md,
-    rule 140)."""
+    its erasures, redactions, privacy purges and org deletions: one before the marker's
+    migration leaves erased content, or a deleted org, in the copy
+    (docs/architecture/rolling-upgrades.md, rule 140)."""
     from server.core import instances
 
     live = await instances.read_live(ch, all_deployments=True)
@@ -325,8 +325,8 @@ async def check_live_builds(ch: Any) -> None:
     if old:
         raise Refused(
             f"these live processes run a build before migration {COPY_MIGRATION}, whose "
-            f"erasures, redactions and org deletions do not reach the copy: {', '.join(old)}; "
-            "roll this build out first"
+            "erasures, redactions, privacy purges and org deletions do not reach the copy: "
+            f"{', '.join(old)}; roll this build out first"
         )
 
 
@@ -411,8 +411,8 @@ async def _check_binding(
 
 
 def _check_copy(held: str | None, marked: authority_copy.Marker | None) -> None:
-    """Refuse a Postgres that is not the copy ClickHouse marks: erasures, redactions and org
-    deletions reach only that one."""
+    """Refuse a Postgres that is not the copy ClickHouse marks: erasures, redactions,
+    privacy purges and org deletions reach only that one."""
     if marked is not None and held != marked.copy_id:
         raise Refused(
             f"ClickHouse marks the pre-copy {marked.copy_id}, and this Postgres holds "
@@ -422,13 +422,13 @@ def _check_copy(held: str | None, marked: authority_copy.Marker | None) -> None:
 
 async def _check_unmarked(held: str | None, marked: authority_copy.Marker | None) -> None:
     """Refuse a Postgres holding a copy with copied rows that ClickHouse marks no more: an
-    erasure, a redaction or an org's deletion since the marker went did not reach it. A copy
-    with no rows yet is the one a pass bound before it could mark it."""
+    erasure, a redaction, a privacy purge or an org's deletion since the marker went did not
+    reach it. A copy with no rows yet is the one a pass bound before it could mark it."""
     if marked is None and held is not None and await _holds_copied(pg.fetchval):
         raise Refused(
             f"this Postgres holds the pre-copy {held} with copied rows, and ClickHouse marks no "
-            "pre-copy: erasures, redactions and org deletions since the marker went did not "
-            "reach it; start from an empty Postgres"
+            "pre-copy: erasures, redactions, privacy purges and org deletions since the marker "
+            "went did not reach it; start from an empty Postgres"
         )
 
 
@@ -1000,8 +1000,8 @@ async def pending_mutations(ch: Any, pin: ServerPin) -> dict[str, Any]:
     """The mutations of a `WATCHED` table the server a pass reads has not applied (`n`,
     one's `id` and last failure; not the usage fold's, `COUNTERS_ONLY`), and its replicas of
     one that are read-only or lost their Keeper session (`degraded`): such a replica never
-    loads a mutation an erasure, a redaction or an org deletion applied on another, so its
-    rows may be ones that mutation removed."""
+    loads a mutation an erasure, a redaction, a privacy purge or an org deletion applied on
+    another, so its rows may be ones that mutation removed."""
     row = await ch.query_one(
         "SELECT count() AS n, any(mutation_id) AS id, any(latest_fail_reason) AS failed, "
         "(SELECT count() FROM system.replicas WHERE database = currentDatabase() "
@@ -1016,8 +1016,8 @@ async def pending_mutations(ch: Any, pin: ServerPin) -> dict[str, Any]:
 
 
 def _held_back(pending: Mapping[str, Any]) -> str:
-    """Why the server a pass reads may hold rows an erasure, a redaction or an org deletion
-    removed, or '' if it holds none."""
+    """Why the server a pass reads may hold rows an erasure, a redaction, a privacy purge or
+    an org deletion removed, or '' if it holds none."""
     if int(pending["degraded"]):
         return f"its replica of {', '.join(WATCHED)} is read-only or lost its Keeper session"
     if int(pending["n"]):
@@ -1050,10 +1050,10 @@ class Deferred(Exception):
     """A mutation of a `WATCHED` table (a copied table or `loom.chunks`), other than the
     usage fold's counter update, is applying on the server a scope's copy, or an org's
     refusal copy, reads, or one of that server's replicas of them is degraded. An erasure, a
-    redaction or an org's deletion on another replica waits for its own mutation, then
-    removes the rows from the copy, so the copy must not read rows this server has not
-    rewritten yet: the unit is left for the next pass. `added` counts the refusals an org's
-    earlier tries added."""
+    redaction, a privacy purge or an org's deletion on another replica waits for its own
+    mutation, then removes the rows from the copy, so the copy must not read rows this
+    server has not rewritten yet: the unit is left for the next pass. `added` counts the
+    refusals an org's earlier tries added."""
 
     def __init__(self, why: str, added: int = 0) -> None:
         super().__init__(why)
@@ -1552,7 +1552,7 @@ async def copy_scope(
     there, read before this copy (empty where the scope has no rows there now). Heads are
     read before revisions; raises `Torn`, having written nothing, when a head's revision was
     not among those read, and `Deferred` when the server could hold rows an erasure, a
-    redaction or an org's deletion removed (`_held_back`)."""
+    redaction, a privacy purge or an org's deletion removed (`_held_back`)."""
     org, namespace = scope
     out = Copied()
     set_query_tag("authority.migrate.copy")
@@ -1563,7 +1563,7 @@ async def copy_scope(
     async with pg.dedicated() as conn, conn.transaction():
         await conn.execute(_IDLE_BOUND.format(ms=2 * pg.idle_across_ch_read_ms()))
         # Held to the commit: a removal from the copy waits for this copy, which may have
-        # read ClickHouse before the erasure or the org's deletion did (`authority_copy`).
+        # read ClickHouse before the removal's own deletes ran (`authority_copy`).
         await authority_copy.lock_org(conn, org)
         # Under the lock: a removal that ran before it found the copy's rows gone or not yet
         # copied, and one after it waits for this copy's commit.
@@ -1729,8 +1729,8 @@ async def verify_refusals(org: str, copied: Copied) -> list[str]:
 async def _verified(scope: Scope) -> None:
     """The unit's pending mover rows become its fingerprints, and a pending empty one, a
     partition the unit left, goes. Under the org's lock, as a removal from the copy marks
-    the same rows (an erasure's a scope's, the org's deletion every one): without it the two
-    can deadlock."""
+    the same rows (an erasure's, a redaction's or a privacy purge's a scope's, the org's
+    deletion every one): without it the two can deadlock."""
     async with pg.dedicated() as conn, conn.transaction():
         await authority_copy.lock_org(conn, scope[0])
         await conn.execute(
@@ -1836,8 +1836,9 @@ def _changed_counts(passes: Mapping[str, Pass], unstorable: set[Scope]) -> dict[
 async def _settle_parts(passes: Mapping[str, Pass]) -> None:
     """Record the part set each recomputed partition was read at, once every changed unit of
     the pass verified, so the next pass skips the partitions nothing changed in since. One
-    org at a time, under its lock, as a removal from the copy (an erasure's, a redaction's
-    or an org deletion's) marks the same rows: without it the two can deadlock."""
+    org at a time, under its lock, as a removal from the copy (an erasure's, a redaction's,
+    a privacy purge's or an org deletion's) marks the same rows: without it the two can
+    deadlock."""
     read = [
         (t, partition, parts) for t, p in passes.items() for partition, parts in p.parts.items()
     ]

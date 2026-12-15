@@ -451,39 +451,54 @@ async def purge_documents(
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
     `below_revision`, every version below each address's floor, which is below `FULL`
-    (lowered to a live head's revision); without, every version and copy of each
-    address, which needs, for every address, `removed_doc_ids`, the doc_ids the removal
-    recorded, and `removed_at`, when it removed them (naive UTC, as a ClickHouse time
-    reads): an ingestion or a draft written since stays. `vectors`: `window` joins the
-    namespace's purge window, closed no later than `due_by`; `now` asks for the rebuild
-    at the next audit. Each delete names literal keys or a floor read before the first,
-    so a repeat is a no-op. An exception propagates; the deletes sent before it stand. Under
-    the ClickHouse authority, every call that named an address, a retry too, then takes the
-    namespace out of a `loom authority migrate` pre-copy."""
+    (lowered to a live head's revision); without, every version and copy of each address,
+    which needs, for every address, `removed_doc_ids`, the doc_ids the removal recorded, and
+    `removed_at`, when it removed them (naive UTC, as a ClickHouse time reads): an ingestion
+    or a draft written since stays. `vectors`: `window` joins the namespace's purge window,
+    closed no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
+    names literal keys or a floor read before the first, so a repeat is a no-op. An
+    exception propagates; the deletes sent before it stand. Under the ClickHouse authority,
+    every call that named an address, a retry and one that then raised too, takes the
+    namespace out of a `loom authority migrate` pre-copy after its deletes; a stopped pass
+    leaves that to its next walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     result = PurgeResult(done=[], left=[], statements=0)
-    for part in _slices(wanted):
-        with sequential_reads():
-            plan = await _plan(org, namespace, part, below_revision, removed_doc_ids, client)
-        result.statements += plan.reads
-        result.unremoved += plan.unremoved
-        result.left += plan.unremoved
-        if plan.uris:
-            result.statements += await _purge_slice(
-                org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
-            )
-            result.done += plan.uris
-    # A `loom authority migrate` pre-copy holds the heads and the dataset catalog too: the
-    # namespace leaves it, to be copied again, purged, by the next pass. After every delete:
-    # a copy in flight holds the org's lock `forget` takes, so one that read a purged row
-    # commits before it, and a pass defers while a delete of a table it copies applies.
-    if result.done and not pg.enabled():
-        if (copy := await authority_copy.marker(client)) is not None:
-            await authority_copy.forget(copy, org, [namespace])
+    named = False
+    try:
+        for part in _slices(wanted):
+            with sequential_reads():
+                plan = await _plan(org, namespace, part, below_revision, removed_doc_ids, client)
+            result.statements += plan.reads
+            result.unremoved += plan.unremoved
+            result.left += plan.unremoved
+            if plan.uris:
+                named = True
+                result.statements += await _purge_slice(
+                    org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
+                )
+                result.done += plan.uris
+    except Exception:
+        # The slice that raised and every slice before it may have sent deletes.
+        if named:
+            await _leave_copy(org, namespace, client)
+        raise
+    if named:
+        await _leave_copy(org, namespace, client)
     return result
+
+
+async def _leave_copy(org: str, namespace: str, ch: _CHClient) -> None:
+    """A `loom authority migrate` pre-copy holds the heads and the dataset catalog too: the
+    namespace leaves it, to be copied again, purged, by the next pass. After the deletes: a
+    copy in flight holds the org's lock `forget` takes, so one that read a purged row
+    commits before it, and a pass defers while a delete of a table it copies applies."""
+    if pg.enabled():
+        return
+    if (copy := await authority_copy.marker(ch)) is not None:
+        await authority_copy.forget(copy, org, [namespace])
 
 
 async def _purge_slice(
@@ -690,7 +705,7 @@ async def residue_by_uri(
                 out[uri][table] = n
         elif copy is not None:
             for uri, table, n in await authority_copy.address_residue(
-                copy, org, namespace, plan.uris
+                copy, org, namespace, plan.uris, plan.revs, plan.vers
             ):
                 out[uri][table] = n
     return {uri: tables for uri, tables in out.items() if any(tables.values())}

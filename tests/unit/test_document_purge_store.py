@@ -15,6 +15,7 @@ import pytest
 from server.core import authority_copy, ch_params
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
+from server.workers.pass_context import PassStopped
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -597,9 +598,14 @@ def _pre_copy(
         return 2
 
     async def address_residue(
-        copy: authority_copy.Marker, org: str, ns: str, uris: list[str]
+        copy: authority_copy.Marker,
+        org: str,
+        ns: str,
+        uris: list[str],
+        floors: list[int],
+        version_floors: list[int],
     ) -> list[tuple[str, str, int]]:
-        calls.append(("address_residue", (copy, org, ns, list(uris))))
+        calls.append(("address_residue", (copy, org, ns, list(uris), floors, version_floors)))
         return [(u, "copy:loom.knowledge_heads", heads[u]) for u in uris if u in heads]
 
     monkeypatch.setattr(authority_copy, "marker", marker)
@@ -694,6 +700,74 @@ async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(
     assert ch.statements("DELETE FROM loom.documents")
 
 
+async def test_a_purge_whose_later_slice_fails_still_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge that raised after a slice's deletes leaves the purged documents'
+    heads in a `loom authority migrate` pre-copy for as long as the failing slice fails."""
+    uris = [f"{i:04d}/" + "x" * 195 for i in range(400)]
+    world.heads = {u: _head(1, "A", live=False) for u in uris}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    turns = 0
+    execute = ch.execute
+
+    async def failing(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        nonlocal turns
+        if "discussion_turns" in sql:
+            turns += 1
+            if turns == 2:
+                raise RuntimeError("the second slice's turns delete failed")
+        await execute(sql, params, **kw)
+
+    ch.execute = failing  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="second slice"):
+        await document_purge.purge_documents(
+            ORG, NS, uris, **_removed({u: {"A"} for u in uris}), vectors="window", ch=ch
+        )
+    assert len(ch.statements("DELETE FROM loom.documents")) == 1
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+    assert world.log[-1] == "authority_copy.forget"
+
+
+async def test_a_stopped_purge_leaves_the_pre_copy_to_its_next_walk(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped pass ends at once, with no removal from the copy: its next walk purges the
+    batch again, and removes the namespace then."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    execute = ch.execute
+
+    async def stopping(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if "discussion_turns" in sql:
+            raise PassStopped
+        await execute(sql, params, **kw)
+
+    ch.execute = stopping  # type: ignore[method-assign]
+    with pytest.raises(PassStopped):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert calls == []
+
+
+async def test_a_retry_whose_rows_are_gone_still_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge called again after a removal from the copy failed, with its
+    ClickHouse rows already deleted, no longer names the address, and so leaves the copy."""
+    world.heads = {}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert result.done == ["a.md"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
 async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -714,6 +788,10 @@ async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
     counted = [args for _, args in calls[1:]]
     assert all(args[:3] == (COPY, ORG, NS) for args in counted)
     assert [u for args in counted for u in args[3]] == uris
+    # each address's floors, as the ClickHouse counts bind them: one past the tombstone's
+    # revision, and every version, as step 0 saw none
+    assert all(args[4] == [2] * len(args[3]) for args in counted)
+    assert all(args[5] == [FULL] * len(args[3]) for args in counted)
 
 
 async def test_residue_without_a_pre_copy_counts_none(

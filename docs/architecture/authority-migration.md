@@ -273,15 +273,19 @@ and is not closed. Each transaction of a removal:
 
 A process without `LOOM_PG_DSN`, or with one naming another database, fails the step, which
 the saga retries; the census counts the copy's rows too (`copy:loom.<table>`, under the same
-lock) and reopens the step while they remain. A privacy purge fails its batch the same way,
-whose records stay `removed` for the worker's next walk, and its residue counts the copy's
-rows of its addresses, so a record stays `removed` while the copy holds its document. A
-removal from the copy waits for its org's copy in flight, a scope's or the org's refusals,
-so the largest namespace, or the org's refusals, bound that wait too. A build before this
-one has neither the marker nor the step: `--precopy` refuses while a live process of any
-deployment sharing the database runs one, every replica runs this build with `LOOM_PG_DSN`
-set to the mover's Postgres before the first pass, and no command of an earlier build (an
-erasure resumed from an older install, say) runs until the move ends.
+lock) and reopens the step while they remain. A privacy purge removes the namespace after
+its deletes, a call that then raised too, and a stopped pass leaves it to its next walk; a
+failed removal fails the batch the same way, whose records stay `removed` for the worker's
+next walk. Its residue counts the copy's rows of its addresses below the purge's floors, a
+head below the revision floor, live or not, as the copy may hold a version from before the
+removal, and a catalog row below the version floor, so a record stays `removed` while the
+copy holds a version the purge removes. A removal from the copy waits for its org's copy in
+flight, a scope's or the org's refusals, so the largest namespace, or the org's refusals,
+bound that wait too. A build before this one has neither the marker nor the step:
+`--precopy` refuses while a live process of any deployment sharing the database runs one,
+every replica runs this build with `LOOM_PG_DSN` set to the mover's Postgres before the
+first pass, and no command of an earlier build (an erasure resumed from an older install,
+say) runs until the move ends.
 
 Two first passes started at once, each on its own Postgres, both mark. Each reads the marker
 again after writing it: the one that reads both rows refuses, and the other may finish its
