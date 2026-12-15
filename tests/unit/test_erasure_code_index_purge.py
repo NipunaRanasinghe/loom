@@ -151,6 +151,7 @@ def test_the_static_table_set_matches_the_schema() -> None:
     assert censused & erasure_mutations.LIGHTWEIGHT_PURGE_TABLES == {
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.code_paths_parts",
     }
     assert (
         not set(erasure_census.STEP_ONLY_TABLES["code_index.purge"])

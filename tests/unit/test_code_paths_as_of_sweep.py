@@ -129,5 +129,7 @@ def test_a_module_that_resolves_at_commit_confirms_it_after_its_reads() -> None:
             resolving.add(name)
         if "at_commit.confirm(" in text:
             confirming.add(name)
-    assert resolving == {"coverage.py", "lead.py", "symbol/gate.py", "symbol/symbol.py"}
-    assert resolving <= confirming
+    assert resolving == {"coverage.py", "lead.py", "symbol/gate.py", "symbol/symbol.py", "why.py"}
+    # code.why only places a past commit's lines at the head; it reads git, the merged-PR
+    # ledger and run links, never rows a shipment writes
+    assert resolving - {"why.py"} <= confirming
