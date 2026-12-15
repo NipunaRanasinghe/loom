@@ -25,13 +25,15 @@ written again: it is answered in `PurgeResult.unremoved` for its caller to tombs
 `residue` counts what a purge leaves, by the same floors.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
-heads and dataset catalog too: a purge that named an address then takes the namespace out of
-it (`authority_copy.forget`), to be copied again, purged, by the next pass, and `residue`
-counts the pre-copy's rows of the addresses.
+heads and dataset catalog too: after its deletes, a purge that named an address takes the
+namespace out of it (`authority_copy.forget`), to be copied again, purged, by the next pass,
+and so does one that then raised; a stopped pass leaves that to its next walk. `residue`
+counts the pre-copy's rows of the addresses below the same floors.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -42,6 +44,7 @@ from typing import Any, Final, Literal
 from server.core import authority_copy, ch_params, pg
 from server.core.ch import sequential_reads
 from server.core.key_range import key_range_where
+from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
 from server.core.vectors.index import state as index_state
@@ -49,6 +52,8 @@ from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, pg_documents
+
+log = logging.getLogger(__name__)
 
 _S = "String"
 _KIND = "Enum8('derived_from' = 1, 'replaces' = 2)"
@@ -483,7 +488,15 @@ async def purge_documents(
     except Exception:
         # The slice that raised and every slice before it may have sent deletes.
         if named:
-            await _leave_copy(org, namespace, client)
+            try:
+                await _leave_copy(org, namespace, client)
+            except Exception as e:  # noqa: BLE001 — the purge's own failure is the one to raise
+                log.warning(
+                    "document purge: %s/%s stays in the pre-copy until the next walk: %s",
+                    log_value(org),
+                    log_value(namespace),
+                    type(e).__name__,
+                )
         raise
     if named:
         await _leave_copy(org, namespace, client)

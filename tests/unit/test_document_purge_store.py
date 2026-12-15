@@ -4,6 +4,7 @@ addresses is bound in, and what a purge leaves an address written again."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -753,6 +754,82 @@ async def test_a_stopped_purge_leaves_the_pre_copy_to_its_next_walk(
     assert calls == []
 
 
+async def test_a_purge_whose_bucket_refuses_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a one-slice purge that raised after its deletes, here at the bucket's
+    refusal of the originals' delete, after `loom.datasets` went and before
+    `loom.documents`, leaves the copy holding catalog rows ClickHouse no longer has."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+    refused = document_purge.blobs.objects.ObjectStoreError(
+        "object store delete failed (AccessDenied)", operation="delete"
+    )
+
+    async def delete(org: str, ns: str, shas: list[str], *, ch: Any = None) -> Any:
+        world.log.append("blobs.delete")
+        return document_purge.blobs.Deleted(0, error=refused)
+
+    monkeypatch.setattr(document_purge.blobs, "delete", delete)
+    ch = _client(world)
+    with pytest.raises(document_purge.blobs.objects.ObjectStoreError) as raised:
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert raised.value is refused
+    assert "DELETE FROM loom.documents" not in world.log
+    assert world.log.index("DELETE FROM loom.datasets") < world.log.index("blobs.delete")
+    assert world.log[-2:] == ["blobs.delete", "authority_copy.forget"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
+async def test_a_purge_that_raised_before_any_delete_leaves_a_pre_copy_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge whose first read raised, having sent no delete, still reads the
+    marker and takes the namespace out of the copy, to be copied again for nothing."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+
+    async def head_facts(*_: Any, **__: Any) -> dict:
+        raise RuntimeError("the head read failed")
+
+    monkeypatch.setattr(document_purge.documents, "head_facts", head_facts)
+    with pytest.raises(RuntimeError, match="the head read failed"):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+        )
+    assert calls == []
+    assert not any(e.startswith("DELETE") for e in world.log)
+
+
+async def test_a_failed_removal_after_a_failed_slice_raises_the_slices_own_error(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the copy's removal, failing on a purge's exception path, replaces the
+    purge's own error, which the worker's log line and the pass's notes then never name."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    _pre_copy(monkeypatch, world, refuses=True)
+    ch = _client(world)
+    execute = ch.execute
+
+    async def failing(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if "discussion_turns" in sql:
+            raise RuntimeError("the turns delete failed")
+        await execute(sql, params, **kw)
+
+    ch.execute = failing  # type: ignore[method-assign]
+    with (
+        caplog.at_level(logging.WARNING, logger=document_purge.__name__),
+        pytest.raises(RuntimeError, match="the turns delete failed"),
+    ):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert world.log[-1] == "authority_copy.forget"
+    assert "stays in the pre-copy until the next walk: RuntimeError" in caplog.text
+
+
 async def test_a_retry_whose_rows_are_gone_still_takes_the_namespace_out_of_a_pre_copy(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -774,7 +851,7 @@ async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
     uris = [f"{i:04d}/" + "x" * 195 for i in range(400)]
     world.heads = {u: _head(1, "A", live=False) for u in uris}
     calls = _pre_copy(monkeypatch, world, held={uris[0]: 1, uris[-1]: 2})
-    ch = _residue_client({})
+    ch = _residue_client({}, vfloors={u: 5 for u in uris})
     left = await document_purge.residue_by_uri(
         ORG, NS, uris, **_removed({u: {"A"} for u in uris}), ch=ch
     )
@@ -789,9 +866,9 @@ async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
     assert all(args[:3] == (COPY, ORG, NS) for args in counted)
     assert [u for args in counted for u in args[3]] == uris
     # each address's floors, as the ClickHouse counts bind them: one past the tombstone's
-    # revision, and every version, as step 0 saw none
+    # revision, and the version floor step 0 read, not the parse floor (none read: FULL)
     assert all(args[4] == [2] * len(args[3]) for args in counted)
-    assert all(args[5] == [FULL] * len(args[3]) for args in counted)
+    assert all(args[5] == [5] * len(args[3]) for args in counted)
 
 
 async def test_residue_without_a_pre_copy_counts_none(
@@ -807,9 +884,19 @@ async def test_residue_without_a_pre_copy_counts_none(
     assert calls == [("marker", ch)]
 
 
-def _residue_client(left: Mapping[str, list[dict[str, Any]]]) -> RecordingCH:
+def _residue_client(
+    left: Mapping[str, list[dict[str, Any]]], vfloors: Mapping[str, int] | None = None
+) -> RecordingCH:
+    """Step 0 finds a version floor for each address of `vfloors` and no parse; each table
+    of `left` answers its rows, every other count none."""
     ch = RecordingCH()
-    ch.on("AS vfloor", [])
+    ch.on(
+        "AS vfloor",
+        [
+            {"source_uri": u, "vfloor": v, "blobs": [], "artifacts": [], "doc_ids": []}
+            for u, v in (vfloors or {}).items()
+        ],
+    )
     ch.on("AS pfloor", [])
     for table, rows in left.items():
         ch.on(f"count() AS n FROM {table} ", rows)
