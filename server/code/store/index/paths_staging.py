@@ -11,7 +11,7 @@ the apply worker's list of the namespaces that hold a batch to apply.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
@@ -318,5 +318,24 @@ class PathsStagingMixin(CodeRepoBase):
             LIMIT {lim:UInt32}
             """,
             {"org": org, "ns": ns, "bid": batch_id, "first": int(first_seq), "lim": int(limit)},
+        )
+        return cast(list[PathsPart], rows)
+
+    async def paths_parts_named(
+        self, org: str, ns: str, batch_id: str, parts: Mapping[int, str]
+    ) -> list[PathsPart]:
+        """The batch's stored parts named by (seq, content hash), once each, in order:
+        under the Postgres authority a `code_paths` job records the hash of each part
+        it takes (`pg_paths_jobs`), and the apply reads those."""
+        rows = await self._ch.query_all(
+            """
+            SELECT seq, payload, payload_hash FROM loom.code_paths_parts
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND batch_id = {bid:UUID}
+              AND (seq, payload_hash) IN {parts:Array(Tuple(UInt32, String))}
+            ORDER BY seq
+            LIMIT 1 BY seq, payload_hash
+            """,
+            {"org": org, "ns": ns, "bid": batch_id, "parts": sorted(parts.items())},
         )
         return cast(list[PathsPart], rows)

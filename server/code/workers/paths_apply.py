@@ -43,6 +43,19 @@ they are, and the first pass after the org is active again applies them. A batch
 apply has begun waits too, at its cursor, unlike a begun batch the fleet check lets go
 on: the entry's state names it as unfinished, which is what an answer reads to say
 that the index is half applied, and the suspended org's calls are refused meanwhile.
+
+Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`), and the pass
+claims due jobs one at a time until none is due or its budget is spent. The job's serial
+key, its namespace, replaces the apply lease: one job of a namespace runs at a time, and
+the claim takes the namespace's oldest created due job. Each run holds the job under a
+lease it renews (`jobs.renewed`), makes the checks above in their order on the job and
+applies it through a store that is the job (`pg_paths_jobs.JobBatches`): every ClickHouse
+write goes under the lease renewed for it, so an erasure that fences the job waits for its
+last insert, and the cursor is saved in the job under its token. A run that stops without
+settling the batch, at the budget or at a wait, hands the job back at its cursor: due at
+once at the budget, when an older batch of its namespace is due for the other waits, and
+otherwise a pass interval later. A batch whose runs stopped `_ATTEMPTS` times before they
+ended (a lost lease, a process that stopped) is failed; a hand-back does not count.
 """
 
 from __future__ import annotations
@@ -52,13 +65,16 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
+from typing import cast
 from urllib.parse import quote
+from uuid import UUID
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, repo_registry
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
 from server.code.app.paths_ingest import fleet_takes_shipments
+from server.code.domain.index.paths_jobs import KIND
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
@@ -66,10 +82,11 @@ from server.code.domain.index.repos import (
     repo_for_namespace,
 )
 from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, pg_paths_jobs
 from server.code.store.index.paths_staging import PathsBatch
-from server.core import leases, org_registry
+from server.core import jobs, leases, org_registry, pg
 from server.core.ch import sequential_reads
+from server.core.errors import ValidationError, caller_text
 from server.llm import customer
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
@@ -96,6 +113,17 @@ _BATCHES_PER_PASS = 3
 _OVERTAKEN = (
     "VALIDATION_FAILED: index shipment refused: the batch was started before a shipment "
     "that is already applied or being applied; ship it again"
+)
+_UNOWNED = "VALIDATION_FAILED: the namespace has no externally indexed entry"
+# Under the Postgres authority: a run's lease on its job, renewed before each write.
+_LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
+# A batch whose runs stopped this often before they ended is failed; a hand-back does not
+# count, so a first index cut into any number of passes is not.
+_ATTEMPTS = 3  # not a setting: a bound on the runs of one shipment
+# How long a job that waits is left before a claim takes it again: the pass interval.
+_WAIT_S = 60.0  # not a setting: the pass a ClickHouse-only batch waits
+_STOPPED = (
+    f"the apply stopped {_ATTEMPTS} times before it ended (its lease lost or its process stopped)"
 )
 
 
@@ -139,7 +167,9 @@ async def _run(result: CodePathsApplyResult) -> None:
     repo = CodeRepo()
     seen: set[tuple[str, str]] = set()
     refused = await org_registry.work_refused()
-    if refused is not None:  # None: the cell gate is shut, and nothing is taken
+    if refused is not None and pg.enabled():
+        await _run_jobs(result, refused, stop_after)
+    elif refused is not None:  # None: the cell gate is shut, and nothing is taken
         async with contextlib.aclosing(_listed(repo, refused)) as listed:
             async for pair in listed:
                 if time.monotonic() >= stop_after:
@@ -273,11 +303,7 @@ async def _fail_unowned(
         batch = await _next_ready(repo, org, ns, refused)
         if batch is None or not org_registry.takes_work(org, refused):
             return  # none left, or its org was suspended while the batch was read
-        await repo.write_paths_batch(
-            batch,
-            status="failed",
-            error="VALIDATION_FAILED: the namespace has no externally indexed entry",
-        )
+        await repo.write_paths_batch(batch, status="failed", error=_UNOWNED)
         result.batches_failed += 1
 
 
@@ -382,6 +408,149 @@ async def _apply_namespace(
         elif not await customer.switched_off(org):
             # new chunks are embedded: the batches wait while its model calls are off
             await _apply_owned(repo, cfg, refused, result, stop_after)
+
+
+@dataclass
+class _Served:
+    """Under the Postgres authority, the org the claim served last, across passes: the
+    next claim starts past it."""
+
+    after: str | None = None
+
+
+_served = _Served()
+
+
+@dataclass(frozen=True)
+class _End:
+    """How a run ends its job: `done`, `failed` for good with `text`, or handed `back`
+    with `text` as its reason, due again `delay_s` from now."""
+
+    how: str
+    text: str = ""
+    delay_s: float = _WAIT_S
+
+
+async def _run_jobs(result: CodePathsApplyResult, refused: list[str], stop_after: float) -> None:
+    """Claim and run due `code_paths` jobs one at a time until none is due or the pass's
+    budget is spent. A job claimed a second time in a pass (handed back and due again at
+    once) is handed back unrun and ends the pass, so no pass loops on one job."""
+    seen: set[UUID] = set()
+    while True:
+        if time.monotonic() >= stop_after:
+            result.partial = True  # the jobs not claimed wait for the next pass
+            return
+        pass_context.check_stop()
+        org, taken = await jobs.claim(
+            KIND, limit=1, lease_s=_LEASE_S, after=_served.after, refused=refused
+        )
+        if org is not None:
+            _served.after = org
+        if not taken:
+            return
+        job = taken[0]
+        if job.id in seen:
+            await _end(job, _End("back", "claimed twice in one pass", 0))
+            return
+        seen.add(job.id)
+        await _run_job(job, refused, result, stop_after)
+
+
+async def _run_job(
+    job: jobs.Job, refused: list[str], result: CodePathsApplyResult, stop_after: float
+) -> None:
+    """Run one claimed job under its renewed lease and end it under its token. A run
+    that loses the job (an erasure fenced it, its renewals failed) leaves it to its
+    lease."""
+    pass_context.set_namespace(job.namespace)
+    set_worker_identity("code_paths_apply", org=job.org, namespace=job.namespace)
+    if job.attempts - int(job.payload.get("handed_back") or 0) > _ATTEMPTS:
+        result.batches_failed += 1
+        await _end(job, _End("failed", caller_text(ValidationError(_STOPPED))))
+        return
+    try:
+        async with jobs.renewed(job, _LEASE_S) as held:
+            end = await _settle(held, refused, result, stop_after)
+            held.stop()
+            await _end(held.job, end)
+    except jobs.JobLost:
+        logger.info("code_paths_apply: job %s lost its claim (fenced, or not renewed)", job.id)
+
+
+async def _end(job: jobs.Job, end: _End) -> None:
+    try:
+        if end.how == "done":
+            await jobs.complete(job)
+        elif end.how == "failed":
+            await jobs.fail(job, end.text[:500])
+        else:
+            await pg_paths_jobs.hand_back(job, end.text, delay_s=end.delay_s)
+    except jobs.JobLost:
+        logger.info("code_paths_apply: job %s lost its claim before it ended", job.id)
+
+
+async def _settle(
+    held: jobs.Held, refused: list[str], result: CodePathsApplyResult, stop_after: float
+) -> _End:
+    """What a run does with its job: the checks a namespace's visit makes, in their order,
+    then the apply (`apply_batch`) through the job's store. A namespace being erased, an
+    entry that cannot be read, held model calls, a fleet that does not take shipments
+    (for a batch not taken yet) and an org that takes no work hand the job back; a
+    namespace with no externally indexed entry and a batch a later one has overtaken
+    fail it. An error outside the apply hands the job back, as a visit's leaves its
+    namespace's batches as they are."""
+    job = held.job
+    org, ns = job.org, job.namespace
+    try:
+        if await erasing.being_erased(org, ns):
+            return _End("back", "the namespace is being erased")
+        cfg, known = await _entry_now(org, ns)
+        if cfg is None:
+            if known and await _fleet_takes(result):
+                result.batches_failed += 1
+                return _End("failed", _UNOWNED)
+            return _End("back", "the entry was not read, or the fleet takes no shipment yet")
+        if await customer.switched_off(org):
+            return _End("back", "the org's model calls are switched off")
+        if "cursor" not in job.payload and not await _fleet_takes(result):
+            return _End("back", "not every replica takes a shipped index yet")
+        if await pg_paths_jobs.overtaken(job):
+            result.batches_failed += 1
+            return _End("failed", _OVERTAKEN)
+        if not org_registry.takes_work(org, refused):
+            return _End("back", "the org takes no work on this cell")
+        await ensure_registered(cfg)
+        store = pg_paths_jobs.JobBatches(held, _LEASE_S)
+        counters: dict[str, int] = {}
+        with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
+            batch = await store.batch()
+            outcome = await apply_batch(
+                cast(CodeRepo, store), cfg, batch, stop_after=stop_after, counters=counters
+            )
+        result.paths += counters.get("paths", 0)
+        result.embedded += counters.get("embedded", 0)
+        result.embed_stubs += counters.get("embed_stubs", 0)
+        if outcome == "applied":
+            result.batches_applied += 1
+            return _End("done")
+        if outcome == "failed":
+            result.batches_failed += 1
+            return _End("failed", store.ended[1] if store.ended else "")
+        if outcome == "partial":
+            result.partial = True
+            return _End("back", "the pass's budget is spent", 0)
+        # the next claim takes an older ready batch first, once it is due
+        older = await pg_paths_jobs.older_ready(held.job)
+        return _End("back", "the apply waits", _WAIT_S if older is None else older.due_in_s)
+    except customer.HOLDS:
+        return _End("back", "the org's model calls are held")
+    except jobs.JobLost:
+        raise
+    except Exception as e:  # one job must not stop the others
+        logger.exception("code_paths_apply: job %s of %s/%s failed", job.id, org, ns)
+        result.errors.append(f"{org}/{ns}: {type(e).__name__}")
+        pass_context.note_failure(e, ns)
+        return _End("back", type(e).__name__)
 
 
 async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:

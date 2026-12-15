@@ -138,7 +138,13 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
     A namespace that holds no batch row has no part on its way. Under its lease a part
     is stored only for a batch whose row is there and was started at most
     `PARTS_WINDOW_DAYS` days ago (`code.paths_ingest`), and that row lasts thirty days:
-    it is still there when the part lands, and for weeks after."""
+    it is still there when the part lands, and for weeks after.
+
+    Under the Postgres authority a shipment writes no batch row here: its batch is a job,
+    and a part is stored under the job's upload lease, which `pg_cell_jobs.delete`'s fence
+    reports and waits out before this step, so no part wait applies. The start lease is
+    still looked for: a refused header's record on the ingest tier is written under it in
+    both modes (`_record_refusal`)."""
     from server.code.app.index.entry_lock import entry_lease_name
     from server.code.app.ingest import refresh_lease_name
     from server.code.app.paths_ingest import PART_LEASE_TTL_S, start_lease_name

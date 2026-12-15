@@ -11,6 +11,11 @@ A namespace's batches are started one at a time, under a lease, each created a s
 or more after the one before: the apply takes them in that order. A part is stored under
 a lease of its own, so two uploads of one part end as one stored part.
 
+Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`): a start
+holds the namespace's advisory lock in the transaction that creates the job, and a part
+is stored under the job's upload lease and recorded under its row lock (`_ingest_job`).
+No start or part lease is taken there.
+
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
 """
@@ -34,17 +39,22 @@ from server.code.api.models_paths import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index import erasing, tier_health
-from server.code.app.ingest import _require_uuid, _shown_batch_error
+from server.code.app.ingest import (
+    _JOB_STATUS,
+    _lease_ended,
+    _require_uuid,
+    _shown_batch_error,
+)
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects
 from server.code.store.index.paths_staging import PathsBatch
-from server.core import errors, leases
+from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.settings import settings
 
@@ -170,7 +180,8 @@ async def _record_refusal(repo: CodeRepo, cfg: RepoConfig, message: str, began: 
 
     The refusal itself does not wait for the lease. When another upload holds it, or the
     lease store does not answer, the record is skipped: the next upload of the shipment
-    writes it."""
+    writes it. Under the Postgres authority too: there no start takes the lease, but this
+    row belongs to no job whose lease an erasure's fence would wait out."""
     name = start_lease_name(cfg.org, cfg.namespace)
     try:
         async with leases.holding(name, ttl_s=_START_LEASE_TTL_S, settle_writes=True) as held:
@@ -375,6 +386,8 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
         raise ValidationError(why)
     repo = CodeRepo()
     header = await _fitting_header(repo, cfg, input, began)
+    if pg.enabled():
+        return await _ingest_job(repo, org, ns, input, header, began)
     total, status = await _batch_of(repo, org, ns, input, header, began)
     await _store_part(repo, org, ns, input, status, began)
     with sequential_reads():
@@ -387,10 +400,131 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
     )
 
 
-def _header_paths(batch: PathsBatch) -> int:
-    """How many path records the batch's stored header says it holds."""
+def _batch_gone(batch_id: str) -> NotFoundError:
+    return NotFoundError(f"paths batch {batch_id} takes no parts: an erasure has cancelled it")
+
+
+def _part_check(
+    batch_id: str, seq: int, payload_hash: str, header: PathsHeader | None
+) -> pg_paths_jobs.Check:
+    """The refusals a part meets under the Postgres authority, asked under the job's row
+    lock when the upload leases the job and again when it records the part; the check
+    answers whether the part is recorded with this content already. They are the ones
+    `_batch_of`, `_stored` and `_require_taking_parts` make under the ClickHouse
+    authority: a part 0 of another header, a number outside the batch, other content
+    under a recorded number, and a batch that is settled, taken by the apply or started
+    more than `PARTS_WINDOW_DAYS` days ago."""
+
+    def check(found: pg_paths_jobs.Found) -> bool:
+        if header is not None and found.header != header.canonical():
+            raise ValidationError(
+                f"batch {batch_id} was started with another header; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if seq >= found.total_parts:
+            raise ValidationError(f"seq {seq} outside [0, {found.total_parts})")
+        if found.recorded == payload_hash:
+            return True
+        if found.recorded:
+            raise ValidationError(
+                f"part {seq} of batch {batch_id} was uploaded with other content; "
+                "start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if (status := _JOB_STATUS[found.state]) != "pending":
+            raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
+        if found.taken or found.state != "ready":
+            raise ValidationError(
+                f"batch {batch_id} is being applied and takes no part; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if found.age_s > PARTS_WINDOW_DAYS * 86400:
+            raise ValidationError(
+                f"batch {batch_id} was started more than {PARTS_WINDOW_DAYS} days ago and "
+                "takes no further part; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        return False
+
+    return check
+
+
+async def _ingest_job(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodePathsIngestInput,
+    header: PathsHeader | None,
+    began: int,
+) -> CodePathsIngestOutput:
+    """Under the Postgres authority the batch is a `code_paths` job (`pg_paths_jobs`), and
+    a part is taken in three steps. The job is started by part 0 under the namespace's
+    advisory lock, which orders the starts with no lease, and leased for the part under
+    its row lock after `_part_check`; a job part 0 creates while `document_object_store`
+    is `s3` keeps its parts under a bucket prefix of its own, drawn here, and any other in
+    ClickHouse. Under that upload lease the erasure ledger is asked again since the upload
+    began, and the part is stored before the lease ends, where the job was placed. The
+    job then records it under its row lock, held to the same check: a part that a
+    concurrent upload recorded with other content, or a batch the apply took meanwhile, is
+    refused there. An erasure's fence reports the upload lease in every state, so it waits
+    for a part in flight before it purges, and a part whose re-check ran after the erasure
+    was recorded is refused. A job this upload created and was refused for before it
+    stored a part is deleted again (`drop_unrecorded`)."""
+    batch_id, seq = input.batch_id, input.seq
+    payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
+    check = _part_check(batch_id, seq, payload_hash, header)
+    parts_at = None
+    if header is not None and settings.document_object_store == "s3":
+        parts_at = scip_objects.new_placement(org, ns)  # refused here when its keys do not fit
+    started = time.monotonic()
+    begun = await pg_paths_jobs.begin_part(org, ns, batch_id, seq, header, check, parts_at=parts_at)
+    if begun is None:
+        raise ValidationError(
+            f"upload part 0 of batch {batch_id}, which carries its header, before part {seq}",
+            code="BATCH_NOT_STARTED",
+        )
+    if begun.state == "cancelled":
+        raise _batch_gone(batch_id)
+    if not begun.stored:
+        ends_at = pg_lease.lease_deadline(pg_paths_jobs.UPLOAD_LEASE_S, started)
+        put_id = None
+        with rmt_carry.under_lease(ends_at):
+            try:
+                await _require_not_erased_since(org, ns, began)  # an erasure is the answer first
+                if time.monotonic() >= ends_at:
+                    raise _lease_ended()
+            except Exception:
+                await pg_paths_jobs.drop_unrecorded(org, begun)
+                raise
+            if begun.parts_in == "bucket":
+                put_id = await scip_objects.put(
+                    begun.parts_at, seq, input.payload, payload_hash, ends_at=ends_at
+                )
+                if put_id is None:
+                    raise _lease_ended()
+            else:
+                await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
+        size = len(input.payload.encode("utf-8"))
+        recorded = await pg_paths_jobs.record_part(
+            org, ns, batch_id, seq, payload_hash, size, check, put_id=put_id
+        )
+        if recorded is None:
+            raise _batch_gone(batch_id)
+        received, total = recorded
+    else:
+        received, total = begun.received, begun.total_parts
+    return CodePathsIngestOutput(
+        batch_id=batch_id,
+        parts_received=received,
+        total_parts=total,
+        complete=received >= total,
+    )
+
+
+def _header_paths(header: str) -> int:
+    """How many path records a stored header says its batch holds."""
     try:
-        return PathsHeader.model_validate_json(str(batch["header"])).paths
+        return PathsHeader.model_validate_json(header).paths
     except ValueError:
         return 0
 
@@ -401,6 +535,8 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     _require_uuid(input.batch_id)
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    if pg.enabled():
+        return await _status_job(repo, org, ns, input.batch_id)
     batch = await repo.get_paths_batch(org, ns, input.batch_id)
     if batch is None:
         raise NotFoundError(f"paths batch not found: {input.batch_id}")
@@ -414,11 +550,38 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
         parts_received=len(received),
         total_parts=total,
         missing_parts=missing[:MISSING_PARTS_SHOWN],
-        paths=_header_paths(batch),
+        paths=_header_paths(str(batch["header"])),
         paths_applied=int(batch["paths_applied"]),
         # A stored error can carry the driver's text (a statement, an address): the kind.
         error=_shown_batch_error(str(batch["error"] or "")),
         commit_sha=sha_text(batch["commit_sha"]),
         applied_at=str(batch["applied_at"] or ""),
+        git_head=await repo.get_state(org, ns, "git_head"),
+    )
+
+
+async def _status_job(repo: CodeRepo, org: str, ns: str, batch_id: str) -> CodePathsStatusOutput:
+    """`code.paths_status` under the Postgres authority: the batch's job, its header and
+    the part numbers it has not recorded."""
+    found = await pg_paths_jobs.status(org, ns, batch_id, missing_shown=MISSING_PARTS_SHOWN)
+    if found is None:
+        raise NotFoundError(f"paths batch not found: {batch_id}")
+    status = _JOB_STATUS[found.state]
+    received = int(found.payload["received"])
+    set_code_span_attributes(route=status, results=received)
+    applied_at = ""
+    if status == "applied" and found.finished_at is not None:
+        applied_at = str(to_naive_utc(found.finished_at).replace(microsecond=0))
+    return CodePathsStatusOutput(
+        batch_id=batch_id,
+        status=status,
+        parts_received=received,
+        total_parts=int(found.payload["total_parts"]),
+        missing_parts=found.missing,
+        paths=_header_paths(found.header),
+        paths_applied=int(found.payload.get("paths_applied") or 0),
+        error=_shown_batch_error(found.error if status == "failed" else ""),
+        commit_sha=sha_text(found.payload.get("commit_sha")),
+        applied_at=applied_at,
         git_head=await repo.get_state(org, ns, "git_head"),
     )

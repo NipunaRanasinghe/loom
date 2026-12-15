@@ -772,6 +772,18 @@ upload reads after that insert has landed or can no longer land. A batch found s
 and a part found stored need no lease, so the same upload sent again is taken as soon as
 its row shows.
 
+Under the Postgres authority a batch is a `code_paths` job
+([storage layout](storage-layout.md#jobs), "Shipped indexes") and neither lease is taken.
+A start creates the job under the namespace's transaction-scoped advisory lock, at the
+database's clock, so the namespace's jobs are ordered as they were started. A part is
+stored under the job's upload lease and recorded under its row lock, where the checks
+above are made again: an erasure's fence waits for a part in flight, and of two uploads
+of one part with other content the second is refused when it records. The apply claims
+the job, whose serial key, the namespace, takes the apply lease's place, and saves its
+cursor in the job under its token. A refused header's record on the ingest tier is still
+written under the start lease: it is the one row an upload writes that no job's lease
+covers.
+
 The org and the namespace of every stored row are the ones the transport authorized
 the caller for. The header has no org field, and the namespace in its `shape` is only
 compared with the entry's. A part is refused before anything is stored when the
@@ -1141,7 +1153,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
 | `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
-| `code_paths_batches`, `code_paths_parts`                       | RMT(`version`) with a 30-day TTL; MT with a 7-day TTL                                         | An index another instance shipped, until it is applied: a row a batch, and its parts.         |
+| `code_paths_batches`, `code_paths_parts`                       | RMT(`version`) with a 30-day TTL; MT with a 7-day TTL                                         | An index another instance shipped, until it is applied: a row a batch, and its parts.                 |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |

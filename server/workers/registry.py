@@ -1273,11 +1273,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.code.workers.paths_apply._run",
             "server.code.workers.paths_apply._listed",
             "server.code.workers.paths_apply._next_ready",
+            "server.code.workers.paths_apply._run_jobs",
         ),
         (
             "server.code.workers.paths_apply._apply_namespace",
             "server.code.workers.paths_apply._apply_owned",
             "server.code.workers.paths_apply._publish_bounds",
+            "server.code.workers.paths_apply._settle",
         ),
     ),
     "code_scip_delta": _CODE_TIER,

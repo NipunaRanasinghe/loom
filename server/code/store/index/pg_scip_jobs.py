@@ -311,27 +311,37 @@ async def hand_back(job: jobs.Job, reason: str, *, spared: bool) -> None:
 
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete the jobs enqueued more than the retention ago, oldest first from `after`,
-    with their hash rows by the cascade, in one statement that stops taking jobs once their
-    rows reach `limit`: a job counts itself and its hash rows. Then each deleted job placed
-    in the bucket has its recorded prefix deleted: a job made again under the same id has
-    a prefix of its own. A bucket that fails raises with the rows gone, and leaves those
-    objects to its lifecycle rule. Returns the rows deleted, which reach `limit` while
-    candidates are left, and the latest enqueue deleted."""
-    found = await jobs.enqueued_candidates(KIND, _KEEP_S, after=after, limit=limit)
+    with their hash rows by the cascade (`sweep_uploads`): a job counts itself and its hash
+    rows."""
+    return await sweep_uploads(KIND, _KEEP_S, 1, limit, after)
+
+
+async def sweep_uploads(
+    kind: str, keep_s: float, own_rows: int, limit: int, after: datetime | None
+) -> tuple[int, datetime | None]:
+    """Delete the jobs of an upload kind enqueued more than `keep_s` ago, oldest first
+    from `after`, with their rows by the cascade, in one statement that stops taking jobs
+    once their rows reach `limit`: a job counts `own_rows` (its row and the kind's other
+    rows of it) and its hash rows. Then each deleted job placed in the bucket has its
+    recorded prefix deleted: a job made again under the same id has a prefix of its own.
+    A bucket that fails raises with the rows gone, and leaves those objects to its
+    lifecycle rule. Returns the rows deleted, which reach `limit` while candidates are
+    left, and the latest enqueue deleted."""
+    found = await jobs.enqueued_candidates(kind, keep_s, after=after, limit=limit)
     chosen: list[jobs.Candidate] = []
     rows = 0
     for candidate in found:
         if rows >= limit:
             break
         chosen.append(candidate)
-        rows += 1 + candidate.received
-    deleted = await jobs.delete_quiet(KIND, _KEEP_S, chosen)
+        rows += own_rows + candidate.received
+    deleted = await jobs.delete_quiet(kind, keep_s, chosen)
     # Listed, not taken from the hash rows: a refused part's object and a re-upload's go too.
     await scip_objects.delete_job_parts(
         d.payload["parts_at"] for d in deleted if d.payload.get("parts_in") == "bucket"
     )
     last = max((d.created_at for d in deleted), default=None)
-    return sum(1 + d.received for d in deleted), last
+    return sum(own_rows + d.received for d in deleted), last
 
 
 async def due_age(after: datetime | None) -> float:

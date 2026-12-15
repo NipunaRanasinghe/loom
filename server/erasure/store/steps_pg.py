@@ -1101,6 +1101,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
+    "loom.job_headers": (
+        "the header a shipped index's job carries: the indexer's build, settings and "
+        "stamps, no memory content; deleted with its job (ON DELETE CASCADE), which "
+        "`pg_cell_jobs.delete` deletes with the namespace's jobs."
+    ),
 }
 
 

@@ -504,6 +504,18 @@ class MemoryStore:
             if seq >= first_seq
         ][:limit]
 
+    async def paths_parts_named(
+        self, org: str, ns: str, batch_id: str, parts: dict[int, str]
+    ) -> list[dict[str, Any]]:
+        """The stored parts named by (seq, content hash), in order."""
+        self.reads.append("code_paths_parts")
+        stored = self.parts.get((org, ns, batch_id), {})
+        return [
+            {"seq": seq, "payload": stored[seq][0], "payload_hash": stored[seq][1].encode()}
+            for seq in sorted(parts)
+            if seq in stored and stored[seq][1] == parts[seq]
+        ]
+
     async def paths_part_hash(self, org: str, ns: str, batch_id: str, seq: int) -> str:
         return self.parts.get((org, ns, batch_id), {}).get(seq, ("", ""))[1]
 

@@ -73,7 +73,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index import CodeRepo, build_row
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
-from server.core import leases
+from server.core import jobs, leases
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_errors import is_transient_network_error
@@ -369,9 +369,7 @@ async def apply_snapshot(
     await write_edge_diff(*where, record.edges, commit, stats, snapshot=True)
     await write_miss_diff(*where, record.misses, commit, stats, snapshot=True)
     await write_guard_diff(*where, record.guards, commit, stats, snapshot=True)
-    await _reconcile_facets(
-        *where, record.facets, commit, table="code_test_facets", snapshot=True
-    )
+    await _reconcile_facets(*where, record.facets, commit, table="code_test_facets", snapshot=True)
     return stats
 
 
@@ -915,7 +913,9 @@ async def apply_batch(
     (the budget is spent) and `waiting` (an erasure, an entry that is gone or turned
     local, a held model call, a backend state that clears, a delta off its base while
     an older batch is ready) leave it pending at its cursor for the next pass.
-    `counters` takes the paths applied and retired and the chunks embedded and stubbed."""
+    `counters` takes the paths applied and retired and the chunks embedded and stubbed.
+    `repo` is the code store, or under the Postgres authority the store of the batch's
+    claimed job (`pg_paths_jobs.JobBatches`), whose run ends the job."""
     if (str(batch["org"]), str(batch["namespace"])) != (cfg.org, cfg.namespace):
         raise ValueError("a batch is applied for the entry of its own org and namespace")
     run = _Run(repo, cfg, batch, stop_after, counters if counters is not None else {})
@@ -928,6 +928,8 @@ async def apply_batch(
         return "failed"
     except customer.HOLDS:
         return "waiting"  # the org's model calls are held: the repository waits
+    except jobs.JobLost:
+        raise  # under the Postgres authority: the run no longer holds the batch's job
     except Exception as e:  # one batch must not stop the others
         if isinstance(e, _CLEARS) or is_transient_network_error(e):
             logger.warning("paths apply: batch %s of %s waits: %s", batch_id, cfg.label, e)

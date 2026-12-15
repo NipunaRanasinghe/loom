@@ -1756,6 +1756,7 @@ jobs:
           tests/integration/test_code_scip_jobs_pg.py
           tests/integration/test_code_scip_carry_pg.py
           tests/integration/test_code_scip_bucket_pg.py
+          tests/integration/test_code_paths_jobs_pg.py
           tests/integration/test_instance_transfers_ch.py::test_an_org_exports_downloads_uploads_and_imports
           tests/integration/test_pg_journal_partitions.py
           tests/integration/test_org_oidc_connections_pg.py

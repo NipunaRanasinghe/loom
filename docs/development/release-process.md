@@ -104,11 +104,6 @@ final's run reads it there.
 
 ## Cutting the release
 
-For the first release after 1.4, whose upgrade is a full stop, check one more thing first:
-a target that contains `code.paths_ingest` also keeps that op's batches as `code_paths`
-jobs under the Postgres authority. A release that ships the op without them would stage
-its batches in ClickHouse, and the next, rolling release could not move them.
-
 1. Check that a scheduled run of `.github/workflows/docker-smoke.yml` on `main` from the past week
    passed:
 
