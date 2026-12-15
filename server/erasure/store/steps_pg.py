@@ -858,13 +858,16 @@ async def scrub_pg_document_people(
 # token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its lease
 # ends, as may one an earlier fence cancelled after its turn came, and a finished one sent
 # until its end. A ready job, or a claimed one still waiting its turn in its pass, which
-# its turn finds fenced, has only its last failed run's `fenced_until`, if any.
+# its turn finds fenced, has only its last failed run's `fenced_until`, if any. The cancel
+# copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind written
+# in: keep them in step.
 _FENCE_SESSION = """
 WITH locked AS (
     SELECT j.id, extract(epoch FROM CASE
         WHEN j.state = 'ready' THEN j.fenced_until
         WHEN j.state IN ('done', 'failed') THEN j.lease_until
-        WHEN (j.summary->>'turn')::bigint = j.token - (j.state = 'cancelled')::integer
+        WHEN j.state = 'running' AND (j.summary->>'turn')::bigint = j.token THEN j.lease_until
+        WHEN j.state = 'cancelled' AND (j.summary->>'turn')::bigint = j.token - 1
             THEN j.lease_until
         ELSE j.fenced_until
         END - now()) AS left_s

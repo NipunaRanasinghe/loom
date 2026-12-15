@@ -1394,11 +1394,10 @@ def _drain_queue(org: str, ns: str) -> None:
     """One worker pass over this namespace's queue, in-process (no auth bound, as
     the worker runs); the CI server runs with LOOM_BACKGROUND_WORKERS=off."""
     from server.memory.app import extraction_queue as q
+    from tests.integration._extraction_claims import claim_org
 
     async def one_pass() -> None:
-        rows = await q.claim_batch(
-            limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns, exclude_orgs=()
-        )
+        rows = await claim_org(org, ns, limit=10, lease_seconds=120)
         assert rows, "nothing was queued"
         for row in rows:
             await q.mark_done(row, written=await q.replay_row(row))

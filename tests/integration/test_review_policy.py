@@ -49,6 +49,7 @@ from server.memory.domain import review_policy
 from server.memory.store import pg_memory, pg_publish, reads, review_gate
 from tests.integration import test_memory_code_links as links
 from tests.integration._eventually import wait_until
+from tests.integration._extraction_claims import claim_org
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._spawn import loom_server
@@ -1475,9 +1476,7 @@ async def test_a_covered_append_batch_keeps_the_whole_batch_refusal(
 async def _replay(space: _Space, *, times: int = 1) -> list[int]:
     """Claim the org's queued extractions and run each `times`, as a job delivered that
     many times; the rows written by each run, then every job marked done."""
-    rows = await extraction_queue.claim_batch(
-        limit=50, lease_seconds=300, org_filter=space.org, namespace_filter=NS, exclude_orgs=()
-    )
+    rows = await claim_org(space.org, NS, limit=50, lease_seconds=300)
     assert rows, "nothing was queued"
     written = []
     for row in rows:

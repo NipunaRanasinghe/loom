@@ -418,7 +418,8 @@ async def claim_batch(
 
     Under the Postgres authority the claim is the jobs table's (`_claim_jobs`): each row
     carries its job (`JOB_KEY`), whose token the run's writes name. It takes no org or
-    namespace filter, which only a test sharing ClickHouse with others passes.
+    namespace filter, which only a test sharing ClickHouse with others passes; such a test
+    claims its org's jobs by id under the Postgres authority.
     """
     from server.core.ch import get_client
 
@@ -492,8 +493,10 @@ async def _claim_jobs(limit: int, lease_seconds: int, refused: list[str]) -> lis
         if org is None:
             break
         if got:
+            # A job missing from the read is gone: a session's erasure deletes a claimed
+            # job still waiting its turn without waiting for it.
             enqueued = await pg_jobs.enqueue_times(org, [job.id for job in got])
-            rows += [_row_of(job, enqueued[job.id]) for job in got]
+            rows += [_row_of(job, enqueued[job.id]) for job in got if job.id in enqueued]
         if org in asked:  # past the last org and back: every org was asked
             break
         asked.add(org)

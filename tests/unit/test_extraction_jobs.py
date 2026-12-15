@@ -105,6 +105,10 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             sent.append(("fetchval", sql.split()[0], args))
             return 1
 
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, int]:
+            sent.append(("fetchrow", sql.split()[0], args))
+            return {"held": 1}
+
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             sent.append(("fetch", sql.split()[0], args))
             return [{"id": JOB_ID, "left_s": 12.5}, {"id": OTHER_ID, "left_s": None}]
@@ -245,11 +249,7 @@ async def test_an_error_spends_an_attempt_and_keeps_the_request(
     async def _never(*_: Any, **__: Any) -> Any:
         raise AssertionError("an error writes no payload")
 
-    async def _fail(job: jobs.Job, error: str, **kw: Any) -> None:
-        postgres.append(("fail", error, kw["retry_after_s"]))
-
     monkeypatch.setattr(jobs, "save", _never)
-    monkeypatch.setattr(jobs, "fail", _fail)
     job = _job(q._job_payload(_stored(), "u1"))
     row = {**q._row_of(job, NOW), "attempts": attempts}
 
@@ -258,7 +258,8 @@ async def test_an_error_spends_an_attempt_and_keeps_the_request(
     assert status == (q.STATUS_FAILED if failed else q.STATUS_PENDING)
     assert postgres[1] == ("fetchval", "UPDATE", ("o", JOB_ID, 4, attempts + 1))
     assert "summary = jsonb_set" in pg_jobs._SPENT and "payload" not in pg_jobs._SPENT
-    assert postgres[2] == ("fail", "boom??", None if failed else q.backoff_s(attempts + 1))
+    wait = () if failed else (float(q.backoff_s(attempts + 1)),)
+    assert postgres[2] == ("fetchrow", "UPDATE", ("o", JOB_ID, 4, "boom??", *wait))
 
 
 async def test_a_hold_defers_its_identity_s_other_jobs_in_its_transaction(
@@ -603,6 +604,42 @@ async def test_a_claim_under_postgres_takes_no_org_filter(postgres: list[Any]) -
         await q.claim_batch(limit=1, lease_seconds=60, org_filter="o", exclude_orgs=())
 
 
+async def test_a_claimed_job_deleted_before_its_enqueue_time_is_read_is_left_out(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session's erasure deletes a claimed job waiting its turn without waiting for it,
+    so it can commit between the claim and the read of the enqueue times: the claim
+    answers the jobs the read found. Fails with a KeyError when it indexes the read."""
+    answers = iter([("o", [_job(_stored()), _job(_stored(), id=OTHER_ID)]), (None, [])])
+
+    async def claim(kind: str, **_: Any) -> tuple[str | None, list[jobs.Job]]:
+        return next(answers)
+
+    async def enqueue_times(org: str, ids: list[UUID]) -> dict[UUID, datetime]:
+        assert (org, ids) == ("o", [JOB_ID, OTHER_ID])
+        return {OTHER_ID: NOW}
+
+    monkeypatch.setattr(jobs, "claim", claim)
+    monkeypatch.setattr(pg_jobs, "enqueue_times", enqueue_times)
+    monkeypatch.setattr(q, "_served_last", None)
+    rows = await q.claim_batch(limit=5, lease_seconds=60, exclude_orgs=())
+    assert [(row["queue_id"], row["enqueued_at"]) for row in rows] == [(OTHER_ID.hex, NOW)]
+
+
+async def test_a_drop_stores_its_error_as_a_failed_run_does() -> None:
+    """Fails when a drop binds a NUL or a lone surrogate, which Postgres refuses, or more
+    than 2,000 characters."""
+    sent: list[Any] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append(args)
+
+    error = "dropped: \x00\ud800" + "x" * 3000
+    await pg_jobs.drop(_Conn(), [{"org": "o", "id": JOB_ID}], [error])
+    assert sent == [(["o"], [JOB_ID], ["dropped: ??" + "x" * 1989])]
+
+
 async def test_a_retry_answers_only_what_it_requeued(
     postgres: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -791,13 +828,15 @@ async def test_a_boot_page_stops_at_its_payload_bytes(monkeypatch: pytest.Monkey
 
 
 class _CopyConn:
-    """A page's transaction: the ids each insert of `jobs.copy` binds."""
+    """A page's transaction: the ids and errors each insert of `jobs.copy` binds."""
 
     def __init__(self) -> None:
         self.ids: list[UUID] = []
+        self.errors: list[str] = []
 
     async def fetchval(self, sql: str, *args: Any) -> int:
         self.ids += args[1]
+        self.errors += args[15]  # `last_error`, the 16th column `jobs.copy` binds
         return len(args[1])
 
 
@@ -824,9 +863,8 @@ async def test_a_boot_page_leaves_out_what_it_cannot_carry(
     with caplog.at_level("WARNING", logger="loom.memory.extraction_boot"):
         assert await page.insert(conn) == 2
     assert conn.ids == [UUID(int=1), UUID(int=6)] and page.last is None
+    assert conn.errors == ["", "boom?"]
     assert "3 request(s) Postgres cannot store left out" in caplog.text
-    failed = q.carried_job(_queue_row(5, "failed", last_error="boom\x00"), json.dumps(_stored()))
-    assert failed is not None and failed.last_error == "boom?"
 
 
 def test_a_page_s_cursor_keeps_a_name_postgres_cannot_store() -> None:

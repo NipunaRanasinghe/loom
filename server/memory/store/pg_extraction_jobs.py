@@ -120,9 +120,9 @@ def job_id(queue_id: str) -> UUID | None:
 
 
 def error_text(error: str) -> str:
-    """An error as a job keeps it: its first 2,000 characters, with `?` for each NUL and
-    lone surrogate, which Postgres cannot store."""
-    return as_valid_unicode(str(error)[:2000]).replace("\x00", "?")
+    """An error as a job keeps it: its first 2,000 characters. `jobs.fail` and `jobs.copy`
+    store it with `?` for each NUL and lone surrogate, which Postgres cannot store."""
+    return str(error)[:2000]
 
 
 class _Where:
@@ -306,7 +306,6 @@ async def droppable(
 
 
 async def drop(conn: Any, rows: Sequence[Any], errors: Sequence[str]) -> None:
-    """The locked requests failed, each with its error."""
-    await conn.execute(
-        _DROP, [r["org"] for r in rows], [r["id"] for r in rows], [error_text(e) for e in errors]
-    )
+    """The locked requests failed, each with its error, stored as `jobs.fail` stores one."""
+    texts = [as_valid_unicode(error_text(e)).replace("\x00", "?") for e in errors]
+    await conn.execute(_DROP, [r["org"] for r in rows], [r["id"] for r in rows], texts)
