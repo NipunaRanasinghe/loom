@@ -21,6 +21,7 @@ import pytest
 from server.auth.context import OrgScopeFilter
 from server.core import jobs, mode_steps, pg
 from server.core.ch import get_client
+from server.core.naming import not_reserved_sql
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_pg
 from server.memory.app import projection_failures as pf
@@ -190,8 +191,17 @@ async def test_a_resolve_ends_the_job_a_run_holds(dsn: str) -> None:
 async def test_a_scope_leaves_out_a_namespace_it_hides(dsn: str) -> None:
     hidden = await _record(namespace="priv")
     shown = await _record(namespace="open")
-    scope = OrgScopeFilter(accessible=True, where="", params={"ns_hidden": ["priv"]})
-    named = OrgScopeFilter(accessible=True, where="", params={"ns_list": ["open"]})
+    # As `every_namespace_scope` and `resolve_org_scope` build them.
+    scope = OrgScopeFilter(
+        accessible=True,
+        where=f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
+        params={"ns_hidden": ["priv"]},
+    )
+    named = OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["open"]},
+    )
 
     for one in (scope, named):
         listed = await pf.list_projection_failures(org=ORG, scope=one)
@@ -221,6 +231,18 @@ async def test_the_op_retries_a_waiting_failure_at_once_and_leaves_a_running_one
     assert (await _job(waiting))["state"] == "failed"
     left = await _job(held)
     assert (left["state"], left["token"]) == ("running", taken.token)
+
+
+async def test_the_op_leaves_an_owed_intent_within_its_grace_to_its_writer(dsn: str) -> None:
+    """Fails when the op makes it due: its replay could settle it beside its writer."""
+    owed = await _record(pf.FOLLOW_OWED, payload={"pairs": []})
+    due = (await _job(owed))["lease_until"]
+
+    (result,) = await pf.retry_projection_failures(org=ORG)
+
+    assert (result.failure_id, result.retried, result.reason) == (owed, False, "pending")
+    job = await _job(owed)
+    assert (job["state"], job["lease_until"], job["attempts"]) == ("ready", due, 0)
 
 
 async def test_a_run_ends_its_job_by_its_outcome(dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -330,17 +352,21 @@ async def test_the_first_boot_copies_the_active_and_abandoned_failures_once(
         ]
         return kept[:limit]
 
+    async def sizes(ch: Any, after: Any, limit: int) -> list[int]:
+        return [100] * len(await carried(ch, after, limit))
+
     async def clear(ch: Any) -> None:
         clears.append(True)
 
+    monkeypatch.setattr(pf, "carried_sizes", sizes)
     monkeypatch.setattr(pf, "carried_failures", carried)
     monkeypatch.setattr(pf, "clear_failures", clear)
-    monkeypatch.setattr(projection_repair_boot, "_PAGE", 2)
+    monkeypatch.setattr(projection_repair_boot, "_ROWS", 2)
     step = projection_repair_boot.mode_step(None, Unfinished(users=frozenset({(ORG, "erased")})))
     name = "queue_carried:memory_projection_failures"
 
-    copied = await mode_steps.run_once(name, step.page, step.clear)
-    again = await mode_steps.run_once(name, step.page, step.clear)
+    copied = await mode_steps.run_once(name, step)
+    again = await mode_steps.run_once(name, step)
 
     assert (copied, again, clears) == (3, 0, [True])
     by_id = {r["id"].int: r for r in await pg.fetch("SELECT * FROM loom.jobs")}
@@ -374,6 +400,10 @@ async def test_the_copy_reads_the_active_and_abandoned_failures_in_key_order() -
         assert [(r["failure_id"], r["status"]) for r in read] == [
             (uuid.UUID(int=1), "active"),
             (uuid.UUID(int=3), "abandoned"),
+        ]
+        assert await pf.carried_sizes(ch, start, 2) == [
+            len(r["payload"]) + len(r["error_message"]) + sum(len(k) for k in r["memory_keys"])
+            for r in (rows[0], rows[2])
         ]
         past = await pf.carried_failures(ch, pf.carried_key(read[0]), 1)
         assert [r["failure_id"] for r in past] == [uuid.UUID(int=3)]

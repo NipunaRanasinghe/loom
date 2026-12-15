@@ -415,7 +415,8 @@ queues. Requirements, as the module meets them:
 - **Retention.** A kind keeps what its table keeps today: a finished job keeps its row for
   its kind's status op, then the sweep for its kind deletes it on its table's TTL today (an
   extraction job 30 days after enqueue, a `projection_repair` job 30 days after it is
-  resolved, one that failed kept until resolved); each attempt is also an `events` row.
+  resolved, one that failed kept until an erasure of its scope deletes it, as its
+  ClickHouse row is); each attempt is also an `events` row.
   `sweep` deletes a kind's jobs in the finished states it names by when they finished, and
   `sweep_enqueued` its jobs in every state by when they were enqueued, and `sweep_expired`
   its jobs in every state by the `expires_at` their payload holds. Each leaves a job to a

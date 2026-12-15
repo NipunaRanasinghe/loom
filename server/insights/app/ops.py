@@ -27,7 +27,7 @@ from server.insights.api.models_ops import (
 )
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
-from server.memory.app.projection_failures import TEXT_REASON
+from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
 
 log = logging.getLogger(__name__)
 
@@ -657,10 +657,6 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
 
 
-# What `abandon` appends to a failure's stored message, before the retry's reason.
-_ABANDONED_SEP = "; abandoned: "
-
-
 def _shown_error_message(message: str, status: str, error_type: str) -> str:
     """A projection failure's message as the list shows it: a reason Loom recorded as
     text (`error_type` "-") whole, else only the reason a retry abandoned it with,
@@ -668,7 +664,7 @@ def _shown_error_message(message: str, status: str, error_type: str) -> str:
     or the server's address; `error_type` names its kind."""
     if error_type == TEXT_REASON:
         return message
-    _, sep, reason = message.rpartition(_ABANDONED_SEP)
+    _, sep, reason = message.rpartition(ABANDONED_SEP)
     if sep and status == "abandoned":
         return f"abandoned: {reason}"
     return ""

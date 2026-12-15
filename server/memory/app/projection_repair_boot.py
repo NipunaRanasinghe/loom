@@ -6,10 +6,14 @@ Under the Postgres authority a projection failure is a job of kind `projection_r
 from the ClickHouse authority, holds them in ClickHouse's loom.memory_projection_failures.
 The step copies the active and abandoned ones a page at a time in the table's key order,
 each at its id and creation time (`projection_failures.carried_job`): a resolved failure
-holds nothing the repair or an operator acts on again. It leaves out a failure in the
-scope of an erasure the ledger has not completed, and one whose identity Postgres cannot
-store, which it counts in the log. Its clear then deletes every row of the ClickHouse
-table, those it left out included.
+holds nothing the repair or an operator acts on again. A failure of a bulk write holds
+every entry of it, so a page reads the sizes of up to `_ROWS` failures first, then reads
+whole only those that fit `_BYTES` (at least one). No process writes the table during the
+boot, so both reads find the same failures.
+
+It leaves out a failure in the scope of an erasure the ledger has not completed, and one
+whose identity Postgres cannot store, which it counts in the log. Its clear then deletes
+every row of the ClickHouse table, those it left out included.
 """
 
 from __future__ import annotations
@@ -17,39 +21,53 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import jobs, mode_steps, pg
+from server.core import jobs, mode_steps
 from server.erasure.domain.scopes import Unfinished
 from server.memory.app import projection_failures as pf
 
 log = logging.getLogger("loom.memory.projection_repair_boot")
 
-# Failures read a page: small rows, one ClickHouse read and one Postgres insert each.
-_PAGE = 1000  # not a setting: a one-time copy's page
+# Not settings: a one-time copy's page. Failures whose sizes a page reads, and the bytes
+# of text it copies (at least one failure).
+_ROWS = 1000
+_BYTES = 8 << 20
+
+
+def _fitting(sizes: list[int]) -> int:
+    """How many of the first failures, of these sizes, fit `_BYTES`: at least one."""
+    total = 0
+    for n, size in enumerate(sizes):
+        total += size
+        if n and total > _BYTES:
+            return n
+    return len(sizes)
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    async def page(after: Any) -> mode_steps.Page:
-        rows = await pf.carried_failures(ch, after, _PAGE)
+    async def page(cursor: list[str] | None) -> mode_steps.Page:
+        after = None if cursor is None else mode_steps.key_of(cursor)
+        sizes = await pf.carried_sizes(ch, after, _ROWS)
+        taken = _fitting(sizes)
+        rows = await pf.carried_failures(ch, after, taken) if taken else []
         carried: list[jobs.Carried] = []
-        skipped = 0
         for row in rows:
             copied = pf.carried_job(row)
             job = copied.job
-            if unfinished.covers(job.org, job.namespace, job.user_id, job.session_id):
-                continue
-            if pg.unstorable((job.org, job.namespace, job.agent, job.user_id, job.session_id)):
-                skipped += 1
-                continue
-            carried.append(copied)
-        if skipped:
-            log.warning("projection failures copy: %d Postgres cannot store left out", skipped)
+            if not unfinished.covers(job.org, job.namespace, job.user_id, job.session_id):
+                carried.append(copied)
 
         async def insert(conn: Any) -> int:
-            return await jobs.copy(conn, carried)
+            copied = await jobs.copy(conn, carried)
+            if copied.skipped:
+                log.warning(
+                    "projection failures copy: %d Postgres cannot store left out", copied.skipped
+                )
+            return copied.inserted
 
-        # A short page is the last: nothing past it is left to read.
-        last = rows[-1] if len(rows) == _PAGE else None
-        return mode_steps.Page(insert, None if last is None else pf.carried_key(last))
+        # A short read whose every failure fit is the last page.
+        ended = len(sizes) < _ROWS and taken == len(sizes)
+        last = None if ended or not rows else mode_steps.cursor(pf.carried_key(rows[-1]))
+        return mode_steps.Page(insert, last)
 
     async def clear() -> None:
         await pf.clear_failures(ch)

@@ -1518,14 +1518,16 @@ recorded or replayed; the reply names it as the `entity_types_dropped` degradati
 Under the Postgres authority a failure is a job of kind `projection_repair` in
 `loom.jobs` ([jobs](storage-layout.md#jobs)), its id the `failure_id` and its payload
 held under its writer, so a user's erasure finds it. A failure the writer settles itself
-(an intent) falls due a flush later, and the flush withdraws it once its work landed. The
-worker claims one due failure a statement, one org after another, keeps its lease renewed
-while the replay runs, and ends the job by the outcome: done once repaired, failed with
-the reason once given up on, else due again a pass later.
-`ops.projection_failures.resolve` raises the job's token, so a replay under way writes
-nothing more. `ops.projection_failures.retry` makes the listed failures due, one waiting
-out a backoff included, and claims each by id, so the worker and the op never replay one
-failure at once.
+(an intent) falls due 20 seconds later, two periods of the writer's flush, and a follow or
+owed-facts intent 10 minutes later (`OWED_GRACE_S`), so the flush withdraws it once its
+work landed. The worker claims one due failure a statement, one org after another, keeps
+its lease renewed while the replay runs, each ClickHouse write starting before the lease
+as last renewed ends, and ends the job by the outcome: done once repaired, failed with the
+reason once given up on, else due again a pass later. `ops.projection_failures.resolve`
+raises the job's token, so a replay under way writes nothing more.
+`ops.projection_failures.retry` makes the listed failures due, one waiting out a backoff
+included but not a follow or owed-facts intent within its 10 minutes, and claims each by
+id, so the worker and the op never replay one failure at once.
 
 ### Deferred and ambient extraction
 

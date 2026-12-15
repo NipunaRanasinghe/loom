@@ -5,11 +5,13 @@ server/memory/store/pg_projection_repairs.py).
 - a batch is recorded in one statement, each failure its job at its id, the recorded
   payload under its writer; an intent falls due once its writer's flush had its turn;
 - the list, a resolve and the intents' flush send no ClickHouse statement and no mutation;
-- a repair runs while its job is held, ends it by its outcome, and stops writing once an
-  erasure or another claim takes it;
+- a repair runs while its job is held, its writes under the lease as last renewed, ends
+  it by its outcome, and stops writing once an erasure or another claim takes it;
 - the op's retry claims each failure by id right before it runs it;
 - the worker's pass claims past every org that waits, then sweeps;
-- the first boot's step copies the active and abandoned failures a page at a time.
+- the first boot's step copies the active and abandoned failures a page at a time, each
+  page bounded in bytes;
+- the org scope reads the same in Postgres, and one it cannot render refuses the read.
 
 The ClickHouse-only paths are test_projection_failures.py's. The statements run against
 Postgres in tests/integration/test_projection_repairs_pg.py.
@@ -18,6 +20,8 @@ Postgres in tests/integration/test_projection_repairs_pg.py.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import logging
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -25,10 +29,11 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import OrgScopeFilter
-from server.core import jobs, pg
+from server.auth.context import OrgScopeFilter, every_namespace_scope, resolve_org_scope
+from server.core import jobs, pg, rmt_carry
+from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.erasure.domain.scopes import Unfinished
-from server.memory.app import intent_marks, projection_repair_boot
+from server.memory.app import intent_marks, owner_report, projection_repair_boot
 from server.memory.app import projection_failures as pf
 from server.memory.store import pg_projection_repairs as pg_repairs
 from server.memory.workers import projection_repair as worker
@@ -37,6 +42,8 @@ from tests.unit.ch_fake import RecordingCH
 
 FAILURE = "00000000-0000-4000-8000-0000000000ab"
 NOW = datetime(2026, 9, 12, 10, 0, tzinfo=UTC)
+# A member's scope as `resolve_org_scope` builds it.
+MEMBER_WHERE = " AND namespace IN {ns_list:Array(String)}"
 
 
 @pytest.fixture
@@ -82,7 +89,6 @@ def _job(**kw: Any) -> jobs.Job:
             "error_type": "RuntimeError",
             "source_operation": "memory.set",
         },
-        "created_at": NOW,
         **kw,
     }
     return jobs.Job(**fields)
@@ -241,7 +247,7 @@ async def test_a_resolve_is_one_update_by_parsed_id_and_no_mutation(
         return "UPDATE 1"
 
     monkeypatch.setattr(pg, "execute", execute)
-    scope = OrgScopeFilter(accessible=True, where="", params={"ns_list": ["n"]})
+    scope = OrgScopeFilter(accessible=True, where=MEMBER_WHERE, params={"ns_list": ["n"]})
     ids = [FAILURE, FAILURE.upper(), "f-not-an-id"]
 
     resolved = await pf.mark_projection_failures_resolved(org="o", failure_ids=ids, scope=scope)
@@ -340,6 +346,62 @@ async def test_a_run_whose_job_is_taken_stops_before_its_next_write(
     assert (result.retried, result.reason) == (False, "pending")
 
 
+async def test_a_run_s_writes_follow_its_renewed_lease(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the run's sends keep its claim's first deadline: every write of a replay
+    that outlasts it would be refused as late while its job is still held."""
+    monkeypatch.setattr(pf, "_LEASE_S", 0.6)  # renewed every 0.1 s
+    _calls(monkeypatch, jobs, "complete", "fail")
+    left: list[float] = []
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        return dataclasses.replace(job, deadline=time.monotonic() + lease_s)
+
+    async def retry(failure: pf.ProjectionFailureRow, *, ch: Any) -> Any:
+        await asyncio.sleep(1)  # past the claim's deadline
+        end = rmt_carry._lease_end()
+        assert end is not None
+        left.append(end - time.monotonic())
+        return _result(resolved=True)
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    monkeypatch.setattr(pf, "_retry_as_writer", retry)
+
+    result = await pf._run_job(_job(deadline=time.monotonic() + 0.6), ch=None)
+
+    assert result.resolved and left[0] > 0
+
+
+async def test_a_run_whose_payload_save_finds_its_job_taken_reports_pending(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retry answers the lost job as its error: the op would report an
+    error for a failure an operator just resolved, and the worker count it failed."""
+    from server.memory.store import conflict_resolver
+
+    sent = _calls(monkeypatch, jobs, "complete", "fail")
+
+    async def save(job: jobs.Job, payload: dict[str, Any], **kw: Any) -> jobs.Job:
+        raise jobs.JobLost("an operator resolved it")
+
+    async def follow(failure: pf.ProjectionFailureRow, *, ch: Any) -> str:
+        await pf._update_payload(failure, {"landed": [1]}, ch=ch)
+        return ""
+
+    async def not_erasing(org: str, *, ch: Any = None) -> bool:
+        return False
+
+    monkeypatch.setattr(jobs, "save", save)
+    monkeypatch.setattr(pf, "_retry_follow_rows", follow)
+    monkeypatch.setattr(conflict_resolver, "under_erasure", not_erasing)
+
+    result = await pf._run_job(_job(), ch=None)
+
+    assert (result.retried, result.reason, result.error) == (False, "pending", "")
+    assert not sent
+
+
 async def test_a_payload_change_is_saved_under_the_run_s_token(
     postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -379,12 +441,13 @@ async def test_the_op_retry_claims_each_failure_by_id_right_before_it_runs(
         order.append(("run", job.id))
         return _result(resolved=True)
 
-    async def due_now(org: str, ids: list[uuid.UUID]) -> None:
+    async def due_now(org: str, ids: list[uuid.UUID], **kw: Any) -> None:
+        assert kw == {"graced": pf._GRACED, "grace_s": pf.OWED_GRACE_S}
         order.append(("due", org, ids))
 
     monkeypatch.setattr(pf, "list_projection_failures", listing)
     monkeypatch.setattr(jobs, "claim_ids", claim_ids)
-    monkeypatch.setattr(pf.pg_repairs, "due_now", due_now)
+    monkeypatch.setattr(pg_repairs, "due_now", due_now)
     monkeypatch.setattr(pf, "_run_job", run)
 
     results = await pf.retry_projection_failures(org="o", ch=object())
@@ -501,53 +564,96 @@ def test_an_active_failure_is_carried_ready_and_an_abandoned_one_failed() -> Non
     assert abandoned.job.payload["error_message"] == "boom"
 
 
-async def test_the_step_pages_by_key_and_leaves_out_an_erasure_s_and_unstorable_rows(
-    monkeypatch: pytest.MonkeyPatch,
+def _boot(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], sizes: list[int]
+) -> tuple[Any, list[Any]]:
+    """The step over `rows` of `sizes` bytes, each read recorded."""
+    reads: list[Any] = []
+
+    def past(after: Any) -> int:
+        return 0 if after is None else int(uuid.UUID(after[4]))
+
+    async def carried_sizes(ch: Any, after: Any, limit: int) -> list[int]:
+        reads.append(("sizes", limit))
+        return sizes[past(after) : past(after) + limit]
+
+    async def carried(ch: Any, after: Any, limit: int) -> list[dict[str, Any]]:
+        reads.append(("rows", limit))
+        return rows[past(after) : past(after) + limit]
+
+    monkeypatch.setattr(pf, "carried_sizes", carried_sizes)
+    monkeypatch.setattr(pf, "carried_failures", carried)
+    unfinished = Unfinished(users=frozenset({("o", "erased")}))
+    return projection_repair_boot.mode_step(None, unfinished), reads
+
+
+async def test_the_step_pages_by_key_and_leaves_out_an_erasure_s_rows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     rows = [
         _ch_row(1, "active"),
         _ch_row(2, "active", payload='{"user_id": "erased"}'),
         _ch_row(3, "abandoned"),
-        _ch_row(4, "active", payload='{"user_id": "u\\u0000x"}'),
+        _ch_row(4, "active"),
     ]
-    asked: list[Any] = []
-
-    async def carried(ch: Any, after: Any, limit: int) -> list[dict[str, Any]]:
-        asked.append(after)
-        start = 0 if after is None else int(uuid.UUID(after[4]))
-        return rows[start : start + limit]
-
+    step, _ = _boot(monkeypatch, rows, [10] * 4)
     copies: list[Any] = []
 
-    async def copy(conn: Any, carried_rows: list[jobs.Carried]) -> int:
+    async def copy(conn: Any, carried_rows: list[jobs.Carried]) -> jobs.Copied:
         copies.append([c.job.id.int for c in carried_rows])
-        return len(carried_rows)
+        return jobs.Copied(len(carried_rows), 1)
 
-    monkeypatch.setattr(pf, "carried_failures", carried)
     monkeypatch.setattr(jobs, "copy", copy)
-    monkeypatch.setattr(projection_repair_boot, "_PAGE", 3)
-    step = projection_repair_boot.mode_step(None, Unfinished(users=frozenset({("o", "erased")})))
+    monkeypatch.setattr(projection_repair_boot, "_ROWS", 3)
 
     first = await step.page(None)
-    assert first.insert is not None and await first.insert(None) == 2
-    assert first.last == ["o", "n", pf.EDGES_CLOSE, "2026-09-12 10:00:03", str(uuid.UUID(int=3))]
+    assert first.insert is not None
+    with caplog.at_level(logging.WARNING, logger="loom.memory.projection_repair_boot"):
+        assert await first.insert(None) == 2
+    assert "1 Postgres cannot store left out" in caplog.text
+    key = ["o", "n", pf.EDGES_CLOSE, "2026-09-12 10:00:03", str(uuid.UUID(int=3))]
+    assert first.last == [part.encode().hex() for part in key]
     second = await step.page(first.last)
     assert second.last is None  # a short page is the last
-    assert second.insert is not None and await second.insert(None) == 0
-    assert copies == [[1, 3], []]
+    assert second.insert is not None and await second.insert(None) == 1
+    assert copies == [[1, 3], [4]]
 
 
-async def test_the_copy_reads_the_status_first_and_pages_by_key() -> None:
+async def test_a_page_stops_at_its_bytes_and_reads_whole_only_what_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page reads the text of more failures than fit its bytes, or copies
+    nothing past a failure larger than them."""
+    monkeypatch.setattr(projection_repair_boot, "_BYTES", 100)
+    rows = [_ch_row(n, "active") for n in range(1, 6)]
+    step, reads = _boot(monkeypatch, rows, [60, 30, 20, 500, 5])
+
+    first = await step.page(None)
+    assert reads == [("sizes", 1000), ("rows", 2)]
+    second = await step.page(first.last)  # 20 fits; 500 would not
+    third = await step.page(second.last)  # one too large for the bytes alone
+    fourth = await step.page(third.last)
+
+    assert [r[1] for r in reads[2:]] == [1000, 1, 1000, 1, 1000, 1]
+    assert fourth.last is None
+
+
+async def test_the_copy_reads_sizes_then_rows_by_key_range() -> None:
     ch = RecordingCH().on("FROM loom.memory_projection_failures", [])
     after = ["o", "n", "p", "2026-09-12 10:00:03", FAILURE]
 
-    await pf.carried_failures(ch, after, 1000)
+    await pf.carried_sizes(ch, after, 1000)
+    await pf.carried_failures(ch, after, 3)
     await pf.clear_failures(ch)
 
-    read, clear = ch.calls
-    assert "PREWHERE status IN ('active', 'abandoned')" in read.sql
-    assert "org >= {k0:String}" in read.sql and "LIMIT {lim:UInt32}" in read.sql
-    assert {f"k{n}": v for n, v in enumerate(after)}.items() <= read.params.items()
+    sizes, read, clear = ch.calls
+    for sent in (sizes, read):
+        assert "PREWHERE status IN ('active', 'abandoned')" in sent.sql
+        # Column by column, which the primary index prunes to the range.
+        assert "(org > {a0:String} OR (org = {a0:String} AND" in sent.sql
+        assert {f"a{n}": v for n, v in enumerate(after)}.items() <= sent.params.items()
+    assert "length(payload)" in sizes.sql and " payload," not in sizes.sql
+    assert (sizes.params["lim"], read.params["lim"]) == (1000, 3)
     assert clear.sql.startswith("ALTER TABLE loom.memory_projection_failures DELETE WHERE 1")
     assert "mutations_sync = 0" in clear.sql
 
@@ -555,26 +661,51 @@ async def test_the_copy_reads_the_status_first_and_pages_by_key() -> None:
 # --- the org scope in Postgres ----------------------------------------------------------
 
 
-def test_the_org_scope_reads_the_same_in_postgres() -> None:
+async def test_the_org_scope_reads_the_same_in_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     args: list[Any] = []
 
     def bind(value: Any) -> str:
         args.append(value)
         return f"${len(args)}"
 
-    member = OrgScopeFilter(True, " AND namespace IN {ns_list:Array(String)}", {"ns_list": ["a"]})
+    member = OrgScopeFilter(True, MEMBER_WHERE, {"ns_list": ["a"]})
     assert member.pg_terms(bind) == ["namespace = ANY($1::text[])"]
     admin = OrgScopeFilter(
         True,
-        "",
+        " AND (NOT startsWith(namespace, {col_prefix:String})"
+        " OR namespace IN {col_readable:Array(String)})"
+        f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
         {"col_prefix": "col-", "col_readable": ["col-x"], "ns_hidden": ["secret"]},  # type: ignore[dict-item]
     )
-    terms = admin.pg_terms(bind)
-    assert terms[0].startswith("namespace !~ ")
-    assert terms[1:] == [
+    assert admin.pg_terms(bind) == [
         "(NOT starts_with(namespace, $2::text) OR namespace = ANY($3::text[]))",
+        NOT_RESERVED_PG,
         "NOT (namespace = ANY($4::text[]))",
     ]
     assert args == [["a"], "col-", ["col-x"], ["secret"]]
     # Auth off: only the reserved names stay out.
-    assert OrgScopeFilter(True, "", {}).pg_terms(bind) == [terms[0]]
+    assert (await resolve_org_scope("o")).pg_terms(bind) == [NOT_RESERVED_PG]
+
+    async def hidden(org: str) -> list[str]:
+        return ["secret"]
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
+    terms = (await every_namespace_scope("o")).pg_terms(bind)
+    assert terms == [NOT_RESERVED_PG, "NOT (namespace = ANY($5::text[]))"]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        owner_report.namespace_scope(["a"]),
+        OrgScopeFilter(True, " AND m.namespace IN {ns_list:Array(String)}", {"ns_list": ["a"]}),
+        OrgScopeFilter(True, f" AND {not_reserved_sql()} AND agent = 'a'", {}),
+    ],
+    ids=["another parameter", "another column", "another term"],
+)
+def test_a_scope_postgres_cannot_render_refuses_the_read(scope: OrgScopeFilter) -> None:
+    """Fails when a term the Postgres read drops would widen it past the ClickHouse one."""
+    with pytest.raises(ValueError):
+        scope.pg_terms(lambda value: "$1")

@@ -40,11 +40,13 @@ WHERE org = $1 AND kind = 'projection_repair' AND id = ANY($2::uuid[])
 
 # An operator's retry: the ready jobs among the ids due now, so one waiting out a backoff or
 # its writer's flush is retried at once, as the ClickHouse row is; a running one is left to
-# its run.
+# its run, and one of the projections ($3) within its grace ($4 seconds) to its writer, as
+# the ClickHouse retry leaves it pending.
 _DUE_NOW = (
     "UPDATE loom.jobs SET lease_until = now(), updated_at = clock_timestamp() "
     "WHERE org = $1 AND kind = 'projection_repair' AND id = ANY($2::uuid[]) "
-    "AND state = 'ready' AND lease_until > now()"
+    "AND state = 'ready' AND lease_until > now() AND NOT ("
+    "summary->>'projection' = ANY($3::text[]) AND created_at > now() - make_interval(secs => $4))"
 )
 
 
@@ -101,6 +103,7 @@ async def resolve(org: str, ids: Sequence[UUID], *, scope: Scope | None) -> None
     await pg.execute(_RESOLVE.format(scope=scoped), *args)
 
 
-async def due_now(org: str, ids: Sequence[UUID]) -> None:
-    """The ready failures among `ids` due now, for an operator's retry to claim."""
-    await pg.execute(_DUE_NOW, org, list(ids))
+async def due_now(org: str, ids: Sequence[UUID], *, graced: Sequence[str], grace_s: float) -> None:
+    """The ready failures among `ids` due now, for an operator's retry to claim, but for
+    one of the `graced` projections younger than `grace_s`."""
+    await pg.execute(_DUE_NOW, org, list(ids), list(graced), float(grace_s))

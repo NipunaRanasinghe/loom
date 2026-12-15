@@ -6423,7 +6423,7 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 
     class _CH:
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
-            sent_under.append(rmt_carry._lease_end.get())
+            sent_under.append(rmt_carry._lease_end())
 
     start_by = time.monotonic() + 30
     row = {"row_hash": "h", "ts": datetime.now(UTC)}
@@ -6588,7 +6588,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
         order.append("publish")
 
     async def _then() -> int:
-        order.append("leased" if rmt_carry._lease_end.get() is not None else "unleased")
+        order.append("leased" if rmt_carry._lease_end() is not None else "unleased")
         raise RuntimeError("ClickHouse refused the copy")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -300,6 +300,27 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     return hidden, unverified
 
 
+# The terms of an org scope's ClickHouse filter over `column`, each named by its
+# parameters: `OrgScopeFilter.pg_terms` renders the filters built of them alone.
+def _member_sql(column: str) -> str:
+    return f" AND {column} IN {{ns_list:Array(String)}}"
+
+
+def _collections_sql(column: str) -> str:
+    return (
+        f" AND (NOT startsWith({column}, {{col_prefix:String}})"
+        f" OR {column} IN {{col_readable:Array(String)}})"
+    )
+
+
+def _not_reserved_sql(column: str) -> str:
+    return f" AND {not_reserved_sql(column)}"
+
+
+def _hidden_sql(column: str) -> str:
+    return f" AND {column} NOT IN {{ns_hidden:Array(String)}}"
+
+
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
     """A WHERE fragment that leaves out every collection of `org` the current
     caller cannot read: by prefix, so it names only the readable ones. Empty
@@ -312,8 +333,7 @@ async def collection_clause(org: str, column: str = "namespace") -> tuple[str, d
         return "", {}
     readable = await sharing.readable(auth, org)
     return (
-        f" AND (NOT startsWith({column}, {{col_prefix:String}})"
-        f" OR {column} IN {{col_readable:Array(String)}})",
+        _collections_sql(column),
         {"col_prefix": COLLECTION_PREFIX, "col_readable": readable},
     )
 
@@ -334,19 +354,32 @@ class OrgScopeFilter:
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
-        holds: `bind` binds a value and returns its placeholder. Only for a scope over
-        `namespace`, `resolve_org_scope`'s default column."""
+        holds: `bind` binds a value and returns its placeholder. A ValueError unless
+        `where` is exactly the ClickHouse filter of these terms over `namespace`
+        (`resolve_org_scope`'s default column), so a term added to the filter, or a filter
+        over another column, refuses the read rather than widening it."""
         if "ns_list" in self.params:
-            return [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
-        terms = [NOT_RESERVED_PG]
-        if "col_prefix" in self.params:
-            prefix, readable = bind(self.params["col_prefix"]), bind(self.params["col_readable"])
-            terms.append(
-                f"(NOT starts_with(namespace, {prefix}::text) "
-                f"OR namespace = ANY({readable}::text[]))"
-            )
-        if "ns_hidden" in self.params:
-            terms.append(f"NOT (namespace = ANY({bind(self.params['ns_hidden'])}::text[]))")
+            where = _member_sql("namespace")
+            terms = [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
+        else:
+            where, terms = "", []
+            if "col_prefix" in self.params:
+                where += _collections_sql("namespace")
+                prefix, readable = (
+                    bind(self.params["col_prefix"]),
+                    bind(self.params["col_readable"]),
+                )
+                terms.append(
+                    f"(NOT starts_with(namespace, {prefix}::text) "
+                    f"OR namespace = ANY({readable}::text[]))"
+                )
+            where += _not_reserved_sql("namespace")
+            terms.append(NOT_RESERVED_PG)
+            if "ns_hidden" in self.params:
+                where += _hidden_sql("namespace")
+                terms.append(f"NOT (namespace = ANY({bind(self.params['ns_hidden'])}::text[]))")
+        if where != self.where:
+            raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
 
 
@@ -376,9 +409,9 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)
-    where += f" AND {not_reserved_sql(column)}"
+    where += _not_reserved_sql(column)
     if hidden:
-        where += f" AND {column} NOT IN {{ns_hidden:Array(String)}}"
+        where += _hidden_sql(column)
         params["ns_hidden"] = hidden
     return OrgScopeFilter(accessible=True, where=where, params=params)
 
@@ -420,17 +453,13 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch below.
     if auth is None:
-        return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
+        return OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
     ns_list = await rollup_member_namespaces(org)
     if not ns_list:
         return OrgScopeFilter(accessible=False, where="", params={})
-    return OrgScopeFilter(
-        accessible=True,
-        where=f" AND {column} IN {{ns_list:Array(String)}}",
-        params={"ns_list": ns_list},
-    )
+    return OrgScopeFilter(accessible=True, where=_member_sql(column), params={"ns_list": ns_list})
 
 
 __all__ = [

@@ -4,10 +4,11 @@ Under the Postgres authority a failure is a job of kind `projection_repair` in
 `loom.jobs` (`server/memory/store/pg_projection_repairs.py`, `server/core/jobs.py`), its
 id the failure id, and nothing here reads or writes the ClickHouse table, which the first
 boot copied and emptied (`server/memory/app/projection_repair_boot.py`). A batch is
-recorded in one statement; an intent falls due once its writer's flush had its chance,
-which withdraws it (`intent_marks`). A repair runs one claimed job at a time while the job
-is held, and ends it by its outcome: done once repaired, failed once given up on, else
-due again a pass later.
+recorded in one statement. An intent falls due 20 s later (`2 * intent_marks.FLUSH_S`), and
+a follow or owed-facts intent `OWED_GRACE_S` (600 s) later, so its writer's flush withdraws
+it before a claim takes it (`intent_marks`). A repair runs one claimed job at a time while
+the job is held, and ends it by its outcome: done once repaired, failed once given up on,
+else due again a pass later.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.core.datetimes import (
     to_naive_utc,
 )
 from server.core.errors import caller_text
+from server.core.key_range import after_key_params, after_key_sql
 from server.identity.domain.read_scope import (
     READ_SCOPE_KEY,
     WHOLE_NAMESPACE,
@@ -194,8 +196,8 @@ def projection_failure_row(
 # Under the Postgres authority: a run's lease, renewed while it lasts, as an instance
 # transfer's is.
 _LEASE_S = 120  # not a setting: renewed while a run lasts
-# What `abandon` appends to a failure's stored message, before the reason.
-_ABANDONED = "; abandoned: "
+# What abandoning a failure appends to its stored message, before the reason.
+ABANDONED_SEP = "; abandoned: "
 
 
 def _new_job(row: Mapping[str, Any], *, intent: bool) -> jobs.NewJob:
@@ -323,38 +325,50 @@ def _row_from_ch(row: dict[str, Any]) -> ProjectionFailureRow:
 _STATUS = {"ready": "active", "running": "active", "done": "resolved", "failed": "abandoned"}
 
 
-def _failure_of(row: Mapping[str, Any], job: jobs.Job | None = None) -> ProjectionFailureRow:
-    """A `projection_repair` job, a listed row or a claimed `job`, as the failure it holds:
-    an abandoned one's reason appended to its message, as the ClickHouse row's is."""
-    payload, summary = row["payload"], row["summary"]
-    state = str(row.get("state") or "running")
-    message = str(payload.get("error_message") or "")
+def _recorded(payload: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of a failure its job's payload and summary hold."""
+    return {
+        "projection": str(summary.get("projection") or ""),
+        "source_operation": str(summary.get("source_operation") or ""),
+        "error_type": str(summary.get("error_type") or ""),
+        "source_resource_id": str(payload.get("source_resource_id") or ""),
+        "memory_keys": [str(k) for k in payload.get("memory_keys") or []],
+        "error_message": str(payload.get("error_message") or ""),
+        "payload": dict(next(iter(payload.get("users", {}).values()), None) or {}),
+    }
+
+
+def _failure_of(row: Mapping[str, Any]) -> ProjectionFailureRow:
+    """A listed `projection_repair` job as the failure it holds: an abandoned one's reason
+    appended to its message, as the ClickHouse row's is."""
+    recorded = _recorded(row["payload"], row["summary"])
+    state = str(row["state"])
     if state == "failed":
-        message += _ABANDONED + str(row.get("last_error") or "")
-    finished = row.get("finished_at")
-    created = row.get("created_at")
+        recorded["error_message"] += ABANDONED_SEP + str(row["last_error"] or "")
+    finished = row["finished_at"]
     return ProjectionFailureRow(
         failure_id=str(row["id"]),
         org=str(row["org"]),
         namespace=str(row["namespace"]),
         agent=str(row["agent"]),
-        projection=str(summary.get("projection") or ""),
-        source_operation=str(summary.get("source_operation") or ""),
-        source_resource_id=str(payload.get("source_resource_id") or ""),
-        memory_keys=[str(k) for k in payload.get("memory_keys") or []],
-        error_type=str(summary.get("error_type") or ""),
-        error_message=message,
-        payload=dict(next(iter(payload.get("users", {}).values()), None) or {}),
-        status=_STATUS.get(state, "active"),
-        created_at=None if created is None else to_naive_utc(created),
+        status=_STATUS[state],
+        created_at=to_naive_utc(row["created_at"]),
         resolved_at=to_naive_utc(finished) if state == "done" and finished else None,
-        job=job,
+        **recorded,
     )
 
 
 def _claimed(job: jobs.Job) -> ProjectionFailureRow:
-    fields = ("org", "id", "namespace", "agent", "payload", "summary", "created_at")
-    return _failure_of({f: getattr(job, f) for f in fields}, job)
+    """A claimed job as the active failure its run retries, the job on it. No creation
+    time: a job's grace is its due time (`_new_job`, `pg_repairs.due_now`)."""
+    return ProjectionFailureRow(
+        failure_id=str(job.id),
+        org=job.org,
+        namespace=job.namespace,
+        agent=job.agent,
+        job=job,
+        **_recorded(job.payload, job.summary),
+    )
 
 
 def _failure_id(text: str) -> uuid.UUID | None:
@@ -489,12 +503,12 @@ async def mark_projection_failures_abandoned(
         """
         ALTER TABLE loom.memory_projection_failures
         UPDATE status = 'abandoned',
-               error_message = concat(error_message, '; abandoned: ', {reason:String})
+               error_message = concat(error_message, {sep:String}, {reason:String})
         WHERE org = {org:String}
           AND toString(failure_id) IN {failure_ids:Array(String)}
           AND status = 'active'
         """,
-        params={"org": org, "failure_ids": failure_ids, "reason": reason},
+        params={"org": org, "failure_ids": failure_ids, "sep": ABANDONED_SEP, "reason": reason},
     )
 
 
@@ -519,7 +533,7 @@ async def retry_failures(
         for failure in failures:
             by_org.setdefault(failure.org, []).append(uuid.UUID(failure.failure_id))
         for org, ids in sorted(by_org.items()):
-            await pg_repairs.due_now(org, ids)
+            await pg_repairs.due_now(org, ids, graced=_GRACED, grace_s=OWED_GRACE_S)
         return [await _retry_listed(failure, ch=ch) for failure in failures]
     done: list[Retried] = []
     try:
@@ -583,7 +597,9 @@ async def _run_job(job: jobs.Job, *, ch: Any) -> ProjectionFailureRetryResult:
     retry = _pending(failure)
     try:
         async with jobs.renewed(job, _LEASE_S) as held:
-            with pg_lease.leased(held.job.deadline):
+            # Read at each send: each renewal moves the lease's end. A fenced job's
+            # renewal fails, so its end stays at or before the lease the erasure waits out.
+            with pg_lease.leased(lambda: held.job.deadline):
                 retry = await _retry_as_writer(failure, ch=ch)
             held.stop()
             await _end(held.job, retry)
@@ -621,7 +637,8 @@ _SWEEP_PER_PASS = 1000  # not a setting: the rest are deleted on the next passes
 async def sweep_repairs() -> int:
     """Under the Postgres authority, the jobs no reader needs: resolved ones 30 days after
     they were resolved, and withdrawn or cancelled ones once no run can still send under
-    them. Abandoned ones stay until resolved. Returns how many."""
+    them. Abandoned ones stay until an erasure of their scope deletes them, as the
+    ClickHouse rows do. Returns how many."""
     resolved = await jobs.sweep(
         pg_repairs.KIND, _KEEP_RESOLVED_S, limit=_SWEEP_PER_PASS, states=("done",)
     )
@@ -771,6 +788,8 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
     except customer.HOLDS:
         # Held by the model-call switch: no attempt, no error; the row stays open.
         return _held(failure)
+    except jobs.JobLost:
+        raise  # a payload save found the job taken: the run reports it `pending`
     except Exception as e:  # noqa: BLE001 — reported on the result; the row stays open
         # `ops.projection_failures.retry` returns the error: its kind; the text is logged.
         degradations.partial("ops.projection_failures", "retry_failed", e)
@@ -1597,25 +1616,49 @@ async def _update_payload(
     )
 
 
-# The table's sort key, the boot copy's page order.
+# The table's sort key and its columns' types: the boot copy's page order.
 KEY = ("org", "namespace", "projection", "created_at", "failure_id")
+_KEY_TYPES = ("String", "String", "String", "DateTime", "UUID")
 
 
-async def carried_failures(ch: Any, after: list[str] | None, limit: int) -> list[dict[str, Any]]:
-    """Up to `limit` active and abandoned failures past the key `after` in the table's key
-    order: a page of the copy the first boot under the Postgres authority makes
-    (`projection_repair_boot`). The status is read first (PREWHERE), so the payloads of
-    resolved rows are not. The id is read as stored: an alias of its text would shadow the
-    column in the key's bound and order."""
+def _carried_range(after: Sequence[str] | None, limit: int) -> tuple[str, dict[str, Any]]:
+    """The source, filter, order and limit of a read of up to `limit` active and abandoned
+    failures past the key `after`, in the table's key order, with its parameters. The
+    status is read first (PREWHERE), so no text of a resolved row is."""
     where = ""
     params: dict[str, Any] = {"lim": int(limit)}
     if after is not None:
-        # The plain bound is what the key analysis uses; the tuple orders within it.
-        where = (
-            "AND org >= {k0:String} AND (org, namespace, projection, created_at, failure_id)"
-            " > ({k0:String}, {k1:String}, {k2:String}, {k3:DateTime}, {k4:UUID})"
-        )
-        params.update({f"k{n}": value for n, value in enumerate(after)})
+        where = f"WHERE {after_key_sql(KEY, _KEY_TYPES)}"
+        params.update(after_key_params(after))
+    return (
+        "FROM loom.memory_projection_failures PREWHERE status IN ('active', 'abandoned') "
+        f"{where} ORDER BY {', '.join(KEY)} LIMIT {{lim:UInt32}}",
+        params,
+    )
+
+
+async def carried_sizes(ch: Any, after: Sequence[str] | None, limit: int) -> list[int]:
+    """The bytes of text of up to `limit` active and abandoned failures past the key
+    `after`, in the table's key order: the first read of a page of the copy the first
+    boot under the Postgres authority makes (`projection_repair_boot`), which reads the
+    lengths alone."""
+    source, params = _carried_range(after, limit)
+    rows = await ch.query_all(
+        "SELECT length(payload) + length(error_message) "
+        f"+ arraySum(k -> length(k), memory_keys) AS bytes {source}",
+        params=params,
+    )
+    return [int(r["bytes"]) for r in rows]
+
+
+async def carried_failures(
+    ch: Any, after: Sequence[str] | None, limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` active and abandoned failures past the key `after`, in the table's key
+    order, whole: the second read of a copy page, of the failures its first read found
+    fit. The id is read as stored: an alias of its text would shadow the column in the
+    key's bound and order."""
+    source, params = _carried_range(after, limit)
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1632,11 +1675,7 @@ async def carried_failures(ch: Any, after: list[str] | None, limit: int) -> list
             payload,
             status,
             created_at
-        FROM loom.memory_projection_failures
-        PREWHERE status IN ('active', 'abandoned')
-        WHERE 1 {where}
-        ORDER BY org, namespace, projection, created_at, failure_id
-        LIMIT {{lim:UInt32}}
+        {source}
         """,
         params=params,
     )
@@ -1644,15 +1683,9 @@ async def carried_failures(ch: Any, after: list[str] | None, limit: int) -> list
 
 
 def carried_key(row: Mapping[str, Any]) -> list[str]:
-    """A copied row's key as the step's cursor keeps it: JSON, in the read's spelling."""
+    """A copied row's key (`KEY`) as text, in the spelling the reads bind."""
     created = to_naive_utc(row["created_at"]).strftime("%Y-%m-%d %H:%M:%S")
-    return [
-        str(row["org"]),
-        str(row["namespace"]),
-        str(row["projection"]),
-        created,
-        str(row["failure_id"]),
-    ]
+    return [created if c == "created_at" else str(row[c]) for c in KEY]
 
 
 def carried_job(row: Mapping[str, Any]) -> jobs.Carried:
@@ -1661,7 +1694,7 @@ def carried_job(row: Mapping[str, Any]) -> jobs.Carried:
     was written; abandoned failed, its reason as the job's error."""
     message, reason = str(row["error_message"]), ""
     if row["status"] == "abandoned":
-        head, sep, tail = message.rpartition(_ABANDONED)
+        head, sep, tail = message.rpartition(ABANDONED_SEP)
         if sep:
             message, reason = head, tail
     job = _new_job({**row, "error_message": message}, intent=False)

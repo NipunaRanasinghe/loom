@@ -40,19 +40,9 @@ def _key(row: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(row[c]) for c in q.KEY)
 
 
-def _cursor(key: tuple[str, ...]) -> list[str]:
-    """A key as the step's record keeps it, each column the hex of its UTF-8: a name in
-    ClickHouse may hold a NUL, which a Postgres jsonb value cannot."""
-    return [part.encode().hex() for part in key]
-
-
-def _key_of(cursor: list[str]) -> tuple[str, ...]:
-    return tuple(bytes.fromhex(part).decode() for part in cursor)
-
-
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     async def page(cursor: list[str] | None) -> mode_steps.Page:
-        after = None if cursor is None else _key_of(cursor)
+        after = None if cursor is None else mode_steps.key_of(cursor)
         rows = await q.carried_states(ch, after, _ROWS)
         kept: list[dict[str, Any]] = []
         last = rows[-1] if rows else None
@@ -98,7 +88,9 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
                 )
             return copied.inserted
 
-        return mode_steps.Page(insert, None if ended or last is None else _cursor(_key(last)))
+        return mode_steps.Page(
+            insert, None if ended or last is None else mode_steps.cursor(_key(last))
+        )
 
     async def clear() -> None:
         await q.clear_queue(ch)
