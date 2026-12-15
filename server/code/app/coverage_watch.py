@@ -2,7 +2,9 @@
 
 Two sides are authorized: viewer on the code namespace (the transport's
 gate, asked again here for the MCP path) and writer on the inbox's owner
-namespace, the rule `/v1/task/watch` applies to an inbox stream.
+namespace, the rule `/v1/task/watch` applies to an inbox stream. Under the Postgres
+authority a watch is one upsert of its key and an unwatch one delete
+(`pg_coverage_watches`); under the ClickHouse authority each writes a version row.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ from server.code.api.models_status import CodeCommitCoverage
 from server.code.app import watches as svc
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.store import coverage_watches as repo
+from server.code.store import pg_coverage_watches as pg_repo
+from server.core import pg
 from server.core.errors import NotFoundError, ValidationError
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -101,10 +105,14 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     await _authorize(org, ns, input.inbox)
     cfg = _repo_cfg(org, ns)
     sha = await _full_sha(cfg, input.commit)
-    watch = await repo.fetch_watch(org, ns, sha, input.inbox)
-    if watch is None:
-        watch = svc.new_watch(org, ns, sha, input.inbox, _caller_subject())
-        await repo.insert_watch_version(watch)
+    if pg.enabled():
+        watch = await pg_repo.watch(org, ns, sha, input.inbox, _caller_subject())
+    else:
+        found = await repo.fetch_watch(org, ns, sha, input.inbox)
+        if found is None:
+            found = svc.new_watch(org, ns, sha, input.inbox, _caller_subject())
+            await repo.insert_watch_version(found)
+        watch = found
     coverage = await svc.coverage_for(cfg, sha, await CodeRepo().all_state(org, ns))
     emitted = False
     if coverage.get("ready") and watch.delivered_at is None:
@@ -130,6 +138,9 @@ async def handle_code_coverage_unwatch(
     org, ns = resolve_code_identity(input.org, input.namespace)
     await _authorize(org, ns, input.inbox)
     sha = await _full_sha(_repo_cfg(org, ns), input.commit)
+    if pg.enabled():
+        removed = await pg_repo.unwatch(org, ns, sha, input.inbox)
+        return CodeCoverageUnwatchOutput(commit=sha, inbox=input.inbox, removed=removed)
     watch = await repo.fetch_watch(org, ns, sha, input.inbox)
     if watch is None:
         return CodeCoverageUnwatchOutput(commit=sha, inbox=input.inbox, removed=False)

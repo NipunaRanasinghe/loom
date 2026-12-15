@@ -1301,7 +1301,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_embed": _picks("server.tracker.workers.embed._run"),
     "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
     "code_coverage_notify": _picks(
-        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+        (
+            "server.code.store.coverage_watches.pending_watches",
+            "server.code.store.pg_coverage_watches.pending",
+        ),
+        "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
@@ -1315,6 +1319,12 @@ LANE_PICKS = _picks(
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "deletes watches delivered 3 days ago"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "deletes watches still undelivered 30 days after they were made"
+    ),
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
     "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",

@@ -1127,6 +1127,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "audit rows on their way to loom.audit_log, which outlives an erasure: keys and "
         "ids, never values; deleted once published, or parked with their last_error."
     ),
+    "loom.code_coverage_watches": (
+        "a commit, an inbox and its creator's subject per watch; no memory content; "
+        "deleted by code_index.purge, with the org, and by the notify pass 3 days after "
+        "delivery or 30 days undelivered."
+    ),
     "loom.job_users": (
         "the users whose content a job's payload carries, by id; no content; deleted with "
         "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "

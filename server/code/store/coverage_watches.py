@@ -4,7 +4,9 @@ posts when its commit is covered.
 The watch table is a ReplacingMergeTree by `version`: every write carries
 every column, a read is `FINAL … is_deleted = 0` under
 `select_sequential_consistency` (a watch written a moment ago on another
-replica must be seen by the next worker pass).
+replica must be seen by the next worker pass). Under the Postgres authority the watches
+are Postgres's (`pg_coverage_watches`): its first boot copies the undelivered rows of this
+table and then empties it (`undelivered_watches`, `clear_watches`).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.coverage_watch import CoverageWatch
@@ -78,6 +81,42 @@ async def pending_watches(
         params=params,
     )
     return [_watch(r) for r in rows]
+
+
+async def undelivered_watches(
+    after: Sequence[str] | None, limit: int, *, since: datetime, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` live watches not delivered and made after `since`, past the key
+    `after` (org, namespace, commit_sha, inbox) in the table's key order: a page of the
+    copy the first boot under the Postgres authority makes
+    (`server/code/app/watches_boot.py`). The filter applies after FINAL's merge, so a
+    watch whose newest version is delivered or deleted is never read."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"lim": int(limit), "since": since}
+    past = ""
+    if after is not None:
+        # The plain bound is what the key analysis uses; the tuple orders within it.
+        past = (
+            " AND org >= {org:String} AND (org, namespace, commit_sha, inbox)"
+            " > ({org:String}, {ns:String}, {sha:String}, {inbox:String})"
+        )
+        params.update(org=after[0], ns=after[1], sha=after[2], inbox=after[3])
+    return await ch.query_all(
+        "SELECT org, namespace, commit_sha, inbox, created_by, created_at"
+        " FROM loom.code_coverage_watches FINAL"
+        " WHERE is_deleted = 0 AND delivered_at IS NULL AND created_at > {since:DateTime}"
+        f"{past} ORDER BY org, namespace, commit_sha, inbox LIMIT {{lim:UInt32}}",
+        params=params,
+    )
+
+
+async def clear_watches(*, ch: _CHClient | None = None) -> None:
+    """Submit the delete of every watch, not waited for: under the Postgres authority no
+    path reads the table once the first boot copied the undelivered ones."""
+    ch = ch or _default_client()
+    await ch.execute(
+        "ALTER TABLE loom.code_coverage_watches DELETE WHERE 1 SETTINGS mutations_sync = 0"
+    )
 
 
 async def insert_watch_version(watch: CoverageWatch, *, ch: _CHClient | None = None) -> None:
