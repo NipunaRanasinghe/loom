@@ -130,6 +130,8 @@ def test_a_module_that_resolves_at_commit_confirms_it_after_its_reads() -> None:
         if "at_commit.confirm(" in text:
             confirming.add(name)
     assert resolving == {"coverage.py", "lead.py", "symbol/gate.py", "symbol/symbol.py", "why.py"}
-    # code.why only places a past commit's lines at the head; it reads git, the merged-PR
-    # ledger and run links, never rows a shipment writes
+    # code.why needs no confirm: `confirm` checks only an entry another Loom instance
+    # indexes, and code.why's blame has no git mirror for such an entry, so it answers
+    # `window_unresolved` before it reads the path's index rows. The indexed head it reads
+    # first goes only to the mirror lookup, which returns before using it.
     assert resolving - {"why.py"} <= confirming
