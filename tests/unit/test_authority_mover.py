@@ -904,7 +904,9 @@ async def test_a_scope_a_removal_emptied_before_its_read_back_is_left_for_the_ne
     calls = _loop(monkeypatch, [["0 heads read back, 1 copied"], []], forgotten=True)
     recorded = {("memory", "p1"): "f1"}
     monkeypatch.setattr(mover, "_fingerprints_for", lambda scope, passes: dict(recorded))
-    with pytest.raises(mover.Deferred, match="removal from the copy ran before its read-back"):
+    with pytest.raises(
+        mover.ReadBackDeferred, match="removal from the copy ran before its read-back"
+    ):
         await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert (calls.verified, calls.outcomes, calls.asked) == (0, [[]], 1)
     # The check reads the rows the copy recorded.
@@ -923,8 +925,7 @@ async def test_the_read_back_check_reads_only_the_rows_the_copy_recorded(
 ) -> None:
     """Fails when the read-back's check counts a mark on a mover row the copy did not record
     (one a removal before the copy left on a partition the pass did not read again), which
-    would leave a real verification failure for pass after pass, or reads at all when the
-    copy recorded none."""
+    would leave a real verification failure for pass after pass."""
     from contextlib import asynccontextmanager
 
     seen: list[tuple[str, tuple[Any, ...]]] = []
@@ -939,8 +940,6 @@ async def test_the_read_back_check_reads_only_the_rows_the_copy_recorded(
         yield _Conn()
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
-    assert not await mover._forgotten(("o", "n"), {})
-    assert seen == []
     recorded = {("memory", "p1"): "f1", ("documents", "p2"): ""}
     assert await mover._forgotten(("o", "n"), recorded)
     sql, args = seen[0]
@@ -2263,9 +2262,11 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass waits on mutations after it read the fingerprints, stops at a
-    deferred scope, records the part sets a deferred scope's older fingerprints
-    would then be skipped at, takes its session lock on a pooled connection, or holds
-    the only short session place the pass's own reads need."""
+    deferred scope, records the part sets a deferred scope's older fingerprints would then
+    be skipped at, or none when its only deferrals came after a read-back (whose rows hold
+    no older fingerprint, so every later pass would read every partition again), takes its
+    session lock on a pooled connection, or holds the only short session place the pass's
+    own reads need."""
     import weakref
 
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
@@ -2325,6 +2326,19 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
     monkeypatch.setattr(mover, "_copy_verified", lambda *_: _copied())
     await mover.precopy(None, 1)
     assert calls == ["wait", f"fingerprints {mover.FINGERPRINT_TIMEOUT_S:.0f}", "settle", "unlock"]
+    # A scope deferred after its read-back leaves the pass to record its part sets.
+    calls.clear()
+
+    async def read_back(ch: Any, scope: Any, *_: Any) -> mover.Copied:
+        calls.append(scope)
+        if scope == ("o", "a"):
+            raise mover.ReadBackDeferred("a removal from the copy ran before its read-back")
+        return mover.Copied(heads=2, revisions=3)
+
+    monkeypatch.setattr(mover, "_copy_verified", read_back)
+    report = await mover.precopy(None, 1, 45.0)
+    assert (report.scopes, report.deferred) == (1, 1)
+    assert calls == ["wait", "fingerprints 45", ("o", "a"), ("o", "b"), "settle", "unlock"]
     # A changed scope Postgres cannot store refuses the pass before any copy.
     calls.clear()
     changed = {("o", "a"), ("o", "b\x00")}
