@@ -1088,9 +1088,9 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
 ) -> None:
     """Fails when a scope a removal from the copy emptied between the copy's commit and its
     read-back counts as a failed verification instead of a scope left for the next pass,
-    when that pass records no part set or the next pass does not copy the scope again, or
-    when the check reads a verified scope's mover rows, or a mark on a partition the copy
-    did not record, as the copy's."""
+    when that pass records the part sets of the scope's partitions or the next pass does not
+    copy the scope again, or when the check reads a verified scope's mover rows, or a mark
+    on a partition the copy did not record, as the copy's."""
     # The removal runs in this process too, beside the pass's lock: a long place for each.
     monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 2)
     org = unique_org("mover-read-back")
@@ -1109,14 +1109,16 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
     monkeypatch.setattr(mover, "verify_scope", removal_first)
     report = await _pass(stores)
     assert removed[0] > 0 and report.deferred == 1
-    # The pass records its part sets: the scope's rows read forgotten, so the next pass
-    # reads their partitions again all the same.
-    parts = await pg.fetch(
+    # The pass keeps the part sets of the scope's partitions, which the next pass reads
+    # again.
+    mover_rows = await pg.fetch(
         "SELECT fingerprint, parts FROM loom.authority_mover_scopes "
         "WHERE org = $1 AND namespace = $2",
         *scope,
     )
-    assert parts and all(r["fingerprint"] == authority_copy.FORGOTTEN and r["parts"] for r in parts)
+    assert mover_rows and all(
+        r["fingerprint"] == authority_copy.FORGOTTEN and r["parts"] == "" for r in mover_rows
+    )
     monkeypatch.setattr(mover, "verify_scope", verify_scope)
     assert (await _pass(stores)).scopes == 1
     # Only the rows a copy recorded count: a mark on another partition, as a removal before

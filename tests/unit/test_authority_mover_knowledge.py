@@ -759,12 +759,12 @@ async def test_a_refusal_copy_meeting_a_mutation_under_its_lock_is_deferred_havi
 
 
 @pytest.mark.asyncio
-async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_records_no_part_set(
+async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_keeps_its_part_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass stops at an org whose refusal copy was deferred, records the part
-    sets the org's older fingerprints would then be skipped at, or leaves the refusals that
-    org's earlier tries added out of its count."""
+    set of a partition the org's older fingerprints would then be skipped at, or leaves the
+    refusals that org's earlier tries added out of its count."""
     calls: list[Any] = []
 
     class _Lock:
@@ -781,11 +781,18 @@ async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_records_n
     async def nothing(*_: Any) -> None:
         pass
 
-    async def settle(*_: Any) -> None:
-        calls.append("settle")
+    async def settle(passes: Any, left: Any) -> None:
+        calls.append(("settle", set(left)))
 
     async def fingerprints(*_: Any) -> dict[str, mover.Pass]:
-        return {"memory_refusals": mover.Pass(changed={("o", ""), ("p", "")})}
+        return {
+            "memory_refusals": mover.Pass(
+                parts={"p1": "x", "p2": "y"},
+                scopes={"p1": {("o", ""): "f"}, "p2": {("p", ""): "g"}},
+                held_by={"p1": {("o", "")}, "p2": set()},
+                changed={("o", ""), ("p", "")},
+            )
+        }
 
     async def org(ch: Any, unit: Any, *_: Any) -> mover.Copied:
         calls.append(unit)
@@ -799,7 +806,7 @@ async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_records_n
     monkeypatch.setattr(mover, "fingerprints", fingerprints)
     monkeypatch.setattr(mover, "_refusals_verified", org)
     report = await mover.precopy(None, 1)
-    assert calls == ["o", "p"]
+    assert calls == ["o", "p", ("settle", {("memory_refusals", "p1")})]
     assert (report.orgs, report.deferred, report.rows, report.added) == (1, 1, 4, 3)
 
 
