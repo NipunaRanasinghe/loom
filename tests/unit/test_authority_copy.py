@@ -646,6 +646,8 @@ def test_refusals_stay_in_the_copy_as_under_the_postgres_authority() -> None:
         # Another pre-copy of the same deployment: not the one the marker names.
         (("migrating", DEPLOYMENT), "c-2"),
         (("migrating", DEPLOYMENT), None),
+        # An abort of another copy of the deployment.
+        ((authority_copy.ABORTING, DEPLOYMENT), "c-2"),
     ],
 )
 async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
@@ -663,6 +665,58 @@ async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
         with pytest.raises(RuntimeError, match="does not name the `loom authority migrate`"):
             await removal
     assert not [s for s, _ in conn.statements if s.startswith(("DELETE", "UPDATE", "SELECT pg_"))]
+
+
+@pytest.mark.authority_copy
+@pytest.mark.asyncio
+async def test_a_removal_during_an_unfinished_abort_names_the_abort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a removal or an org deletion's count that meets the marked copy emptied by
+    an `--abort` that has not finished changes anything there, or tells the operator to fix
+    a LOOM_PG_DSN that names the right Postgres instead of running the abort again."""
+    conn = _Conn(namespaces=["n"], bound=(authority_copy.ABORTING, DEPLOYMENT), held=COPY.copy_id)
+    _dedicated(monkeypatch, conn)
+    for removal in (
+        authority_copy.forget(COPY, "o", ["n"]),
+        authority_copy.forget_user(COPY, "o", "u"),
+        authority_copy.forget_org(COPY, "o", lambda: 1.0),
+        authority_copy.org_residue(COPY, "o", lambda: 1.0),
+    ):
+        with pytest.raises(RuntimeError, match=r"--abort` of the pre-copy .* run it again"):
+            await removal
+    assert not [s for s, _ in conn.statements if s.startswith(("DELETE", "UPDATE", "SELECT pg_"))]
+
+
+@pytest.mark.authority_copy
+@pytest.mark.asyncio
+async def test_a_privacy_purge_during_an_unfinished_abort_names_the_abort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a privacy purge's removal from the copy (`forget` of its namespace, after
+    its ClickHouse deletes) or its residue count (`address_residue` of its addresses) that
+    meets the marked copy emptied by an `--abort` that has not finished reads or changes
+    anything there, or says other than to run the abort again: the worker leaves the purge's
+    batch `removed` for its next walk."""
+    conn = _Conn(
+        bound=(authority_copy.ABORTING, DEPLOYMENT),
+        held=COPY.copy_id,
+        addressed={"knowledge_heads": [{"source_uri": "a.md", "n": 1}]},
+    )
+    _dedicated(monkeypatch, conn)
+    for step in (
+        authority_copy.forget(COPY, "o", ["n"]),
+        authority_copy.address_residue(COPY, "o", "n", ["a.md"], [2], [1]),
+    ):
+        with pytest.raises(RuntimeError) as raised:
+            await step
+        assert str(raised.value) == (
+            "a `loom authority migrate --abort` of the pre-copy c-1 has emptied it and not "
+            "finished: run it again, and this erasure, redaction, document purge or org "
+            "deletion then leaves the copy alone"
+        )
+    read = ("DELETE", "UPDATE", "SELECT pg_", "SELECT t.source_uri")
+    assert not [s for s, _ in conn.statements if s.startswith(read)]
 
 
 @pytest.mark.authority_copy
@@ -712,7 +766,10 @@ class _MarkerCH:
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
         self.asked += 1
-        assert "FROM loom.authority_copy" in sql
+        # Every copy it names, however many first passes raced.
+        assert sql.startswith(
+            "SELECT groupUniqArray((deployment_id, copy_id)) AS m FROM loom.authority_copy "
+        )
         # A replica sees a marker another one wrote.
         assert sql.endswith(f"SETTINGS select_sequential_consistency = 1, {cell_ch.WHOLE_SETTINGS}")
         copies = [COPY, authority_copy.Marker(DEPLOYMENT, "c-2")][: self.n]
@@ -727,11 +784,25 @@ class _MarkerCH:
 async def test_the_marker_counts_only_under_the_clickhouse_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the marker read answers a copy under the Postgres authority (or reads
+    ClickHouse there at all), misses the one marker under the ClickHouse authority, or
+    answers one of two markers instead of refusing with both, its advice and the marker's
+    table in the configured database."""
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     assert await authority_copy.marker(_MarkerCH(1)) == COPY
     assert await authority_copy.marker(_MarkerCH(0)) is None
     # Two first passes raced: neither copy is the one, so erasures fail closed.
-    with pytest.raises(authority_copy.TwoMarkers, match="c-1, c-2"):
+    with pytest.raises(authority_copy.TwoMarkers) as raised:
+        await authority_copy.marker(_MarkerCH(2))
+    assert raised.value.marked == [COPY, authority_copy.Marker(DEPLOYMENT, "c-2")]
+    assert str(raised.value) == (
+        "loom.authority_copy names more than one pre-copy (c-1, c-2): keep the one to move "
+        "to, and undo each other one with `loom authority migrate --abort` and LOOM_PG_DSN "
+        "naming its Postgres; delete a row by its copy_id only when its Postgres is gone"
+    )
+    # The table as the operator finds it: in the configured database.
+    monkeypatch.setattr(settings, "ch_database", "prod")
+    with pytest.raises(authority_copy.TwoMarkers, match=r"^prod\.authority_copy names more"):
         await authority_copy.marker(_MarkerCH(2))
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     unread = _MarkerCH(1)
