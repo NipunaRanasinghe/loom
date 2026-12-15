@@ -1053,8 +1053,9 @@ class Deferred(Exception):
     redaction, a privacy purge or an org's deletion on another replica waits for its own
     mutation, then removes the rows from the copy, so the copy must not read rows this
     server has not rewritten yet: the unit is left for the next pass. A scope whose
-    read-back failed after such a removal marked its mover rows is left for the next pass
-    too (`_copy_verified`). `added` counts the refusals an org's earlier tries added."""
+    read-back failed after such a removal marked a mover row its copy recorded is left for
+    the next pass too (`_copy_verified`). `added` counts the refusals an org's earlier tries
+    added."""
 
     def __init__(self, why: str, added: int = 0) -> None:
         super().__init__(why)
@@ -1869,15 +1870,23 @@ async def _settle_parts(passes: Mapping[str, Pass]) -> None:
                 )
 
 
-async def _forgotten(scope: Scope) -> bool:
-    """Whether a removal from the copy marked one of the scope's mover rows."""
+async def _forgotten(scope: Scope, recorded: Mapping[tuple[str, str], str]) -> bool:
+    """Whether a removal from the copy marked one of the mover rows the scope's copy
+    recorded pending (`recorded`'s partitions). The copy rewrote those under the org's lock,
+    so only a removal after its commit can have marked them; a mark a removal before it left
+    on another partition is not this copy's."""
+    if not recorded:
+        return False
     async with pg.dedicated() as conn:
         return bool(
             await conn.fetchval(
                 "SELECT 1 FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
-                "AND fingerprint = $3 LIMIT 1",
+                "AND fingerprint = $3 AND (source_table, partition_id) IN "
+                "(SELECT * FROM unnest($4::text[], $5::text[])) LIMIT 1",
                 *scope,
                 authority_copy.FORGOTTEN,
+                [t for t, _p in recorded],
+                [p for _t, p in recorded],
             )
         )
 
@@ -1889,13 +1898,14 @@ async def _copy_verified(
     stop the run, the scope's mover rows pending, or as they were when no copy committed. A
     torn read waits `TORN_WAIT_S` before the next try: on a replica that did not take the
     insert, a head's part can arrive before its revision's. A failed read-back after a
-    removal from the copy marked the scope's mover rows (`authority_copy.FORGOTTEN`) raises
-    `Deferred`: that removal, not the copy, emptied the scope, and the mark has the next
-    pass copy it again."""
+    removal from the copy marked a mover row the copy recorded (`authority_copy.FORGOTTEN`)
+    raises `Deferred`: that removal, not the copy, emptied the scope, and the mark has the
+    next pass copy it again."""
     problems: list[str] = []
+    recorded = _fingerprints_for(scope, passes)
     for attempt in range(VERIFY_TRIES):
         try:
-            copied = await copy_scope(ch, scope, _fingerprints_for(scope, passes), threads, pin)
+            copied = await copy_scope(ch, scope, recorded, threads, pin)
             problems = await verify_scope(scope, copied)
         except Torn as e:
             problems = [str(e)]
@@ -1905,7 +1915,7 @@ async def _copy_verified(
         if not problems:
             await _verified(scope)
             return copied
-        if not torn and await _forgotten(scope):
+        if not torn and await _forgotten(scope, recorded):
             raise Deferred(
                 "a removal from the copy ran before its read-back: " + "; ".join(problems)
             )

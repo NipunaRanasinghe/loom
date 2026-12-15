@@ -158,7 +158,8 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     print(
         f"pre-copy: {report.scopes} scopes and {report.orgs} orgs' refusals copied and "
         f"verified ({changed} changed, {report.deferred} scopes or orgs' refusals left for "
-        f"the next pass while their server could hold deleted rows), {report.rows} rows "
+        f"the next pass, as their server could hold deleted rows or a removal from the copy "
+        f"ran before their read-back), {report.rows} rows "
         f"sent in {report.seconds:.1f} s ({report.rate:.0f} rows/s copied), {report.added} "
         f"refusals new to Postgres; estimated size {estimate / 1e9:.2f} GB"
     )

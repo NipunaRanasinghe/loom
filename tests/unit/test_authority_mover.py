@@ -826,6 +826,8 @@ class _Calls:
         self.outcomes, self.verified = outcomes, 0
         self.waits: list[float] = []
         self.forgotten, self.asked = forgotten, 0
+        self.copied: list[Any] = []
+        self.recorded: Any = None
 
 
 def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any], forgotten: bool = False) -> _Calls:
@@ -834,7 +836,8 @@ def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any], forgotten: bool 
     the scope's mover rows."""
     calls = _Calls(outcomes, forgotten)
 
-    async def copy_scope(*_: Any) -> mover.Copied:
+    async def copy_scope(ch: Any, scope: Any, recorded: Any, *_: Any) -> mover.Copied:
+        calls.copied.append(recorded)
         outcome = calls.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -850,8 +853,9 @@ def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any], forgotten: bool 
     async def sleep(seconds: float) -> None:
         calls.waits.append(seconds)
 
-    async def forgotten(scope: Any) -> bool:
+    async def forgotten(scope: Any, recorded: Any) -> bool:
         calls.asked += 1
+        calls.recorded = recorded
         return calls.forgotten
 
     monkeypatch.setattr(mover, "copy_scope", copy_scope)
@@ -898,15 +902,53 @@ async def test_a_scope_a_removal_emptied_before_its_read_back_is_left_for_the_ne
     would stop the pass as a failed verification) instead of left for the next pass, or when
     a failure no removal explains, or a torn read, which committed nothing, is."""
     calls = _loop(monkeypatch, [["0 heads read back, 1 copied"], []], forgotten=True)
+    recorded = {("memory", "p1"): "f1"}
+    monkeypatch.setattr(mover, "_fingerprints_for", lambda scope, passes: dict(recorded))
     with pytest.raises(mover.Deferred, match="removal from the copy ran before its read-back"):
         await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert (calls.verified, calls.outcomes, calls.asked) == (0, [[]], 1)
+    # The check reads the rows the copy recorded.
+    assert calls.copied == [recorded] and calls.recorded == recorded
     calls = _loop(monkeypatch, [["hashes differ"], []])
     await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert (calls.verified, calls.asked) == (1, 1)
     calls = _loop(monkeypatch, [mover.Torn("torn"), []], forgotten=True)
     await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert (calls.verified, calls.asked) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_read_back_check_reads_only_the_rows_the_copy_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read-back's check counts a mark on a mover row the copy did not record
+    (one a removal before the copy left on a partition the pass did not read again), which
+    would leave a real verification failure for pass after pass, or reads at all when the
+    copy recorded none."""
+    from contextlib import asynccontextmanager
+
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> Any:
+            seen.append((sql, args))
+            return 1
+
+    @asynccontextmanager
+    async def dedicated(**_: Any) -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    assert not await mover._forgotten(("o", "n"), {})
+    assert seen == []
+    recorded = {("memory", "p1"): "f1", ("documents", "p2"): ""}
+    assert await mover._forgotten(("o", "n"), recorded)
+    sql, args = seen[0]
+    assert sql.endswith(
+        "WHERE org = $1 AND namespace = $2 AND fingerprint = $3 AND (source_table, "
+        "partition_id) IN (SELECT * FROM unnest($4::text[], $5::text[])) LIMIT 1"
+    )
+    assert args == ("o", "n", authority_copy.FORGOTTEN, ["memory", "documents"], ["p1", "p2"])
 
 
 @pytest.mark.asyncio
@@ -1852,8 +1894,9 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
     assert passed["precopy"] == (None, 1, 60.0)
     assert capsys.readouterr().out == (
         "pre-copy: 4 scopes and 5 orgs' refusals copied and verified (memory 2, "
-        "memory_refusals 1 changed, 6 scopes or orgs' refusals left for the next pass while "
-        "their server could hold deleted rows), 800 rows sent in 12.0 s (200 rows/s copied), "
+        "memory_refusals 1 changed, 6 scopes or orgs' refusals left for the next pass, as "
+        "their server could hold deleted rows or a removal from the copy ran before their "
+        "read-back), 800 rows sent in 12.0 s (200 rows/s copied), "
         "3 refusals new to Postgres; estimated size 2.50 GB\n"
         "not copied: 10 deleted document heads an erasure reached; rows Postgres cannot "
         "store: memory 9; orgs whose name Postgres cannot store, whose refusals are "
