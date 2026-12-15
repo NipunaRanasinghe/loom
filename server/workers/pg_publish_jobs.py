@@ -18,6 +18,9 @@ pass and the round's jobs are due again after `pg_delivery_interval_seconds`; an
 failure retries them after a backoff doubling from that interval up to 300 s, and the loop
 goes on with the next publisher. A job whose token moved (an erasure's fence cancelled it)
 is left as it is by both the completion and the retry.
+
+Each kind's backlog gauge (`backlog`) and retention sweep of its finished jobs (`sweep`)
+come from its `Publisher` too.
 """
 
 from __future__ import annotations
@@ -26,13 +29,15 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import ch, ch_errors, ch_writes, jobs, org_registry, pg_lease
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
+from server.observability import pg_pipeline
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, pg_sweep
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +50,10 @@ _MAX_BACKOFF_S = 300.0
 # Each projection's partition (`ch_writes.partition_of`), from its live partition key read
 # once per process: None for a table without one, whose inserts are never split.
 _partitions: dict[str, ch_writes.Partition | None] = {}
+
+# The finished jobs a kind's retention sweep deletes: delivered, or cancelled by an
+# erasure; never a failed one, which has not delivered.
+_SWEPT = ("done", "cancelled")
 
 # The last org each kind's claims walked, kept across passes so that successive claims
 # reach every org with due jobs, not only the first ones of each pass.
@@ -60,6 +69,11 @@ class Publisher:
     # (jobs, page) -> pages of at most `page` projection rows, each at its head's version;
     # an id with no head gives no row.
     rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]]
+
+    @property
+    def source(self) -> str:
+        """The kind's `loom.pg.backlog` source, its kind less `.publish`."""
+        return self.kind.removesuffix(".publish")
 
 
 @dataclass
@@ -179,3 +193,23 @@ async def _partition(table: str) -> ch_writes.Partition | None:
         )
         _partitions[table] = ch_writes.partition_of(str((row or {}).get("partition_key") or ""))
     return _partitions[table]
+
+
+async def backlog(publisher: Publisher, cap: int) -> pg_pipeline.Backlog:
+    """The kind's jobs not yet delivered, for the pipeline gauges and health; none is ever
+    parked."""
+    pending, oldest = await jobs.backlog(publisher.kind, cap)
+    return pg_pipeline.backlog_from({"pending": pending, "parked": 0, "oldest": oldest}, cap)
+
+
+def sweep(publisher: Publisher) -> pg_sweep.Sweep:
+    """The retention worker's sweep of the kind's finished jobs, each kept while a run of
+    it may still send (`jobs.sweep`)."""
+
+    async def delete(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+        return await jobs.sweep(publisher.kind, 0, limit=limit, after=after, states=_SWEPT)
+
+    async def due_age(after: datetime | None) -> float:
+        return await jobs.finished_age(publisher.kind, 0, after=after, states=_SWEPT)
+
+    return pg_sweep.Sweep(f"swept_{publisher.source}_jobs", "jobs", delete, due_age)

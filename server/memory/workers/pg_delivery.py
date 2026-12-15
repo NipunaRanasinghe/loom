@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 
 from server.core.error_summary import error_summary
+from server.knowledge.app import thread_publish
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
@@ -21,7 +22,11 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 # The heads whose projection the publish loop fills, in the order each round takes them.
-PUBLISHERS: tuple[pg_publish_jobs.Publisher, ...] = ()
+PUBLISHERS = (
+    pg_publish_jobs.Publisher(
+        thread_publish.KIND, thread_publish.PROJECTION, thread_publish.publish_rows
+    ),
+)
 
 
 @dataclass
@@ -63,15 +68,16 @@ async def run_pass() -> DeliveryResult:
 
 
 async def _read_backlog() -> None:
-    """The memory and audit outbox backlogs for the pipeline gauges, first in the pass so
-    a pass that fails on ClickHouse still takes them."""
+    """The memory, audit outbox and publish kinds' backlogs for the pipeline gauges, first
+    in the pass so a pass that fails on ClickHouse still takes them."""
     from server.memory.store import pg_memory
     from server.observability import pg_pipeline
 
+    cap = settings.pg_backlog_count_cap
     try:
-        pg_pipeline.set_backlog("memory", await pg_memory.backlog(settings.pg_backlog_count_cap))
-        pg_pipeline.set_backlog(
-            "audit_outbox", await pg_memory.outbox_backlog(settings.pg_backlog_count_cap)
-        )
+        pg_pipeline.set_backlog("memory", await pg_memory.backlog(cap))
+        pg_pipeline.set_backlog("audit_outbox", await pg_memory.outbox_backlog(cap))
+        for publisher in PUBLISHERS:
+            pg_pipeline.set_backlog(publisher.source, await pg_publish_jobs.backlog(publisher, cap))
     except Exception as e:  # noqa: BLE001 — the pass's publishes must not wait on a gauge
         log.warning("pg_delivery: backlog not read: %s", error_summary(e))

@@ -446,12 +446,35 @@ revisions each op committed; today they are the `revisions` jsonb
 the index whatever the build, and the backfill step fills it for existing rows. Until
 that backfill is recorded, redaction also matches the `revisions` jsonb.
 
-**Other heads.** The other heads with a projection (`agent_runs`, `operator_edges`) are
-republished by a `publish` job their commit inserts, and a task transition owes its
-`task_events` row the same way. `agent_runs`' projection keeps today's nanosecond
-version, strictly increasing per head, so rows written before the flip never outrank a
-later commit and the readers that compare `version` with the clock (`idle_session_runs`
-and `idle_client_runs` in `server/tasks/store/runs.py`) keep working.
+**Other heads.** The other heads with a projection (`agent_runs`, `operator_edges`,
+`conversation_threads`) are republished by a `publish` job their commit inserts, and a task
+transition owes its `task_events` row the same way. `agent_runs`' projection keeps today's
+nanosecond version, strictly increasing per head, so rows written before the flip never
+outrank a later commit and the readers that compare `version` with the clock
+(`idle_session_runs` and `idle_client_runs` in `server/tasks/store/runs.py`) keep working.
+
+A `conversation_threads` head publishes only once it is `projected`: a commit that leaves it
+showing the titler's work (a title, or the titler's refusal mark) enqueues its job. A fresh
+untitled create, the SDK's once per session, publishes nothing, since the projection's
+readers (the titler's candidate scan and the undo's scan of titled threads) read an untitled
+row as no row. A head's `updated_at` rises by whole seconds with every write, so the
+projection's ReplacingMergeTree keeps the newest version whatever order publications land in
+(`server/knowledge/app/thread_publish.py`).
+
+A job names the thread's namespace and the head's user, whose erasures fence it, and sends
+the head only while the head still has that user. A create that gave the head another user
+enqueued its own job naming the new one, which that user's erasure fences; the older job,
+which that erasure cannot reach, sends nothing. A job whose head is gone sends nothing
+either: an erasure that deleted the head removes its rows, and an expired head's removal is
+a job of its own.
+
+The retention delete of a projected head (`pg_threads.expire`) enqueues a removal job with
+no dedup key, so it never folds into a publication of the key. It sends the key's removal
+version: no title, metadata or run, a second past the head's last `updated_at`. That
+outranks every version the head published and none of a later head of the key, which the
+retention window puts at least a day later. The readers read it as no row at once, and the
+partition's merges fold the versions. No `DELETE` or mutation reaches the projection: one
+per expired head would queue the erasure's `ALTER TABLE ... DELETE` behind it.
 
 `pg_delivery` itself claims `publish` jobs under the delivery fencing
 (`server/core/pg_lease.py`), so each cell has one publication path per journal.
@@ -488,7 +511,15 @@ with no attempts cap. When ClickHouse refused nothing the loop stops for the pas
 jobs are due again after `LOOM_PG_DELIVERY_INTERVAL_SECONDS`; any other failure retries
 them after a backoff that doubles from that interval up to 300 s, and the loop goes on
 with the next kind. A pass that claimed a job is not idle, and its row in
-`loom.worker_status` counts the jobs claimed, completed and released for a retry.
+`loom.worker_status` counts the jobs claimed, completed and released for a retry. Each
+kind has a backlog source, its kind less `.publish`: its ready and running jobs counted
+through `jobs_due` and the age of the oldest org's next job (`pg_publish_jobs.backlog`),
+none parked. The retention worker sweeps its done and cancelled jobs once no run of them may
+send (`pg_publish_jobs.sweep`). The kinds:
+
+| Kind                           | Projection             | Backlog source         |
+| ------------------------------ | ---------------------- | ---------------------- |
+| `conversation_threads.publish` | `conversation_threads` | `conversation_threads` |
 
 **The `datasets` exception.** The `datasets` projection of `knowledge_datasets` is a
 named exception: its writer inserts it inline after the catalog commit (`insert_catalog`

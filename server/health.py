@@ -585,16 +585,21 @@ async def _backlog() -> dict[str, dict[str, Any]]:
     fields count in full."""
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
+    from server.memory.workers import pg_delivery
+    from server.workers import pg_publish_jobs
 
     now = time.monotonic()
     at = _backlog_cache["at"]
     if at is None or now - at >= settings.pg_backlog_health_cache_seconds:
         cap = settings.pg_backlog_count_cap
-        _backlog_cache["value"] = {
+        readings = {
             "memory": await pg_memory.backlog(cap),
             "audit_outbox": await pg_memory.outbox_backlog(cap),
             "knowledge": await pg_documents.backlog(cap),
         }
+        for publisher in pg_delivery.PUBLISHERS:
+            readings[publisher.source] = await pg_publish_jobs.backlog(publisher, cap)
+        _backlog_cache["value"] = readings
         _backlog_cache["at"] = now
     age = round(now - _backlog_cache["at"], 1)
     return {

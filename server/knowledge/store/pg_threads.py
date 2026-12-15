@@ -363,13 +363,15 @@ async def fetch_head(
 
 
 async def fetch_heads(
-    keys: Sequence[tuple[str, str, str]],
+    keys: Sequence[tuple[str, str, str]], *, conn: Any = None
 ) -> dict[tuple[str, str, str], Head]:
-    """The heads of `keys`, each (org, namespace, thread_id), in one statement."""
+    """The heads of `keys`, each (org, namespace, thread_id), in one statement, in `conn`'s
+    transaction when given."""
     stored = sorted({k for k in keys if not pg.unstorable(k)})
     if not stored:
         return {}
-    rows = await pg.fetch(
+    fetch = pg.fetch if conn is None else conn.fetch
+    rows = await fetch(
         f"SELECT {_COLUMNS} FROM loom.conversation_threads t "
         "JOIN unnest($1::text[], $2::text[], $3::text[]) AS k(org, namespace, thread_id) "
         "ON t.org = k.org AND t.namespace = k.namespace AND t.thread_id = k.thread_id",

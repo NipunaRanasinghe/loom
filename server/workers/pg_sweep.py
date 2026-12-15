@@ -172,14 +172,24 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
     now = int(_now())
     states = decode(pass_context.resume_cursor(), [s.name for s in sweeps])
     walks = {}
+    # The sweeps of one table (`jobs`, one per publish kind) share its gauges: the oldest
+    # walk from the head and the sweep furthest behind show.
+    rescans: dict[str, int] = {}
+    ages: dict[str, float] = {}
     for s in sweeps:
         state = states[s.name]
         if state.done is not None:
-            pg_pipeline.set_sweep_rescan(s.table, state.done)
+            rescans[s.table] = min(state.done, rescans.get(s.table, state.done))
         walk = _plan(state, now)
         if walk is not None:
             walks[s.name] = walk
-            await _read_due_age(worker, s, _time(state.cursor_us))
+            age = await _read_due_age(worker, s, _time(state.cursor_us))
+            if age is not None:
+                ages[s.table] = max(age, ages.get(s.table, age))
+    for table, done in rescans.items():
+        pg_pipeline.set_sweep_rescan(table, done)
+    for table, age in ages.items():
+        pg_pipeline.set_sweep_backlog(table, age)
     # The decoded state, so a cursor this build cannot read is not kept.
     pass_context.set_cursor(encode(states))
 
@@ -244,11 +254,12 @@ async def _batch(
     return not short
 
 
-async def _read_due_age(worker: str, s: Sweep, after: datetime | None) -> None:
+async def _read_due_age(worker: str, s: Sweep, after: datetime | None) -> float | None:
     try:
-        pg_pipeline.set_sweep_backlog(s.table, await s.due_age(after))
+        return await s.due_age(after)
     except Exception as e:  # noqa: BLE001 — the pass's deletes must not wait on a gauge
         log.warning("%s: backlog of %s not read: %s", worker, s.table, error_summary(e))
+        return None
 
 
 def _xmin_held_s(held: list[str] | None) -> float:

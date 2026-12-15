@@ -19,7 +19,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import idempotency, pg
+from server.core import idempotency, jobs, pg
 from server.knowledge.store import pg_documents, pg_jobs
 from server.memory.store import pg_memory
 from server.observability import pg_pipeline
@@ -481,6 +481,16 @@ async def test_the_rescan_age_is_read_from_the_stored_done_time(wall: ManualCloc
     assert pg_pipeline._sweep_rescans == {}
 
 
+async def test_the_sweeps_of_one_table_show_the_one_furthest_behind(wall: ManualClock) -> None:
+    # The publish kinds' sweeps of `jobs`: the second must not hide the first's backlog
+    # or its old walk.
+    cursor = {"behind": [_us(T0), WALL - 5000, WALL - 10], "caught_up": [None, WALL - 10, None]}
+    _pass(json.dumps(cursor))
+    await _run([_Table(3).sweep("behind", "jobs"), _Table(0).sweep("caught_up", "jobs")])
+    assert pg_pipeline._sweep_backlogs["jobs"][0] == 7.0
+    assert pg_pipeline._sweep_rescans["jobs"][0] == WALL - 5000
+
+
 @pytest.mark.parametrize(
     "worker",
     ["server.memory.workers.pg_retention_sweep", "server.knowledge.workers.pg_retention_sweep"],
@@ -529,6 +539,17 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
         monkeypatch.setattr(module, age, a)
+    # The publish kinds' sweeps, which name their kind.
+    jobs_delete, jobs_age = fake("server.core.jobs.sweep", rows)
+
+    async def sweep_jobs(kind: str, keep_s: float, *, limit: int, after: Any, states: Any) -> Any:
+        return await jobs_delete(limit, after)
+
+    async def finished_age(kind: str, keep_s: float, *, after: Any, states: Any) -> float:
+        return await jobs_age(after)
+
+    monkeypatch.setattr(jobs, "sweep", sweep_jobs)
+    monkeypatch.setattr(jobs, "finished_age", finished_age)
 
     async def no_stats(*_: Any, **__: Any) -> Any:
         calls.setdefault("stats", []).append(1)
@@ -544,7 +565,13 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
     [
         (
             "server.memory.workers.pg_retention_sweep",
-            ["expired_keys", "expired_evidence", "swept_settled", "swept_staged"],
+            [
+                "expired_keys",
+                "expired_evidence",
+                "swept_settled",
+                "swept_staged",
+                "swept_conversation_threads_jobs",
+            ],
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",
@@ -571,6 +598,7 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 
 
 async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import org_registry
     from server.knowledge.app import pg_delivery as knowledge_publish
     from server.knowledge.workers import pg_delivery as knowledge_delivery
     from server.memory.app import pg_delivery as memory_publish
@@ -588,6 +616,11 @@ async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatc
     async def nothing_due(_limit: int) -> tuple[int, int, int]:
         return 0, 0, 0
 
+    async def no_jobs(*_: Any, **__: Any) -> tuple[None, list[jobs.Job]]:
+        return None, []
+
+    monkeypatch.setattr(org_registry, "work_refused", none)
+    monkeypatch.setattr(jobs, "claim_spread", no_jobs)
     monkeypatch.setattr(memory_delivery, "_read_backlog", none)
     monkeypatch.setattr(knowledge_delivery, "_read_backlog", none)
     monkeypatch.setattr(pg_memory, "claim_due", none)
