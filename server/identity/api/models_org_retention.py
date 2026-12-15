@@ -15,7 +15,9 @@ from pydantic import BaseModel, Field
 class OrgSetRetentionInput(BaseModel):
     org: str
     # Days the rows of the org's namespaces without their own retention_days are kept;
-    # 0 removes the default (each table's own default applies).
+    # 0 removes the default (each table's own default applies). Under the Postgres
+    # authority a thread's title, metadata and run_id are deleted too, once unchanged for
+    # this long with no turn of the thread left.
     retention_days: int = Field(ge=0, le=36500)
 
 

@@ -36,7 +36,11 @@ The first release after 1.4 ships such changes whole, with no release between th
 their earlier halves, so a 1.4 process serving beside it would read tables the new build no
 longer writes or has dropped. One short stop takes the place of those release boundaries. A
 rule below that names a step for a later release stays as written: for this one upgrade the
-full stop covers it.
+full stop covers it. So does a copy the new build's first boot under the Postgres authority
+runs before it serves, of rows the old build kept in ClickHouse alone: the regression suites
+(rule 252) and the conversation threads (`server/knowledge/app/threads_boot.py`, or
+`loom knowledge copy-threads` past 1,000,000 rows), each read and written in Postgres from
+then.
 
 ## The rules
 

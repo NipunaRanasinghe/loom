@@ -37,12 +37,41 @@ not wait out their leases (`no_lease_wait`); a run that sends the head whatever 
 (`no_user_check`); and a session fence that reads only ready and running jobs
 (`session_fence_ready_running`).
 
+The switch to the heads adds four mechanisms, each modelled apart below with its own
+guarantee and broken variants (`SWITCH_BROKEN`):
+
+- The boot copy (server/knowledge/app/threads_boot.py): two processes walk ClickHouse's
+  rows, a page of one row at a time, each page locking the walk row, reading past its
+  position, inserting the heads and saving the position, or the end. An erasure of a
+  thread deletes its head (refusing while the copy has not ended), then its ClickHouse
+  row. No copied head of an erased thread may exist once the erasure is done
+  (COPIED_BACK), and no two pages may wait on each other (DEADLOCK). Variants: an erasure
+  step with no check of the walk (`copy_unchecked`); pages that lock the walk row FOR
+  SHARE and then update it (`pages_share_lock`).
+- The titler's guarded write: one transaction holding the scope's thread lock shared
+  writes the head, reads a live turn in ClickHouse and commits only when one is left. An
+  erasure deletes the heads, then the turns, then counts the heads under the lock held
+  exclusive and runs again while it finds one. No head may exist once the erasure is done
+  (TITLED_AFTER_CENSUS). Variant: a count that takes no lock (`census_unlocked`), in the
+  namespace scope and in the user scope alike, since the user's count takes the user's
+  lock the titler holds for a head of that user.
+- The retention delete: it reads a head's `updated_at`, then deletes the head only while
+  that is unchanged. A write between the two must be kept (WRITE_EXPIRED). Variant: a
+  delete by key alone (`expire_unchecked`).
+- The reconcile's rebuild of the projection from the projected heads: it runs only once
+  the copy has ended, else it restarts the walk; and it refuses `--allow-live`, so no
+  erasure runs while the twin fills. A thread's metadata may not be lost from both stores
+  (METADATA_LOST), and no erased thread's row may come back after its erasure
+  (REBUILT_BACK). Variants: a rebuild before the copy's end (`rebuild_before_copy`), and
+  one beside a live erasure (`rebuild_live`).
+
 Runs under `python3 -I tests/unit/test_conversation_threads_model.py` as well as under
 pytest.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 WINDOW = 2  # seconds a head stays unchanged before the retention walk deletes it
@@ -331,7 +360,239 @@ def test_each_broken_variant_breaks_its_guarantee() -> None:
         assert guarantee in broken_by(variant), variant
 
 
+# --- the switch to the heads ------------------------------------------------------------
+
+COPIED_BACK = "a head of an erased thread was copied back after its erasure"
+DEADLOCK = "two copy pages wait on each other"
+TITLED_AFTER_CENSUS = "a titler head committed after its erasure's census passed"
+WRITE_EXPIRED = "the retention delete removed a head written after its read"
+METADATA_LOST = "a thread's metadata is in neither store"
+REBUILT_BACK = "the rebuild brought an erased thread's row back after its erasure"
+
+SWITCH_BROKEN = {
+    "copy_unchecked": COPIED_BACK,
+    "pages_share_lock": DEADLOCK,
+    "census_unlocked": TITLED_AFTER_CENSUS,
+    "expire_unchecked": WRITE_EXPIRED,
+    "rebuild_before_copy": METADATA_LOST,
+    "rebuild_live": REBUILT_BACK,
+}
+
+type Steps[S] = list[tuple[S, str | None]]
+
+
+def _explore[S](start: S, steps: Callable[[S], Steps[S]], *, stuck: str = "") -> set[str]:
+    """Every guarantee some interleaving breaks; `stuck` names a state with no step whose
+    run has not ended (`steps` returns None for an ended state)."""
+    broken: set[str] = set()
+    seen = {start}
+    stack = [start]
+    while stack:
+        s = stack.pop()
+        nxt = steps(s)
+        if stuck and not nxt and not _ended(s):
+            broken.add(stuck)
+        for n, bad in nxt:
+            if bad:
+                broken.add(bad)
+            if n not in seen:
+                seen.add(n)
+                stack.append(n)
+    return broken
+
+
+def _ended(s: object) -> bool:
+    return bool(getattr(s, "ended", lambda: True)())
+
+
+class Copy(NamedTuple):
+    """Two threads, 0 and 1, in ClickHouse; the erasure removes thread 0."""
+
+    rows: frozenset[int]  # ClickHouse's rows
+    heads: frozenset[int]  # Postgres's heads
+    position: int  # the next thread the walk copies
+    copied: bool  # the walk's end
+    # Each walker: idle, locked or done, and the lock it holds on the walk row (none, share
+    # or update).
+    walkers: tuple[tuple[str, str], ...]
+    erasure: str  # idle, deleted, done
+
+    def ended(self) -> bool:
+        return all(w[0] == "done" for w in self.walkers) and self.erasure == "done"
+
+
+def _copy_steps(s: Copy, variant: str | None) -> Steps[Copy]:
+    out: Steps[Copy] = []
+    share = variant == "pages_share_lock"
+    for i, (pc, lock) in enumerate(s.walkers):
+        others = [w[1] for j, w in enumerate(s.walkers) if j != i]
+        if pc == "idle":
+            # FOR NO KEY UPDATE waits for any holder; FOR SHARE only for an update lock.
+            if ("update" not in others) if share else others == ["none"]:
+                held = ("locked", "share" if share else "update")
+                out.append((s._replace(walkers=_set(s.walkers, i, held)), None))
+        elif lock == "share":
+            # The page's update of the walk row waits for every other holder.
+            if others == ["none"]:
+                out.append((s._replace(walkers=_set(s.walkers, i, ("locked", "update"))), None))
+        elif pc == "locked":
+            # One page, under the lock: the read past the position, the insert, the save.
+            page = [t for t in sorted(s.rows) if t >= s.position][:1]
+            if s.copied:
+                walk, after = s, "done"
+            elif page:
+                walk, after = s._replace(heads=s.heads | set(page), position=page[0] + 1), "idle"
+            else:
+                walk, after = s._replace(copied=True), "done"
+            out.append((walk._replace(walkers=_set(s.walkers, i, (after, "none"))), None))
+    if s.erasure == "idle" and (s.copied or variant == "copy_unchecked"):
+        out.append((s._replace(heads=s.heads - {0}, erasure="deleted"), None))
+    elif s.erasure == "deleted":
+        out.append((s._replace(rows=s.rows - {0}, erasure="done"), None))
+    if s.erasure == "done" and 0 in s.heads:
+        out = [(n, COPIED_BACK) for n, _ in out] or [(s._replace(heads=s.heads - {0}), COPIED_BACK)]
+    return out
+
+
+def copy_broken(variant: str | None) -> set[str]:
+    walker = ("idle", "none")
+    start = Copy(frozenset({0, 1}), frozenset(), 0, False, (walker, walker), "idle")
+    return _explore(start, lambda s: _copy_steps(s, variant), stuck=DEADLOCK)
+
+
+class Titled(NamedTuple):
+    head: bool  # a committed head
+    turns: bool  # ClickHouse holds a live turn
+    titler: str  # idle, locked, written, read, committed, rolled_back
+    saw_turn: bool  # the titler's live-turn read found one
+    erasure: str  # idle, deleted, tombstoned, counting, done
+    count_locked: bool  # the census holds the lock exclusive
+
+
+def _titled_steps(s: Titled, variant: str | None) -> Steps[Titled]:
+    out: Steps[Titled] = []
+    if s.titler == "idle" and not s.count_locked:
+        out.append((s._replace(titler="locked"), None))
+    elif s.titler == "locked":
+        out.append((s._replace(titler="written"), None))
+    elif s.titler == "written":
+        out.append((s._replace(titler="read", saw_turn=s.turns), None))
+    elif s.titler == "read":
+        if s.saw_turn:
+            bad = TITLED_AFTER_CENSUS if s.erasure == "done" else None
+            out.append((s._replace(titler="committed", head=True), bad))
+        else:
+            out.append((s._replace(titler="rolled_back"), None))
+    holds = s.titler in ("locked", "written", "read")
+    if s.erasure == "idle":
+        out.append((s._replace(head=False, erasure="deleted"), None))
+    elif s.erasure == "deleted":
+        out.append((s._replace(turns=False, erasure="tombstoned"), None))
+    elif s.erasure == "tombstoned":
+        if variant == "census_unlocked":
+            out.append((s._replace(erasure="counting"), None))
+        elif not holds:
+            out.append((s._replace(erasure="counting", count_locked=True), None))
+    elif s.erasure == "counting":
+        # A head counted sends the saga back to its delete.
+        back = "idle" if s.head else "done"
+        out.append((s._replace(erasure=back, count_locked=False), None))
+    return out
+
+
+def titled_broken(variant: str | None) -> set[str]:
+    start = Titled(False, True, "idle", False, "idle", False)
+    return _explore(start, lambda s: _titled_steps(s, variant))
+
+
+class Expiry(NamedTuple):
+    version: int | None  # the head's updated_at, None once deleted
+    seen: int | None  # the version the walk read
+    wrote: bool  # the one write of the head ran
+    written: bool  # it ran after the walk's read
+    walk: str  # idle, read, done
+
+
+def _expiry_steps(s: Expiry, variant: str | None) -> Steps[Expiry]:
+    out: Steps[Expiry] = []
+    if not s.wrote and s.version is not None:
+        out.append((s._replace(version=s.version + 1, wrote=True, written=s.walk == "read"), None))
+    if s.walk == "idle":
+        out.append((s._replace(walk="read", seen=s.version), None))
+    elif s.walk == "read":
+        keep = variant != "expire_unchecked" and s.version != s.seen
+        bad = WRITE_EXPIRED if s.written and not keep else None
+        out.append((s._replace(walk="done", version=s.version if keep else None), bad))
+    return out
+
+
+def expiry_broken(variant: str | None) -> set[str]:
+    return _explore(Expiry(0, None, False, False, "idle"), lambda s: _expiry_steps(s, variant))
+
+
+class Rebuild(NamedTuple):
+    """Threads 0 and 1 in ClickHouse; the copy has read thread 0 only. The erasure removes
+    thread 0 once the copy has ended."""
+
+    rows: frozenset[int]  # the live projection
+    twin: frozenset[int] | None  # the twin being filled
+    heads: frozenset[int]
+    copied: bool
+    rebuild: str  # idle, filled, done
+    erasure: str  # idle, deleted, done
+
+
+def _rebuild_steps(s: Rebuild, variant: str | None) -> Steps[Rebuild]:
+    out: Steps[Rebuild] = []
+    live = variant == "rebuild_live"
+    if s.rebuild == "idle" and (s.erasure in ("idle", "done") or live):
+        if s.copied or variant == "rebuild_before_copy":
+            out.append((s._replace(twin=s.heads, rebuild="filled"), None))
+        else:
+            out.append((s._replace(rebuild="done"), None))  # the walk restarts instead
+    elif s.rebuild == "filled" and (s.erasure in ("idle", "done") or live):
+        bad = REBUILT_BACK if s.erasure == "done" and 0 in (s.twin or ()) else None
+        out.append((s._replace(rows=s.twin or frozenset(), twin=None, rebuild="done"), bad))
+    if not s.copied and s.rebuild != "filled":
+        # The walk's next page: whatever ClickHouse holds past thread 0.
+        out.append((s._replace(heads=s.heads | (s.rows - {0}), copied=True), None))
+    # Without --allow-live no erasure runs while the twin fills.
+    if s.copied and (live or s.rebuild != "filled"):
+        if s.erasure == "idle":
+            out.append((s._replace(heads=s.heads - {0}, erasure="deleted"), None))
+        elif s.erasure == "deleted":
+            out.append((s._replace(rows=s.rows - {0}, erasure="done"), None))
+    if s.copied and s.rebuild == "done" and not {1} <= s.heads | s.rows:
+        out = [(n, METADATA_LOST) for n, _ in out] or [(s._replace(rebuild="lost"), METADATA_LOST)]
+    return out
+
+
+def rebuild_broken(variant: str | None) -> set[str]:
+    start = Rebuild(frozenset({0, 1}), None, frozenset({0}), False, "idle", "idle")
+    return _explore(start, lambda s: _rebuild_steps(s, variant))
+
+
+def switch_broken(variant: str | None) -> set[str]:
+    return (
+        copy_broken(variant)
+        | titled_broken(variant)
+        | expiry_broken(variant)
+        | (rebuild_broken(variant))
+    )
+
+
+def test_the_switch_keeps_its_guarantees() -> None:
+    assert switch_broken(None) == set()
+
+
+def test_each_broken_switch_variant_breaks_its_guarantee() -> None:
+    for variant, guarantee in SWITCH_BROKEN.items():
+        assert guarantee in switch_broken(variant), variant
+
+
 if __name__ == "__main__":
     test_the_publication_converges_and_lands_nothing_erased()
     test_each_broken_variant_breaks_its_guarantee()
+    test_the_switch_keeps_its_guarantees()
+    test_each_broken_switch_variant_breaks_its_guarantee()
     print("conversation threads model: the guarantees hold, and each broken variant fails")

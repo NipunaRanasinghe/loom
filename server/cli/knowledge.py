@@ -2,7 +2,9 @@
 sources and the decisions mined from them, in-process with no token (operator only), the pass the
 knowledge_source_sync worker runs (server/knowledge/app/source_sync.py). `loom knowledge
 migrate-originals`: the originals held in ClickHouse moved to the document bucket
-(server/knowledge/app/originals.py). `loom knowledge source`: the sources over a running
+(server/knowledge/app/originals.py). `loom knowledge copy-threads`: the conversation
+thread rows ClickHouse holds copied into their Postgres heads
+(server/knowledge/app/threads_boot.py). `loom knowledge source`: the sources over a running
 server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
 document vector search method over a running server
 (server/cli/knowledge_vector_search.py). `loom knowledge schema-checks`: a namespace's
@@ -81,6 +83,15 @@ def register_knowledge_cli(sub: Any) -> None:
         "be refused",
     )
     p_move.set_defaults(func=_cmd_migrate_originals)
+    p_threads = ksub.add_parser(
+        "copy-threads",
+        help="Under the Postgres authority, copy the conversation thread rows ClickHouse "
+        "holds into their Postgres heads, the walk a boot runs, with no time bound: for a "
+        "table larger than a boot copies. Run it with every server and worker of the "
+        "deployment stopped; cut short, it goes on from where it stopped when run again, and "
+        "returns at once once the copy has ended. See docs/operations/upgrades.md.",
+    )
+    p_threads.set_defaults(func=_cmd_copy_threads)
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
@@ -161,6 +172,35 @@ def _cmd_migrate_originals(args: argparse.Namespace) -> int:
         return 1 if result.errors or result.refused or result.unconfirmed else 0
 
     return run_connected(_run, orgs=dry_run_orgs(args))
+
+
+def _cmd_copy_threads(args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    if not pg.enabled():
+        print(
+            "error: ClickHouse-only keeps conversation threads in ClickHouse; nothing to copy",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def _run(ch: Any) -> int:
+        from server import boot
+        from server.knowledge.app import threads_boot
+
+        # As a boot opens it: the Postgres migrations create the heads' table.
+        await boot.start_postgres(ch)
+        copied = await threads_boot.walk(
+            ch,
+            say=lambda c: print(f"copied {c.rows} thread rows in {c.pages} pages", flush=True),
+        )
+        print(
+            f"the copy has ended: {copied.rows} thread rows copied by this run, {copied.skipped} "
+            "left in ClickHouse holding text Postgres cannot store"
+        )
+        return 0
+
+    return run_connected(_run)
 
 
 def _report_migrated(result: Migrated) -> None:

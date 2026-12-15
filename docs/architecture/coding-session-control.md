@@ -799,7 +799,9 @@ and the titler's refusal mark removed, and reconciles again
 titles turns that reach the thread later. No later page reaches a thread whose turns are
 all gone, so the call that reads the batch's last page also blanks, ten per call, the
 titles a call that stopped after its mutation left (`left_titled_threads`). It answers
-`more` while turns or such titles remain.
+`more` while turns or such titles remain. Under the Postgres authority it blanks the
+thread's head instead (`pg_threads.untitle`), and that scan also takes the threads whose
+head's publication is still pending, keeping those whose head shows the titler's work.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
 200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads,

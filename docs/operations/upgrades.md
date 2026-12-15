@@ -875,7 +875,20 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
 5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
    directory database (`LOOM_ROUTER_PG_DSN`)
-   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
+   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them. Under the
+   Postgres authority, count the conversation thread rows the first boot copies into
+   Postgres:
+
+   ```sql
+   SELECT count() FROM loom.conversation_threads
+   ```
+
+   Above 1,000,000 that boot refuses, naming the command: run the new build's
+   `loom knowledge copy-threads` with the deployment's settings first. Cut short, it goes
+   on from where it stopped when run again. With both stores on one host it copied about
+   22,000 rows a second, about 75 minutes per 100,000,000 rows; stores across a network
+   copy slower, so plan the hours into the stop.
+
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,

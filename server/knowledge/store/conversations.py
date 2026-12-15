@@ -16,7 +16,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_registry
+from server.core import org_registry, pg
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -35,6 +35,7 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
+from server.knowledge.store import pg_threads, thread_turns
 from server.settings import settings
 
 
@@ -862,10 +863,16 @@ async def untitle_emptied_threads(
     holds no live turn of any agent: the titler wrote them from the turns just removed.
     The row stays live, so the titler titles the thread again once turns reach it. A new
     ReplacingMergeTree(updated_at) version per row, not a mutation; an equal `updated_at`
-    keeps the later insert."""
+    keeps the later insert. Under the Postgres authority the thread heads are blanked
+    (`pg_threads.untitle`) and their publications carry it here."""
     if not thread_ids:
         return
     ch = ch or _default_client()
+    if pg.enabled():
+        # The titles are the heads': ClickHouse finds the emptied threads, Postgres blanks.
+        live = await thread_turns.live_threads(org, namespace, thread_ids, ch=ch)
+        await pg_threads.untitle(org, namespace, set(thread_ids) - live)
+        return
     # Sequential: a title another replica wrote, and the turns' waited tombstones.
     with sequential_reads():
         rows = await ch.query_all(

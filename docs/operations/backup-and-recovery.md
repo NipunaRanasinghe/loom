@@ -554,7 +554,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
-  ([storage authority](../architecture/storage-authority.md#erasure)).
+  ([storage authority](../architecture/storage-authority.md#erasure));
+- under the Postgres authority, after a restore of either store, once every erasure ran
+  again and completed: rebuilds ClickHouse's conversation thread projection from the
+  thread heads that show the titler's work, in a twin table it then exchanges in (the
+  `thread_projection` step), so no row of a thread the restore lost or rewound is left.
+  Until the first boot's copy of the thread rows into Postgres has ended, it leaves the
+  table as it is and starts that copy again, which the next boot runs. Under
+  `--allow-live` it does not rebuild and exits 1, naming the step: run it again with
+  every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

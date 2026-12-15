@@ -9,7 +9,7 @@ the copy held it.
 
 `loom reconcile` acts on the whole deployment, so this file runs with the reconcile
 drills, after the storage tests, with no background workers and `--allow-live` (the
-server under test is up).
+server under test is up), as `reconciled_live` runs it.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from tests.integration.test_mcp_worker_pg_erasure import fleet as fleet
 from tests.integration.test_mcp_worker_pg_erasure import stores as stores
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
+from tests.integration.test_restore_reconcile import reconciled_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -113,12 +114,9 @@ async def _queued(org: str) -> list[tuple[str, str, str, str, str]]:
 
 
 async def _reconcile(restored: str, point: datetime, *, apply: bool) -> int:
-    from server.cli import restore as cli_restore
     from server.core.ch import get_client
 
-    return await cli_restore.reconcile(
-        restored, point, apply=apply, live=True, ch=get_client(), steps=[]
-    )
+    return await reconciled_live(restored, point, apply=apply, ch=get_client())
 
 
 async def test_an_owners_deletion_is_run_again_in_a_restored_registry(

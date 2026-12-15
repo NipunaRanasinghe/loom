@@ -7,14 +7,18 @@ the restore, and nothing erased or redacted after the copy is back.
 
 The Postgres authority job runs this file with no background workers, so the reconcile
 is the only publisher; it runs in this process with `--allow-live` (the server under test
-is up).
+is up), which leaves out and fails one step alone: the conversation thread projection's
+rebuild, which needs every server stopped (`reconciled_live`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import os
+import sys
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -199,11 +203,26 @@ async def _put_back(org: str, tag: str) -> None:
             await conn.execute(f"DROP TABLE public.drill_{tag}_{t}")
 
 
+async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: Any) -> int:
+    """`loom reconcile --allow-live` in this process: its exit code, as 0 when its one
+    failure is the step the flag leaves out under the Postgres authority. Its error lines
+    still reach the caller's capture."""
+    from server.cli import restore as cli_restore
+
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
+    sys.stderr.write(err.getvalue())
+    failures = [line for line in err.getvalue().splitlines() if line.startswith("loom reconcile:")]
+    if failures == [cli_restore.THREADS_NOT_REBUILT_LIVE]:
+        assert rc == 1
+        return 0
+    return rc
+
+
 async def test_a_clickhouse_restore_is_reconciled(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
-    from server.cli import restore as cli_restore
-
     o = _Org(control_plane_url, mint_test_token)
     await o.set("u1", "k1", f"alpha: {_SECRET}")
     await o.set("u2", "k2", "beta note")
@@ -232,9 +251,7 @@ async def test_a_clickhouse_restore_is_reconciled(
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert _ch_text(ch_client, o.org, _SECRET) > 0  # the erased memory came back
 
-    rc = await cli_restore.reconcile(
-        "clickhouse", point, apply=True, live=True, ch=stores, steps=[]
-    )
+    rc = await reconciled_live("clickhouse", point, apply=True, ch=stores)
     # After a ClickHouse restore `loom reconcile` refuses a worker row that names no
     # owner or no worker account, and removes a registration whose account Postgres
     # does not hold: the orgs name the test that left a worker row.
@@ -264,7 +281,6 @@ async def test_a_clickhouse_restore_is_reconciled(
 async def test_a_postgres_restore_is_reconciled(
     control_plane_url: str, mint_test_token: Any, stores: Any
 ) -> None:
-    from server.cli import restore as cli_restore
     from server.core import pg
 
     o = _Org(control_plane_url, mint_test_token)
@@ -299,7 +315,7 @@ async def test_a_postgres_restore_is_reconciled(
     )
     assert heads == 1  # the erased memory is a live head again
 
-    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
+    rc = await reconciled_live("postgres", point, apply=True, ch=stores)
     assert rc == 0
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
@@ -351,7 +367,6 @@ async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
     erasure again, so the erased value written again is refused. A memory whose delivery
     was not sent when the erasure ran is in no ClickHouse table, so only
     `pg_memory.delete` records its refusals, and its page writes them to the twin."""
-    from server.cli import restore as cli_restore
 
     o = _Org(control_plane_url, mint_test_token)
     await o.set("u2", "k0", "the harbour office opens at nine")
@@ -382,7 +397,7 @@ async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
     await _put_back(o.org, tag)
     assert not await _pg_refusals(o.org)
 
-    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
+    rc = await reconciled_live("postgres", point, apply=True, ch=stores)
     assert rc == 0
     assert twin <= await _pg_refusals(o.org)
     again = await o.post(
@@ -514,7 +529,6 @@ async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the
     their version numbers in any field, lists the proposal, cites the rewrite or names
     the lost key, before the reconcile or after it, and the reconcile changes no
     report."""
-    from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
     o = loss.o
@@ -531,9 +545,7 @@ async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the
 
     await loss.lose()
     before = await _reports(loss)
-    rc = await cli_restore.reconcile(
-        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
-    )
+    rc = await reconciled_live("postgres", loss.point, apply=True, ch=stores)
     assert rc == 0
     after = await _reports(loss)
     for op in REPORTS:
@@ -577,7 +589,6 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
     return no hit of the key the authority no longer holds and none showing the lost
     rewrite of the key it still holds: ClickHouse's document of that rewrite does not
     hold the head's text, so the hit is dropped and counted."""
-    from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
     # The control, while the authority holds both: each read returns a lost revision.
@@ -626,9 +637,7 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
         assert reads["memory.history gone"]["rows"] == [], reads["memory.history gone"]
 
     await served()
-    rc = await cli_restore.reconcile(
-        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
-    )
+    rc = await reconciled_live("postgres", loss.point, apply=True, ch=stores)
     assert rc == 0
     await served()
 
@@ -652,7 +661,6 @@ async def test_a_later_page_of_a_search_serves_no_document_of_a_rewrite_the_auth
     authority held the rewrite and read after the failover, and, before the reconcile
     and after it, a page parked after the failover from the ranked rows the first page
     did not check."""
-    from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
     o = loss.o
@@ -693,9 +701,7 @@ async def test_a_later_page_of_a_search_serves_no_document_of_a_rewrite_the_auth
         assert (sorted(served), dropped) == (sorted(notes), 1), (served, dropped)
 
     await walked()
-    rc = await cli_restore.reconcile(
-        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
-    )
+    rc = await reconciled_live("postgres", loss.point, apply=True, ch=stores)
     assert rc == 0
     await walked()
 

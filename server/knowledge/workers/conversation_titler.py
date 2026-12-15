@@ -12,6 +12,13 @@ readable titles, and the Record conversations switch on the dashboard's
 Conversations page doubles as the off-switch.
 Makes one LLM call per untitled thread; no-ops when the LLM is the fake dev
 provider, so on-by-default is safe out of the box.
+
+Under the Postgres authority the title lands on the thread's head instead
+(`pg_threads`), attributed to the head's user, or for a thread with no head to the
+user of its first turn. One transaction holds the thread's locks shared, as an
+erasure's census holds them exclusive, sets the title only if the head has not
+changed since it was read, and commits only if the thread still holds a live turn of
+that user, so no title outlives the turns it came from.
 """
 
 from __future__ import annotations
@@ -23,15 +30,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, TypedDict, cast
 
-from server.core import org_registry
-from server.core.datetimes import naive_utc_now_seconds
+from server.core import org_registry, pg
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.knowledge.domain.conversations import (
     metadata_object,
     readable_metadata,
+    shows_titler_work,
+    storable_title,
     title_refused,
+    title_user,
     with_title_refused,
 )
 from server.knowledge.store import conversations as conversation_repo
+from server.knowledge.store import pg_threads, thread_turns
 from server.knowledge.store.conversations import ThreadInsertRow
 from server.llm import customer
 from server.memory.app import extraction_policy
@@ -91,6 +102,22 @@ class TitleCandidate(TypedDict):
     created_at: datetime
 
 
+async def _plain_turns(turns: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """The turns with text that do not read as high, and whether any turn has text. A turn
+    that reads as high never reaches the model: the title is listed to every reader of the
+    namespace. A turn can be as long as the request cap allows, so the check runs in a
+    worker thread."""
+    spoken = [r for r in turns if str(r.get("content") or "").strip()]
+    plain = await asyncio.to_thread(
+        lambda: [r for r in spoken if not reads_high(str(r["content"]))]
+    )
+    return plain, bool(spoken)
+
+
+def _snippet(turns: list[dict[str, Any]]) -> str:
+    return "\n".join(f"{r['role']}: {str(r['content'])[:500]}" for r in turns)
+
+
 async def _make_title(
     row: TitleCandidate,
     cfg: ConversationTitlerConfig,
@@ -102,14 +129,8 @@ async def _make_title(
     turns = await conversation_repo.opening_turns(
         str(row["org"]), str(row["namespace"]), str(row["thread_id"]), limit=_OPENING_TURNS
     )
-    # A turn that reads as high never reaches the model: the title is listed to
-    # every reader of the namespace. A turn can be as long as the request cap allows, so
-    # the check runs in a worker thread.
-    spoken = [r for r in turns if str(r.get("content") or "").strip()]
-    plain = await asyncio.to_thread(
-        lambda: [r for r in spoken if not reads_high(str(r["content"]))]
-    )
-    snippet = "\n".join(f"{r['role']}: {str(r['content'])[:500]}" for r in plain)
+    plain, spoken = await _plain_turns(turns)
+    snippet = _snippet(plain)
     if not snippet:
         if spoken and len(turns) >= _OPENING_TURNS:
             # Every opening turn reads as high and no later turn can join them.
@@ -118,6 +139,18 @@ async def _make_title(
             await _store_title(row, existing, "", refused=True)
             return "refused"
         return None
+    title = await _ask_title(row, llm, snippet)
+    if not title:
+        return None
+    # A title that reads as high is never stored. The thread is marked instead,
+    # so later passes do not pay for the same title again.
+    refused = reads_high(title)
+    await _store_title(row, existing, "" if refused else title, refused=refused)
+    return "refused" if refused else "titled"
+
+
+async def _ask_title(row: TitleCandidate, llm: Any, snippet: str) -> str:
+    """The model's title for the opening turns in `snippet`; '' for none."""
     # A title is written from the thread's own turns and stored: the model is
     # given the operator's extraction policy, as extraction is.
     policy = await extraction_policy.effective(str(row["org"]), str(row["namespace"]))
@@ -142,14 +175,7 @@ async def _make_title(
             operation="worker.conversation_titler",
             started=row_started,
         )
-    title = (getattr(out, "text", "") or "").strip().strip('"').strip()[:80]
-    if not title:
-        return None
-    # A title that reads as high is never stored. The thread is marked instead,
-    # so later passes do not pay for the same title again.
-    refused = reads_high(title)
-    await _store_title(row, existing, "" if refused else title, refused=refused)
-    return "refused" if refused else "titled"
+    return str(getattr(out, "text", "") or "").strip().strip('"').strip()[:80]
 
 
 async def _store_title(
@@ -180,6 +206,122 @@ async def _store_title(
     await conversation_repo.insert_thread(new_row)
 
 
+async def _make_head_title(
+    row: TitleCandidate, llm: Any, head: pg_threads.Head | None
+) -> Literal["titled", "refused"] | None:
+    """`_make_title` under the Postgres authority. The title is written only from turns
+    that one user's erasure removes together with the head: those with no user, and the
+    head's user's, or for a thread with no head the user of its first plain opening turn
+    that names one, which the new head carries. None as well when the head changed, or
+    the turns the title came from went, during the model call."""
+    org, namespace, thread_id = str(row["org"]), str(row["namespace"]), str(row["thread_id"])
+    turns = await thread_turns.opening_turns(org, namespace, thread_id, limit=_OPENING_TURNS)
+    plain, spoken = await _plain_turns(turns)
+    user = head.user_id if head is not None else title_user(plain)
+    kept = [r for r in plain if str(r["user_id"]) in ("-", user)]
+    # The live turn the guard asks for: the user's when the title read any of theirs.
+    author = user if any(str(r["user_id"]) == user for r in kept) else "-"
+    snippet = _snippet(kept)
+    if not snippet:
+        if spoken and len(turns) >= _OPENING_TURNS:
+            refused = await _store_head_title(row, head, user, author, "", refused=True)
+            return "refused" if refused else None
+        return None
+    title = storable_title(await _ask_title(row, llm, snippet))
+    if not title:
+        return None
+    refused = reads_high(title)
+    if not await _store_head_title(
+        row, head, user, author, "" if refused else title, refused=refused
+    ):
+        return None
+    return "refused" if refused else "titled"
+
+
+class _TurnsGone(Exception):
+    """The turns a title was written from went while the model wrote it."""
+
+
+async def _store_head_title(
+    row: TitleCandidate,
+    head: pg_threads.Head | None,
+    user: str,
+    author: str,
+    title: str,
+    *,
+    refused: bool,
+) -> bool:
+    """Write the title on the thread's head in one transaction, kept only while ClickHouse
+    still holds a live turn of `author` (anyone's for '-'), which it reads inside the
+    transaction before the commit. The transaction holds the namespace's thread lock and,
+    for a head of a user, the user's, shared, so an erasure's census waits for its commit
+    and counts the head. Whether the title was kept: False when the head changed or went
+    since it was read, a head was written since none was read, or the turns went."""
+    org, namespace, thread_id = str(row["org"]), str(row["namespace"]), str(row["thread_id"])
+    metadata = head.metadata if head is not None else "{}"
+    if refused:
+        metadata = with_title_refused(metadata_object(metadata))
+    try:
+        async with pg.transaction() as conn:
+            # Idle in the transaction while the ClickHouse read runs.
+            idle_ms = pg.idle_across_ch_read_ms()
+            await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
+            await pg.lock_threads(conn, org, [namespace], exclusive=False)
+            if user != "-":
+                await pg.lock_thread_user(conn, org, user, exclusive=False)
+            if head is not None:
+                written = await pg_threads.set_title(
+                    conn,
+                    org,
+                    namespace,
+                    thread_id,
+                    seen=head.updated_at,
+                    title=title,
+                    metadata=metadata,
+                )
+            else:
+                created = as_aware_utc(row["created_at"]).replace(microsecond=0)
+                written = await pg_threads.add_titled(
+                    conn,
+                    org,
+                    namespace,
+                    thread_id,
+                    agent=str(row["agent"]),
+                    user_id=user,
+                    created_at=created,
+                    title=title,
+                    metadata=metadata,
+                )
+            if written is None:
+                return False
+            if not await thread_turns.has_live_turn(org, namespace, thread_id, user_id=author):
+                raise _TurnsGone
+            await pg_threads.publish(conn, written)
+    except _TurnsGone:
+        return False
+    return True
+
+
+async def _title_head(
+    row: TitleCandidate,
+    llm: Any,
+    key: tuple[str, str, str],
+    head: pg_threads.Head | None,
+    result: ConversationTitlerResult,
+) -> Literal["titled", "refused"] | None:
+    """One candidate under the Postgres authority, re-checked on its head: the scan read
+    the projection, which may trail it."""
+    if pg.unstorable(key):
+        return None  # no head holds what Postgres cannot store
+    if head is not None and shows_titler_work(head.title.strip(), head.metadata):
+        result.skipped_titled += 1
+        return None
+    if head is not None and readable_metadata(head.metadata) is None:
+        result.skipped_unreadable += 1
+        return None
+    return await _make_head_title(row, llm, head)
+
+
 async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationTitlerResult:
     cfg = cfg or ConversationTitlerConfig()
     result = ConversationTitlerResult()
@@ -208,9 +350,9 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
         candidates = cast(list[TitleCandidate], rows)
-        stored = await conversation_repo.thread_rows(
-            [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
-        )
+        keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
+        heads = await pg_threads.fetch_heads(keys) if pg.enabled() else {}
+        stored = {} if pg.enabled() else await conversation_repo.thread_rows(keys)
         for row in candidates:
             # A refused thread is written like a titled one (a model call or a mark), so it
             # takes a slot.
@@ -219,11 +361,15 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             if not org_registry.takes_work(str(row["org"]), refused):
                 continue
             try:
+                key = (str(row["org"]), str(row["namespace"]), str(row["thread_id"]))
+                if pg.enabled():
+                    made = await _title_head(row, llm, key, heads.get(key), result)
+                    result.titled += made == "titled"
+                    result.refused += made == "refused"
+                    continue
                 # Re-checked on the row itself: the scan's exclusion ran on
                 # a merge state the row read may have moved past.
-                existing = stored.get(
-                    (str(row["org"]), str(row["namespace"]), str(row["thread_id"]))
-                )
+                existing = stored.get(key)
                 if existing is not None and existing.get("tombstoned_at") is not None:
                     result.skipped_deleted += 1
                     continue

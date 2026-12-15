@@ -11909,6 +11909,51 @@
            "metavar": null
           }
          ]
+        },
+        "copy-threads": {
+         "prog": "loom knowledge copy-threads",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.knowledge:_cmd_copy_threads"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -11917,7 +11962,8 @@
         "vector-search": "loom knowledge vector-search",
         "schema-checks": "loom knowledge schema-checks",
         "query-history": "loom knowledge query-history",
-        "migrate-originals": "loom knowledge migrate-originals"
+        "migrate-originals": "loom knowledge migrate-originals",
+        "copy-threads": "loom knowledge copy-threads"
        },
        "choices_help": [
         {
@@ -11949,6 +11995,11 @@
          "dest": "migrate-originals",
          "help": "Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by the erasure ledger. Needs LOOM_DOCUMENT_OBJECT_STORE=s3 on every replica first (a dry run does not). Idempotent. Exits 1 when an original was not moved, a namespace was refused, or a switch could not be confirmed; each is listed. See docs/features/knowledge.md, Where originals are stored.",
          "metavar": "migrate-originals"
+        },
+        {
+         "dest": "copy-threads",
+         "help": "Under the Postgres authority, copy the conversation thread rows ClickHouse holds into their Postgres heads, the walk a boot runs, with no time bound: for a table larger than a boot copies. Run it with every server and worker of the deployment stopped; cut short, it goes on from where it stopped when run again, and returns at once once the copy has ended. See docs/operations/upgrades.md.",
+         "metavar": "copy-threads"
         }
        ]
       }

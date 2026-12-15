@@ -417,7 +417,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # The read is already capped at `section_limit` and says whether it cut rows.
     conv_rows = [_serialize_row(r) for r in turns]
     conv_count = len(conv_rows)
-    threads = await erasure_exports.export_conversation_threads(
+    # Under Postgres the thread heads: ClickHouse holds their projection.
+    read_threads = (
+        erasure_exports.export_conversation_thread_heads
+        if pg.enabled()
+        else erasure_exports.export_conversation_threads
+    )
+    threads = await read_threads(
         input.org,
         input.scope_type,
         input.scope_value,

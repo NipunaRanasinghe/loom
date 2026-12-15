@@ -576,3 +576,26 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, A
     assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
     assert down["attempts"], "the documents part answered without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+_THREAD = {**_IDENT, "thread_id": "t"}
+
+
+@pytest.mark.parametrize(
+    ("op", "body"),
+    [
+        ("conversation.create", {**_THREAD, "title": "a title"}),
+        ("conversation.update", {**_THREAD, "title": "a title"}),
+        ("conversation.get", _THREAD),
+    ],
+)
+def test_a_thread_op_answers_503_and_sends_no_thread_statement(
+    down: dict[str, Any], op: str, body: dict[str, Any]
+) -> None:
+    # Fails when the op reads or writes ClickHouse's thread table, the heads' projection,
+    # while Postgres, which holds the thread heads, is unreachable.
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{op} answered 503 without trying Postgres"
+    assert [s for s in down["ch"].calls if "conversation_threads" in s.sql + str(s.table)] == []

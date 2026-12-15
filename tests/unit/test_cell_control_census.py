@@ -245,6 +245,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("apply", "DROP TABLE", "loom.{twin}"): 1,
         ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
     },
+    # The conversation thread projection's twin, filled from the Postgres heads by
+    # `loom reconcile` and exchanged in.
+    "server/knowledge/store/thread_turns.py": {
+        ("replace_table", "DROP TABLE IF EXISTS", "{twin}"): 2,
+        ("replace_table", "CREATE TABLE", "{twin}"): 1,
+        ("replace_table", "DROP TABLE", "{twin}"): 1,
+    },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
     "server/erasure/store/mutations.py": {

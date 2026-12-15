@@ -83,6 +83,34 @@ ORDER BY thread_id LIMIT {threads:UInt32}
 )
 
 
+# `_LEFT_TITLED_SQL` under the Postgres authority, where the projection may trail the heads:
+# a thread of a publish job not yet run is a candidate too, and a second statement goes on
+# past the first's last thread.
+_LEFT_TITLED_OR_PENDING_SQL = (
+    """
+SELECT thread_id FROM loom.conversations
+WHERE org = {org:String} AND namespace = {ns:String} AND thread_id > {after:String}
+  AND thread_id IN (
+      SELECT thread_id FROM loom.conversations
+      WHERE org = {org:String} AND namespace = {ns:String}
+        AND writer IN {writers:Array(String)}
+        AND tombstoned_at IS NOT NULL
+        AND JSONExtractString(metadata, 'import_batch') = {batch:String}
+  )
+  AND (thread_id IN (
+      SELECT thread_id FROM loom.conversation_threads FINAL
+      WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        AND """
+    + TITLED_ROW
+    + """
+  ) OR thread_id IN {pending:Array(String)})
+GROUP BY thread_id
+HAVING countIf(tombstoned_at IS NULL) = 0
+ORDER BY thread_id LIMIT {threads:UInt32}
+"""
+)
+
+
 def _params(org: str, namespace: str, writers: Sequence[str], batch: str) -> dict[str, Any]:
     return {"org": org, "ns": namespace, "writers": list(writers), "batch": batch}
 
@@ -179,3 +207,29 @@ async def left_titled_threads(
         "refused": TITLE_REFUSED,
     }
     return [str(r["thread_id"]) for r in await ch.query_all(_LEFT_TITLED_SQL, params=params)]
+
+
+async def left_titled_or_pending(
+    org: str,
+    namespace: str,
+    writers: Sequence[str],
+    batch: str,
+    *,
+    pending: Sequence[str],
+    after: str,
+    threads: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """`left_titled_threads` under the Postgres authority, past thread `after`: the threads
+    the projection shows titled, and those of `pending`, whose publication may not have
+    reached it. Which still show the titler's work is the heads' to say."""
+    ch = ch or _default_client()
+    params = {
+        **_params(org, namespace, writers, batch),
+        "threads": threads,
+        "refused": TITLE_REFUSED,
+        "pending": list(pending),
+        "after": after,
+    }
+    rows = await ch.query_all(_LEFT_TITLED_OR_PENDING_SQL, params=params)
+    return [str(r["thread_id"]) for r in rows]

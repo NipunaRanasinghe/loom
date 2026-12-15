@@ -168,7 +168,8 @@ class NamespaceRegisterInput(BaseModel):
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
     # authority; 0 inherits the global retention, a positive value overrides it per
-    # (org, namespace).
+    # (org, namespace). Under the Postgres authority a thread's title, metadata and run_id
+    # are deleted too, once unchanged for this long with no turn of the thread left.
     retention_days: int | None = Field(default=None, ge=0, le=36500)
     # Rows older than this many days move to the warm storage tier; 0 inherits the global
     # tiering setting.

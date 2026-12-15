@@ -6340,7 +6340,9 @@ settings:
   # kept; 0 = forever. The Postgres authority refuses it. [restart]
   # retention_memory_embeddings_days: 0
 
-  # Days `loom.conversations` rows are kept; 0 = forever. [restart]
+  # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+  # thread's title, metadata and run_id are deleted too, once unchanged for this long
+  # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
   # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are

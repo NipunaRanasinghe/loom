@@ -48,7 +48,8 @@ def _removal(job: jobs.Job) -> dict[str, Any]:
     }
 
 
-def _head_row(head: pg_threads.Head) -> dict[str, Any]:
+def head_row(head: pg_threads.Head) -> dict[str, Any]:
+    """The projection's row of a head as Postgres holds it."""
     return {
         "org": head.org,
         "namespace": head.namespace,
@@ -83,6 +84,6 @@ async def publish_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[li
             head = heads.get(_key(job))
             # An unprojected head is a later one, created after the job's head went.
             if head is not None and head.projected and head.user_id == _user(job):
-                rows.append(_head_row(head))
+                rows.append(head_row(head))
         if rows:
             yield rows

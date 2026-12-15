@@ -35,6 +35,7 @@ from server.core.ch import get_client
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
+from server.knowledge.app import thread_heads
 from server.knowledge.app.conversation_search import ConversationVectorQuery, vector_search
 from server.knowledge.app.session_reach import session_reach, token_creators
 from server.knowledge.domain.conversations import EMBEDDED_EXCERPT_CHARS
@@ -509,7 +510,7 @@ async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list
     # Only a recorded session has a thread, and so a title.
     threads = [(h.namespace, h.session_id) for h in kept if h.source == "conversation"]
     titles, creators = await asyncio.gather(
-        session_lexical.thread_titles(q.org, threads),
+        thread_heads.session_titles(q.org, threads),
         token_creators(q.org, others),
     )
     return [

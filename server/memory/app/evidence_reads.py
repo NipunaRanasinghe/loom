@@ -9,8 +9,10 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.knowledge.app import thread_heads
 from server.knowledge.app.conversations import readable_threads
 from server.memory.api.models_lifecycle import (
     MemoryEvidenceInput,
@@ -272,6 +274,8 @@ async def _live_thread(
     try:
         if not await readable_threads(input.org, input.namespace, [thread_id], scope):
             return False, ""
+        if pg.enabled():
+            return True, await thread_heads.head_title(input.org, input.namespace, thread_id)
         tt = await _get_client().query_one(
             "SELECT title FROM loom.conversation_threads FINAL "
             "WHERE org = {o:String} AND namespace = {n:String} "

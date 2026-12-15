@@ -216,6 +216,14 @@ def resume_pair() -> tuple[str, str] | None:
     return str(cursor[0]), str(cursor[1])
 
 
+def current_cursor() -> str:
+    """The cursor this pass has left so far (`set_cursor`), else the one it resumed from."""
+    ctx = _current.get()
+    if ctx is None:
+        return ""
+    return ctx.cursor or ctx.resume_cursor
+
+
 def set_cursor(value: str) -> None:
     """Leave `value` for the next pass to read via `resume_cursor()`. The
     supervisor writes it on this pass's `loom.worker_status` row. Never

@@ -62,8 +62,10 @@ async def drop_database(admin_dsn: str, name: str, *, force: bool = True) -> Non
 
 
 @contextlib.asynccontextmanager
-async def own_database() -> AsyncIterator[str]:
-    """The DSN of a new database holding every Postgres migration."""
+async def own_database(*, threads_copied: bool = True) -> AsyncIterator[str]:
+    """The DSN of a new database holding every Postgres migration. With `threads_copied`
+    it records the copy of ClickHouse's thread rows as ended, as a booted deployment's
+    database does, so erasure steps on the thread heads run."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 
@@ -79,6 +81,11 @@ async def own_database() -> AsyncIterator[str]:
                 await conn.close()
 
         await pg_migrate.migrate(connect=_connect)
+        if threads_copied:
+            async with _connect() as conn:
+                await conn.execute(
+                    "INSERT INTO loom.threads_backfill (id, copied_through) VALUES (true, now())"
+                )
         yield target
     finally:
         await drop_database(dsn, name)

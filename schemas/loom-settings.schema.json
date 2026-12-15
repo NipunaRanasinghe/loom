@@ -7430,7 +7430,7 @@
         "retention_conversations_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.conversations` rows are kept; 0 = forever."
+          "description": "Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a thread's title, metadata and run_id are deleted too, once unchanged for this long with no turn of the thread left; ClickHouse-only keeps them."
         },
         "retention_documents_days": {
           "default": 0,

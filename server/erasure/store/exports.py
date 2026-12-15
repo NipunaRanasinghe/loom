@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core import pg
+from server.core.datetimes import to_naive_utc
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -46,6 +47,20 @@ class Shown:
             params["shown_prefix"] = COLLECTION_PREFIX
             params["shown_collections"] = list(self.collections)
         return sql, params
+
+    def pg_clause(self, first: int) -> tuple[str, list[Any]]:
+        """`clause` for a Postgres read: the SQL, its arguments numbered from `$first`. A
+        name Postgres cannot store holds no row, so it is left out."""
+        hidden = [n for n in self.hidden if not pg.unstorable(n)]
+        sql = f" AND NOT (namespace = ANY(${first}::text[])) AND {NOT_RESERVED_PG}"
+        args: list[Any] = [hidden]
+        if self.collections is not None:
+            sql += (
+                f" AND (NOT starts_with(namespace, ${first + 1})"
+                f" OR namespace = ANY(${first + 2}::text[]))"
+            )
+            args += [COLLECTION_PREFIX, [n for n in self.collections if not pg.unstorable(n)]]
+        return sql, args
 
 
 _EVERY = Shown()
@@ -113,21 +128,18 @@ async def export_memory_heads(
     if pg.unstorable((org, scope_value)):
         return []  # no head holds what Postgres cannot store
     column = "user_id" if scope_type == "user_id" else "namespace"
-    hidden = [n for n in shown.hidden if not pg.unstorable(n)]
-    args: list[Any] = [org, scope_value, int(limit), hidden]
-    where = (
-        f"org = $1 AND {column} = $2 AND NOT (namespace = ANY($4::text[])) AND {NOT_RESERVED_PG}"
-    )
+    shown_sql, shown_args = shown.pg_clause(4)
+    where = f"org = $1 AND {column} = $2{shown_sql}"
     if not include_tombstoned:
         where += " AND row->>'tombstoned_at' IS NULL"
-    if shown.collections is not None:
-        args += [COLLECTION_PREFIX, [n for n in shown.collections if not pg.unstorable(n)]]
-        where += " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
     rows = await pg.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_id::text AS memory_id, "
         f"memory_key, version, row, {key_sql('c')} AS content_key FROM loom.memory_current c "
         f"WHERE {where} ORDER BY namespace, agent, memory_key LIMIT $3",
-        *args,
+        org,
+        scope_value,
+        int(limit),
+        *shown_args,
     )
     out: list[MemoryExportRow] = []
     for r in rows:
@@ -328,6 +340,66 @@ async def export_conversation_threads(
         params={"org": org, "scope": scope_value, "lim": int(limit), **shown_params},
     )
     return cast("list[ConversationThreadExportRow]", rows)
+
+
+# The columns of a thread's export row, in `export_conversation_threads`' order.
+_THREAD_COLUMNS = (
+    "org, namespace, agent, user_id, thread_id, title, metadata, run_id, created_at, updated_at"
+)
+
+
+async def export_conversation_thread_heads(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    include_tombstoned: bool,
+    limit: int,
+    shown: Shown = _EVERY,
+    ch: _CHClient | None = None,
+) -> list[ConversationThreadExportRow]:
+    """`export_conversation_threads` under the Postgres authority: the thread heads it
+    holds, so a write ClickHouse has not received yet is in and an erased head is out.
+    With `include_tombstoned`, also the rows an older build stamped deleted, which only
+    ClickHouse holds. Returns +1 row beyond the requested limit, as that read does."""
+    out: list[dict[str, Any]] = []
+    if not pg.unstorable((org, scope_value)):
+        column = "user_id" if scope_type == "user_id" else "namespace"
+        shown_sql, shown_args = shown.pg_clause(4)
+        rows = await pg.fetch(
+            f"SELECT {_THREAD_COLUMNS} FROM loom.conversation_threads "
+            f"WHERE org = $1 AND {column} = $2{shown_sql} ORDER BY namespace, thread_id LIMIT $3",
+            org,
+            scope_value,
+            int(limit),
+            *shown_args,
+        )
+        out = [
+            {
+                **dict(r),
+                "created_at": to_naive_utc(r["created_at"]),
+                "updated_at": to_naive_utc(r["updated_at"]),
+                "tombstoned_at": None,
+            }
+            for r in rows
+        ]
+    if include_tombstoned:
+        ch = ch or _default_client()
+        shown_ch, shown_params = shown.clause()
+        column = "user_id" if scope_type == "user_id" else "namespace"
+        out += await ch.query_all(
+            f"""
+            SELECT {_THREAD_COLUMNS}, tombstoned_at
+            FROM loom.conversation_threads FINAL
+            WHERE org = {{org:String}} AND {column} = {{scope:String}}
+              AND tombstoned_at IS NOT NULL{shown_ch}
+            ORDER BY namespace, thread_id
+            LIMIT {{lim:UInt64}}
+            """,
+            params={"org": org, "scope": scope_value, "lim": int(limit), **shown_params},
+        )
+        out.sort(key=lambda r: (r["namespace"], r["thread_id"]))
+    return cast("list[ConversationThreadExportRow]", out[:limit])
 
 
 async def export_agent_events(

@@ -99,6 +99,8 @@ WRITES = [
     "knowledge.add",
     "knowledge.delete",
     "knowledge.restore",
+    "conversation.create",
+    "conversation.update",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
@@ -108,7 +110,14 @@ _WIRE_OP = {
     "memory.set.proposed": "memory.set",
     "erasure.request.user_id": "erasure.request",
 }
-READS = ["memory.get", "memory.list", "memory.search", "knowledge.get", "knowledge.search"]
+READS = [
+    "memory.get",
+    "memory.list",
+    "memory.search",
+    "knowledge.get",
+    "knowledge.search",
+    "conversation.get",
+]
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -383,6 +392,35 @@ async def _knowledge_search(call: Call, ident: dict[str, str]) -> list[dict[str,
     return [{**scope, "query": _text(3, 4)}] * 2
 
 
+def _threads(ident: dict[str, str], offset: int = 0) -> list[dict[str, Any]]:
+    """Two threads, each titled with a text of its own."""
+    return [
+        {**ident, "thread_id": f"thread-{i}", "title": _text(offset + i, 4), "metadata": {"n": i}}
+        for i in range(2)
+    ]
+
+
+async def _conversation_create(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return _threads(ident)
+
+
+async def _conversation_update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two threads created: each body titles one again."""
+    for body in _threads(ident):
+        await call("conversation.create", body)
+    return _threads(ident, offset=10)
+
+
+async def _conversation_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A thread of two turns, read whole."""
+    thread = _threads(ident)[0]
+    await call("conversation.create", thread)
+    body = {**ident, "thread_id": thread["thread_id"]}
+    for i, role in enumerate(("user", "assistant")):
+        await call("conversation.append", {**body, "role": role, "content": _text(20 + i)})
+    return [body] * 2
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -410,6 +448,9 @@ _BODIES: dict[str, Bodies] = {
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
     "knowledge.search": _knowledge_search,
+    "conversation.create": _conversation_create,
+    "conversation.update": _conversation_update,
+    "conversation.get": _conversation_get,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is

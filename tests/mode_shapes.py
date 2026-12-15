@@ -206,6 +206,12 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
+    # A thread read's conversation retention window.
+    *_allowed(
+        ("conversation.get",),
+        _seq("knowledge.app.conversations.handle_conversation_get", "namespaces", "org_retention"),
+        _SETTINGS,
+    ),
     # Reads a process caches: namespace kinds, retention stamps, capture consent and a
     # caller's aliases.
     *_allowed(
@@ -410,6 +416,18 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
+    # A thread's turns, their embeddings and the evidence its window reads; its head comes
+    # from Postgres.
+    *_kept(
+        ("conversation.get",),
+        _seq(
+            "knowledge.app.conversations.handle_conversation_get",
+            "conversation_embeddings",
+            "conversations",
+            "memory_evidence",
+        ),
+        _CH_ROWS,
+    ),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),

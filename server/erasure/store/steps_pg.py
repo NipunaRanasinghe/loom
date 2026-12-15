@@ -34,13 +34,19 @@ worker metadata (`_PG_WORKER_METADATA`), under the namespaces' document lock, ke
 document ids of every version of the scope's documents as evidence that refuses a
 write built from them (`loom.erased_documents`), and waits out the removed deliveries'
 publishers.
+
+`pg_threads.delete` removes the scope's conversation thread heads, and refuses while the
+boot's copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`):
+a copy page between it and the ClickHouse step would bring an erased thread back.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -866,6 +872,40 @@ SELECT count(*) FROM gone
 """
 
 
+class ThreadsCopyOpen(RuntimeError):
+    """The copy of ClickHouse's thread rows into the heads has not ended."""
+
+
+# Off for `loom reconcile`'s replays, which run with every process stopped, so no copy
+# page runs beside them.
+_copy_checked: contextvars.ContextVar[bool] = contextvars.ContextVar("copy_checked", default=True)
+
+
+@contextlib.contextmanager
+def threads_copy_unchecked() -> Iterator[None]:
+    """`pg_threads.delete` runs while the copy of the thread rows has not ended."""
+    token = _copy_checked.set(False)
+    try:
+        yield
+    finally:
+        _copy_checked.reset(token)
+
+
+async def _require_threads_copied(conn: Any) -> None:
+    """Refuse, in `conn`'s transaction, while the boot's copy of ClickHouse's thread rows
+    has not ended (no row is a copy not ended): a copy page between this step and the
+    ClickHouse step would read the scope's rows back into heads. The copy's end commits in
+    its last page's transaction, so a plain read sees it only once committed."""
+    if not _copy_checked.get():
+        return
+    ended = await conn.fetchval("SELECT copied_through IS NOT NULL FROM loom.threads_backfill")
+    if not ended:
+        raise ThreadsCopyOpen(
+            "the copy of the ClickHouse conversation thread rows into Postgres has not ended; "
+            "the erasure resumes once it has"
+        )
+
+
 async def _erase_threads(org: str, parts: list[tuple[str, str, str]]) -> int:
     """The scope's conversation thread heads out of Postgres, in pages of at most
     `pg_erasure_page_rows`, each its own transaction: a namespace or a user can hold a
@@ -873,7 +913,8 @@ async def _erase_threads(org: str, parts: list[tuple[str, str, str]]) -> int:
     its argument and key order. A page locks the heads it picks, so a write of one waits
     and none is left unread, and a page that picked fewer than it asked for ends its part;
     only the last part's marks the step, so a Postgres restore between two pages runs the
-    step again. Their publications are fenced by `pg_cell_jobs.delete`, which runs next."""
+    step again. Their publications are fenced by `pg_cell_jobs.delete`, which runs next.
+    Each page refuses while the copy of the thread rows has not ended."""
     limit = settings.pg_erasure_page_rows
     removed = 0
     # A large scope outlasts a request's statement budget: its own connection, with none.
@@ -883,6 +924,7 @@ async def _erase_threads(org: str, parts: list[tuple[str, str, str]]) -> int:
             picked = limit
             while picked == limit:
                 async with conn.transaction():
+                    await _require_threads_copied(conn)
                     picked = int(await conn.fetchval(page_sql, org, arg, limit))
                     if picked < limit and n == len(parts) - 1:
                         await _mark_step(conn, org)
@@ -917,10 +959,12 @@ async def delete_pg_threads_by_session(org: str, namespace: str, session_id: str
     and marks the step; once their runs, and those of the jobs that ended with a send in
     flight (`jobs.fence_thread`), can no longer send, the jobs it cancelled are deleted.
     `conversations.tombstone`, which runs next, then finds every projection row they
-    could land."""
+    could land. The transaction refuses while the copy of the thread rows has not
+    ended."""
     if pg.unstorable((org, namespace, session_id)):
         return 0  # no row holds what Postgres cannot store
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await _require_threads_copied(conn)
         heads = await conn.fetchval(
             "WITH gone AS (DELETE FROM loom.conversation_threads WHERE org = $1 "
             "AND namespace = $2 AND thread_id = $3 RETURNING 1) SELECT count(*) FROM gone",

@@ -575,7 +575,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",
-            ["expired_evidence", "swept_settled", "expired_jobs"],
+            ["expired_evidence", "swept_settled", "expired_jobs", "expired_threads"],
         ),
     ],
 )
@@ -584,10 +584,20 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 ) -> None:
     import importlib
 
+    from server.knowledge.app import thread_retention
+
     mod = importlib.import_module(module)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 500)
     _fake_worker_stores(monkeypatch, 3)
+    walks: list[int] = []
+
+    async def walk(*_: Any, **__: Any) -> thread_retention.Expired:
+        # The first pass expires three heads; the walk then has gone over every namespace.
+        walks.append(1)
+        return thread_retention.Expired(deleted=3 if len(walks) == 1 else 0)
+
+    monkeypatch.setattr(thread_retention, "walk", walk)
     ctx = pass_context.begin(mod.WORKER)
     run = await mod.run_pass()
     assert list(run.outcome()) == [*keys, "rescans_failed", "sweep_seconds"]

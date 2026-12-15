@@ -681,6 +681,43 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
+async def _thread_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The ClickHouse statements of the Postgres authority's thread heads: the titler's
+    opening turns and live-turn read, the untitle's and the retention walk's live-turn
+    read, the undo's left-titled scan, the boot copy's count and page, the export's read of
+    stamped rows and the rebuild's DDL. Postgres answers no row."""
+    from unittest import mock
+
+    from server.core import pg
+    from server.erasure.store import exports as erasure_exports
+    from server.knowledge.app import thread_rebuild
+    from server.knowledge.store import conversation_batches as B
+    from server.knowledge.store import pg_threads
+    from server.knowledge.store import thread_turns as T
+
+    by_user = c["by_user"]
+    await T.opening_turns(ORG, NS, "t1", limit=6, ch=ch)
+    await T.has_live_turn(ORG, NS, "t1", user_id="u1" if by_user else "-", ch=ch)
+    await T.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    writers = ["human:a@x.io", "process:tok"]
+    await B.left_titled_or_pending(
+        ORG, NS, writers, "imp_0123456789abcdef", pending=["t1"], after="t0", threads=10, ch=ch
+    )
+    await T.thread_row_count(ch=ch)
+    await T.copy_page((ORG, NS, "t1"), 5000, ch=ch)
+    no_rows = mock.AsyncMock(return_value=[])
+    with (
+        mock.patch.object(pg, "fetch", no_rows),
+        mock.patch.object(pg_threads, "copy_ended", mock.AsyncMock(return_value=True)),
+        mock.patch.object(pg_threads, "projected_page", no_rows),
+    ):
+        scope, value = ("user_id", "u1") if by_user else ("namespace", NS)
+        await erasure_exports.export_conversation_thread_heads(
+            ORG, scope, value, include_tombstoned=True, limit=100, ch=ch
+        )
+        await thread_rebuild.rebuild(ch)
+
+
 # A tombstoned message, so the writer's re-check tombstones its embedding.
 _CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
@@ -3239,6 +3276,12 @@ def cases() -> list[Case]:
             _conversations,
             {"filters": (False, True)},
             rows=_CONVERSATION_ROWS,
+        ),
+        Case(
+            "conversation_thread_heads",
+            "server.knowledge.store.thread_turns",
+            _thread_heads,
+            {"by_user": (False, True)},
         ),
         Case(
             "conversation_save_logged_turn",

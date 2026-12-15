@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import jobs, pg
+from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.knowledge.domain.conversations import (
     THREAD_PUBLISH_KIND,
@@ -407,7 +408,8 @@ async def aged(
     limit: int,
 ) -> list[Head]:
     """Up to `limit` of the namespace's heads unchanged since `changed_before`, in
-    (created_at, thread_id) order past `after`: a page of the retention walk."""
+    (created_at, thread_id) order past `after`: a page of the retention walk. A head is
+    written at or after its creation, so the age index's range ends at `changed_before`."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, changed_before, limit]
@@ -417,8 +419,150 @@ async def aged(
         args += list(after)
     rows = await pg.fetch(
         f"SELECT {_COLUMNS} FROM loom.conversation_threads t "
-        f"WHERE t.org = $1 AND t.namespace = $2 AND t.updated_at < $3 {past}"
+        f"WHERE t.org = $1 AND t.namespace = $2 AND t.created_at < $3 AND t.updated_at < $3 {past}"
         "ORDER BY t.created_at, t.thread_id LIMIT $4",
         *args,
     )
     return [_head(r) for r in rows]
+
+
+async def next_namespace(after: tuple[str, str]) -> tuple[str, str] | None:
+    """The first (org, namespace) holding a head past `after`, a skip over the primary key:
+    the retention walk's next namespace."""
+    row = await pg.fetchrow(
+        "SELECT org, namespace FROM loom.conversation_threads WHERE (org, namespace) > ($1, $2) "
+        "ORDER BY org, namespace LIMIT 1",
+        *after,
+    )
+    return None if row is None else (row["org"], row["namespace"])
+
+
+async def pending_threads(org: str, namespace: str, *, limit: int) -> list[str]:
+    """The thread ids, in order, of up to `limit` of the namespace's ready or running
+    publish jobs: commits the projection may not show yet. One range of `jobs_by_thread`."""
+    if pg.unstorable((org, namespace)):
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT (payload->>'thread_id') COLLATE \"C\" AS thread_id FROM loom.jobs "
+        "WHERE org = $1 AND kind = $2 AND namespace = $3 AND (payload->>'thread_id') IS NOT NULL "
+        "AND state IN ('ready', 'running') ORDER BY 1 LIMIT $4",
+        org,
+        THREAD_PUBLISH_KIND,
+        namespace,
+        limit,
+    )
+    return [r["thread_id"] for r in rows]
+
+
+async def projected_page(after: tuple[str, str, str], limit: int) -> list[Head]:
+    """Up to `limit` projected heads past `after` in key order: a page of the projection's
+    rebuild."""
+    rows = await pg.fetch(
+        f"SELECT {_COLUMNS} FROM loom.conversation_threads t WHERE t.projected "
+        "AND (t.org, t.namespace, t.thread_id) > ($1, $2, $3) "
+        "ORDER BY t.org, t.namespace, t.thread_id LIMIT $4",
+        *after,
+        limit,
+    )
+    return [_head(r) for r in rows]
+
+
+# --- the copy of ClickHouse's rows ------------------------------------------------------
+
+# The columns of a copied row that hold text, each checked before the insert.
+_TEXT_COLUMNS = ("org", "namespace", "thread_id", "agent", "title", "metadata", "run_id", "user_id")
+
+_COPY = """
+INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
+    metadata, run_id, user_id, created_at, updated_at, projected)
+SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+    $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::boolean[])
+ON CONFLICT (org, namespace, thread_id) DO UPDATE SET agent = EXCLUDED.agent,
+    title = EXCLUDED.title, metadata = EXCLUDED.metadata, run_id = EXCLUDED.run_id,
+    user_id = EXCLUDED.user_id, created_at = EXCLUDED.created_at,
+    updated_at = EXCLUDED.updated_at, projected = t.projected OR EXCLUDED.projected
+WHERE t.updated_at < EXCLUDED.updated_at
+"""
+
+
+def copied_projected(row: dict[str, Any]) -> bool:
+    """Whether a copied row's head is projected: it holds more than a removal version
+    leaves (the key, agent, user and times), so its expiry must take its row out."""
+    return (
+        shows_titler_work(str(row["title"]), row["metadata"])
+        or row["metadata"] != "{}"
+        or row["run_id"] != "-"
+    )
+
+
+def holds_unstorable(row: dict[str, Any]) -> bool:
+    """Whether a copied row holds text Postgres cannot store in any of its text columns."""
+    return any(pg.unstorable(row[c]) for c in _TEXT_COLUMNS)
+
+
+async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
+    """In `conn`'s transaction, the copy's walk row locked FOR NO KEY UPDATE, so the pages
+    of processes booting together queue behind each other and each reads past the key
+    the previous one saved: that key, or None once the copy has ended."""
+    await conn.execute(
+        "INSERT INTO loom.threads_backfill (id, walk_started) VALUES (true, now()) "
+        "ON CONFLICT (id) DO NOTHING"
+    )
+    row = await conn.fetchrow(
+        "SELECT copied_through, walk_org, walk_namespace, walk_thread FROM loom.threads_backfill "
+        "WHERE id FOR NO KEY UPDATE"
+    )
+    if row["copied_through"] is not None:
+        return None
+    return row["walk_org"], row["walk_namespace"], row["walk_thread"]
+
+
+async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> int:
+    """Insert ClickHouse's live thread rows as heads in `conn`'s transaction, one
+    statement; a stored head older than its row takes the row's version. A row holding
+    text Postgres cannot store is left out. The rows inserted or updated."""
+    kept = [r for r in rows if not holds_unstorable(r)]
+    if not kept:
+        return 0
+    columns: list[list[Any]] = [[r[c] for r in kept] for c in _TEXT_COLUMNS]
+    columns += [
+        [as_aware_utc(r["created_at"]) for r in kept],
+        [as_aware_utc(r["updated_at"]) for r in kept],
+        [copied_projected(r) for r in kept],
+    ]
+    status: str = await conn.execute(_COPY, *columns)
+    return int(status.split()[-1])
+
+
+async def advance_walk(conn: Any, key: tuple[str, str, str]) -> None:
+    """Save `key`, the last row a page read, as the walk's position."""
+    await conn.execute(
+        "UPDATE loom.threads_backfill SET walk_org = $1, walk_namespace = $2, walk_thread = $3, "
+        "walk_started = coalesce(walk_started, now()) WHERE id",
+        *key,
+    )
+
+
+async def end_walk(conn: Any) -> None:
+    """Record the copy's end: no later boot walks, and erasure steps run."""
+    await conn.execute(
+        "UPDATE loom.threads_backfill SET copied_through = coalesce(walk_started, now()), "
+        "walk_started = NULL, walk_org = '', walk_namespace = '', walk_thread = '' WHERE id"
+    )
+
+
+async def copy_ended() -> bool:
+    """Whether the copy of ClickHouse's thread rows has ended; no row is a copy not
+    ended."""
+    return bool(await pg.fetchval("SELECT copied_through IS NOT NULL FROM loom.threads_backfill"))
+
+
+async def restart_walk() -> bool:
+    """Start the copy's walk again from its first key, unless it has ended; whether it
+    restarted."""
+    status: str = await pg.execute(
+        "INSERT INTO loom.threads_backfill AS b (id) VALUES (true) ON CONFLICT (id) DO UPDATE "
+        "SET walk_started = NULL, walk_org = '', walk_namespace = '', walk_thread = '' "
+        "WHERE b.copied_through IS NULL"
+    )
+    return status.split()[-1] != "0"

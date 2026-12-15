@@ -434,14 +434,16 @@ async def require_storage_authority(ch: Any) -> None:
 
 
 async def carry_clickhouse_only_rows(ch: Any) -> None:
-    """The regression suites and instance transfers a ClickHouse-only deployment left,
-    moved into Postgres before this process or a worker it leads serves them from Postgres
-    alone. Under ClickHouse-only each returns before any statement."""
+    """The regression suites, instance transfers and conversation threads a
+    ClickHouse-only deployment left, moved into Postgres before this process or a worker
+    it leads serves them from Postgres alone. Under ClickHouse-only each returns before
+    any statement."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import suites_boot
+    from server.knowledge.app import suites_boot, threads_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
+    await threads_boot.copy_at_boot(ch)
 
 
 async def open_storage_authority() -> None:

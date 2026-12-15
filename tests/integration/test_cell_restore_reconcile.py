@@ -31,7 +31,8 @@ TABLES = ("tenancy", *_PG_TABLES)
 
 
 class ScratchClickHouse:
-    """Real I/O with singleton identity, receipts and audit isolated in exact tables."""
+    """Real I/O with singleton identity, receipts and audit isolated in exact tables, and
+    the thread projection the reconcile rebuilds from this test's heads in one too."""
 
     def __init__(self, real, aliases):
         self.real, self.aliases = real, aliases
@@ -53,7 +54,7 @@ class ScratchClickHouse:
         return await self.real.execute(self.sql(sql), params, **kwargs)
 
     async def insert(self, table, rows, **kwargs):
-        return await self.real.insert(self.aliases.get(table, table), rows, **kwargs)
+        return await self.real.insert(self.sql(table), rows, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self.real, name)
@@ -74,7 +75,13 @@ async def ch(stores, monkeypatch):
     tag = uuid.uuid4().hex
     aliases = {
         f"loom.{name}": f"loom.restore_reconcile_{tag}_{name}"
-        for name in ("storage_authority", "erasure_requests", "audit_log", "instances")
+        for name in (
+            "storage_authority",
+            "erasure_requests",
+            "audit_log",
+            "instances",
+            "conversation_threads",
+        )
     }
     stack = contextlib.AsyncExitStack()
     stack.push_async_callback(real.disconnect)

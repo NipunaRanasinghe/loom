@@ -121,9 +121,22 @@ def decode(text: str, names: Sequence[str]) -> dict[str, _State]:
     return states
 
 
-def encode(states: dict[str, _State]) -> str:
+def others(text: str, names: Sequence[str]) -> dict[str, Any]:
+    """The keys of a stored cursor that none of the sweeps `names` owns: another walk's of
+    the same worker, which the sweeps keep."""
+    try:
+        saved = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v for k, v in saved.items() if k not in names}
+
+
+def encode(states: dict[str, _State], kept: dict[str, Any] | None = None) -> str:
     return json.dumps(
-        {name: [s.cursor_us, s.done, s.tried] for name, s in states.items()}, separators=(",", ":")
+        {**(kept or {}), **{name: [s.cursor_us, s.done, s.tried] for name, s in states.items()}},
+        separators=(",", ":"),
     )
 
 
@@ -170,7 +183,9 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
     a rescan's takes its sweep out of the turn, and the pass raises the first such
     error once the other sweeps are done."""
     now = int(_now())
-    states = decode(pass_context.resume_cursor(), [s.name for s in sweeps])
+    names = [s.name for s in sweeps]
+    states = decode(pass_context.resume_cursor(), names)
+    kept = others(pass_context.resume_cursor(), names)
     walks = {}
     # The sweeps of one table (`jobs`, one per publish kind) share its gauges: the oldest
     # walk from the head and the sweep furthest behind show.
@@ -190,8 +205,9 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
         pg_pipeline.set_sweep_rescan(table, done)
     for table, age in ages.items():
         pg_pipeline.set_sweep_backlog(table, age)
-    # The decoded state, so a cursor this build cannot read is not kept.
-    pass_context.set_cursor(encode(states))
+    # The decoded state, so a cursor this build cannot read is not kept; another walk's
+    # keys are.
+    pass_context.set_cursor(encode(states, kept))
 
     result = SweepRun(deleted={s.name: 0 for s in sweeps})
     failed: Exception | None = None
@@ -209,7 +225,7 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
                 if failed is None:
                     failed = e
                 more = False
-            pass_context.set_cursor(encode(states))
+            pass_context.set_cursor(encode(states, kept))
             if not more:
                 turn.remove(s)
     result.behind = [s.name for s in turn]
