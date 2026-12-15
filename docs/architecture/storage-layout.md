@@ -353,11 +353,12 @@ queues. Requirements, as the module meets them:
   states, due times and enqueue times, `ready`, `failed` or `done` and never `running`,
   since no run survives the move and two running rows of one serial key would fail
   `jobs_serial`; a row whose id Postgres holds is left as it is. `encoded` writes `?` for
-  what `jsonb` cannot hold in a payload's or summary's content; a job whose identity, or a
-  user or namespace its payload names, Postgres cannot store is refused, as the memory write
-  refuses it, so its content never runs or stays under another user's name. `copy` skips
-  such a row, which a ClickHouse-only deployment may hold, and counts it for the step's boot
-  log.
+  what `jsonb` cannot hold in a payload's or summary's content, and `copy` does the same for
+  a carried row's error text, which a ClickHouse `String` may hold; a job whose identity, or
+  a user or namespace its payload names, Postgres cannot store is refused, as the memory
+  write refuses it, so its content never runs or stays under another user's name. `copy`
+  skips such a row, which a ClickHouse-only deployment may hold, and counts it for the
+  step's boot log.
 - **Withdraw.** A job whose work landed elsewhere (an intent its writer settled) is
   withdrawn: deleted while no run has started it, otherwise cancelled, a running one keeping
   its lease until the sweep finds it quiet. A withdraw locks its jobs in id order first, as

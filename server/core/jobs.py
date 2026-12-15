@@ -782,7 +782,7 @@ def _bound(rows: Sequence[tuple[Carried, _Indexed]]) -> tuple[Any, ...]:
             row.due_at,
             float(job.delay_s),
             row.attempts,
-            row.last_error,
+            _encoded(row.last_error),
             row.created_at,
             row.finished_at,
         )
@@ -826,8 +826,9 @@ async def enqueue_many(jobs: Sequence[NewJob], *, conn: Any = None) -> int:
 
 async def copy(conn: Any, rows: Sequence[Carried]) -> Copied:
     """A moved queue's rows at their ids, states, due times and enqueue times, in `conn`'s
-    transaction (a one-time step's page). A row whose id the org holds already is left as
-    it is, never replaced. A row whose identity Postgres cannot store, which a
+    transaction (a one-time step's page). A row's error text, like its content, is stored
+    with `?` for each NUL and lone surrogate. A row whose id the org holds already is left
+    as it is, never replaced. A row whose identity Postgres cannot store, which a
     ClickHouse-only deployment may hold, is skipped and counted, so the step's page passes.
     A row whose state is not ready, failed or done is a ValueError: no run survives the
     move, and two running rows of one serial key would fail every boot on `jobs_serial`."""

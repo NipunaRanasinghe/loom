@@ -198,35 +198,37 @@ async def test_enqueue_many_inserts_jobs_with_their_index_rows_in_one_statement(
 
 async def test_copy_carries_rows_at_their_state_and_times_and_replaces_none(dsn: str) -> None:
     """Three rows of one serial key, two of them claimed by a pass of the build before, are
-    carried ready, so `jobs_serial` refuses none; two dead ones are carried failed. A row
-    whose id Postgres holds is left as it is, and one whose identity Postgres cannot store
-    is skipped and counted, so the page still lands."""
+    carried ready, so `jobs_serial` refuses none; three dead ones are carried failed, their
+    errors stored with `?` for each NUL and lone surrogate, which a ClickHouse String holds
+    and Postgres refuses. A row whose id Postgres holds is left as it is, and one whose
+    identity Postgres cannot store is skipped and counted, so the page still lands."""
     now = datetime.now(UTC)
     hook = [
         jobs.NewJob("o", uuid4(), WEBHOOK, {"n": n}, fair_key="h", serial_key="h") for n in range(3)
     ]
+    errors = {"dead": "dead", "bad\x00": "bad?", "lone \ud800": "lone ?"}
     dead = [
         jobs.NewJob("o", uuid4(), WEBHOOK, {"n": n}, summary={"delivery": {"attempts": 60}})
-        for n in (3, 4)
+        for n in (3, 4, 5)
     ]
     rows = [
         jobs.Carried(job, "ready", due_at=now, created_at=now - timedelta(minutes=10 - n))
         for n, job in enumerate(hook)
     ] + [
-        jobs.Carried(job, "failed", created_at=now - timedelta(days=1), last_error="dead")
-        for job in dead
+        jobs.Carried(job, "failed", created_at=now - timedelta(days=1), last_error=error)
+        for job, error in zip(dead, errors, strict=True)
     ]
     unstorable = jobs.NewJob("o", uuid4(), WEBHOOK, {}, user_id="u\x00", fair_key="x")
     async with pg.transaction() as conn:
-        assert await jobs.copy(conn, [*rows, jobs.Carried(unstorable, "ready")]) == (5, 1)
+        assert await jobs.copy(conn, [*rows, jobs.Carried(unstorable, "ready")]) == (6, 1)
     assert await _row("o", unstorable.id) is None
     for n, job in enumerate(hook):
         row = await _row("o", job.id)
         assert (row["state"], row["attempts"], row["finished_at"]) == ("ready", 0, None)
         assert row["created_at"] == now - timedelta(minutes=10 - n)
-    for job in dead:
+    for job, stored in zip(dead, errors.values(), strict=True):
         row = await _row("o", job.id)
-        assert (row["state"], row["last_error"]) == ("failed", "dead")
+        assert (row["state"], row["last_error"]) == ("failed", stored)
         assert row["summary"] == {"delivery": {"attempts": 60}} and row["finished_at"]
     # Copied again, as a resumed or repeated page would be: nothing is replaced.
     again = [jobs.Carried(dataclasses.replace(hook[0], payload={"n": "new"}), "failed")]
