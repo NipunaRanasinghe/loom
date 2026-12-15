@@ -619,7 +619,9 @@ async def test_an_abort_refuses_once_a_replica_reads_the_marker_past_the_wait(
     _deployment(monkeypatch, store)
     monkeypatch.setattr(mover, "UNMARK_WAIT_S", -1.0)
     with pytest.raises(
-        mover.Refused, match="^r2 still read the marker of c1 .* run --abort again$"
+        mover.Refused,
+        match="^r2 still read the marker of c1 after -1 s, and their erasures, redactions, "
+        "privacy purges and org deletions fail until they catch up: run --abort again$",
     ):
         await mover.abort(_CH(events, [("d1", "c1")], lagging=5), _RECORD)
     assert store.copy == "c1"

@@ -135,3 +135,16 @@ def test_an_admin_creates_the_new_user_whatever_clickhouse_records(record: str) 
         "admin: CREATE USER for the new ClickHouse user",
         "admin: GRANT loom.* TO Loom's user",
     ]
+
+
+@pytest.mark.parametrize(
+    ("ch_auth", "pg_auth"), [("postgres", "migrating"), ("migrating", "postgres")]
+)
+def test_an_abort_refuses_when_either_record_says_postgres(ch_auth: str, pg_auth: str) -> None:
+    """Fails when the model's abort reads only one store's record: `--abort` refuses a
+    `postgres` record in ClickHouse (`ch_record`) as in Postgres (`_check_abortable`), even
+    where the designed rules never reach the first without the second."""
+    s = model.rep(model.initial_states()[0], ch_auth=ch_auth, pg_auth=pg_auth)
+    label, after = model.start_cmd(s, "abort")
+    assert label == "refuses: an authority record says postgres"
+    assert after[model.F_OUTCOME] == "abort_refused"

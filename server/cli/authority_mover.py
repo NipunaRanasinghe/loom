@@ -2117,7 +2117,7 @@ async def precopy(
     check_storable(scopes)
     report = Report(changed=_changed_counts(passes, unstorable), unstorable_orgs=len(unstorable))
     copying = time.monotonic()
-    # The partitions of the units left for the next pass, whose part sets it does not record.
+    # The partitions of units left for the next pass, whose part sets it does not record.
     left: set[tuple[str, str]] = set()
     for scope in sorted(scopes):
         try:
@@ -2484,7 +2484,7 @@ async def _wait_unmarked(ch: Any, copy_id: str, cluster: str) -> None:
         if time.monotonic() > deadline:
             raise Refused(
                 f"{', '.join(hosts)} still read the marker of {copy_id} after "
-                f"{UNMARK_WAIT_S:.0f} s, and their erasures, redactions, document purges and "
+                f"{UNMARK_WAIT_S:.0f} s, and their erasures, redactions, privacy purges and "
                 "org deletions fail until they catch up: run --abort again"
             )
         await asyncio.sleep(1.0)
