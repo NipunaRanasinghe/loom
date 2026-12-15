@@ -475,7 +475,6 @@ async def bind_postgres(
     deployment = str(ch_authority["deployment_id"])
     if marked is not None and marked.deployment_id != deployment:
         raise Refused(f"ClickHouse marks a pre-copy of deployment {marked.deployment_id}")
-    record = None
     async with pg.connection() as conn:
         held_copy = await authority_copy.copy_id(conn)
     if await pg.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
