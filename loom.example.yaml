@@ -1712,6 +1712,13 @@ settings:
   # OPTIMIZE ... FINAL'd. [restart]
   # code_compact_min_ratio: 1.5
 
+  # --- an index another Loom instance ships ---
+
+  # Apply the index another Loom instance ships for an entry whose `indexer` is
+  # `external` (code.paths_ingest and the code_paths_apply worker). Off: the operation
+  # refuses and the worker does not run. [restart]
+  # code_paths_apply_enabled: false
+
   # --- compiler-tier indexes (SCIP) ---
 
   # SCIP delta apply (compiler-grade tier uploaded via code.scip_ingest). [restart]
@@ -3812,9 +3819,10 @@ settings:
   # HTTP/SDK-only. [restart]
   # mcp_code_tools: false
 
-  # Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP,
-  # which hides both when off. On, an upload is accepted, on every transport, only for a
-  # namespace that has a repository entry. [restart]
+  # Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest,
+  # code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload
+  # is accepted, on every transport, only for a namespace that has a repository entry.
+  # [restart]
   # mcp_code_upload_tools: false
 
   # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`

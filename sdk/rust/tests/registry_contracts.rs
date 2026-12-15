@@ -15979,6 +15979,67 @@ fn code_scip_status() {
     );
 }
 #[test]
+fn code_paths_ingest() {
+    let value: clickhouse_loom::CodePathsIngestInput =
+        serde_json::from_str("{\"batch_id\":\"sample\",\"seq\":1,\"payload\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodePathsIngestOutput = serde_json::from_str(
+        "{\"batch_id\":\"sample\",\"parts_received\":1,\"total_parts\":1,\"complete\":false}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn code_paths_status() {
+    let value: clickhouse_loom::CodePathsStatusInput =
+        serde_json::from_str("{\"batch_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodePathsStatusOutput = serde_json::from_str(
+        "{\"batch_id\":\"sample\",\"status\":\"sample\",\"parts_received\":1,\"total_parts\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["missing_parts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.paths_status:missing_parts"
+    );
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.paths_status:paths"
+    );
+    assert_eq!(
+        encoded["paths_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.paths_status:paths_applied"
+    );
+    assert_eq!(
+        encoded["error"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:error"
+    );
+    assert_eq!(
+        encoded["commit_sha"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:commit_sha"
+    );
+    assert_eq!(
+        encoded["applied_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:applied_at"
+    );
+    assert_eq!(
+        encoded["git_head"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:git_head"
+    );
+}
+#[test]
 fn code_reindex() {
     let value: clickhouse_loom::CodeReindexInput =
         serde_json::from_str("{\"git_head\":\"sample\"}").unwrap();

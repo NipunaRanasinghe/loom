@@ -2098,7 +2098,7 @@ def _no_code_erasure_running() -> Iterator[None]:
     test's own monkeypatch is undone before the settings check."""
     from server.code.app.index import erasing
 
-    async def _not_erased(org: str, namespace: str) -> bool:
+    async def _not_erased(org: str, namespace: str, since: int | None = None) -> bool:
         return False
 
     async def _free(*_a: object, **_k: object) -> str:

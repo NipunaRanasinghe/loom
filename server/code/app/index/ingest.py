@@ -851,11 +851,22 @@ def _file_row(
 
 
 async def tombstone_file(
-    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
     sites, contract facts and the file row. Returns the names and ids it retired, so the
-    commit's dependents set can re-resolve the files that called into this one."""
+    commit's dependents set can re-resolve the files that called into this one.
+
+    `file_tombstones`: a caller that passes a list gets the file row's tombstones
+    appended to it in place of the write, and writes them itself once the path's other
+    rows have landed. The apply of a shipped index does (`paths_apply._retire_path`):
+    it finds the paths it has still to retire by their live file rows."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
@@ -904,5 +915,9 @@ async def tombstone_file(
         )
     stats.contracts_tombstoned = len(contracts)
     files = await repo.live_files_for_path(org, ns, path)
-    await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
+    gone = [CodeRepo.tombstone_of("code_files", r) for r in files]
+    if file_tombstones is None:
+        await repo.insert_rows("code_files", gone)
+    else:
+        file_tombstones.extend(gone)
     return stats

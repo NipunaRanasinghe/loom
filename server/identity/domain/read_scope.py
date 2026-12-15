@@ -386,6 +386,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.outcome": _CODE_INDEX,
     "code.outline": _CODE_LESSONS,
     "code.path_guards": _CODE_INDEX,
+    "code.paths_ingest": _CODE_INDEX,
+    "code.paths_status": _CODE_INDEX,
     "code.pr_check": _CODE_INDEX,
     "code.read": _CODE_INDEX,
     "code.recent_commits": _CODE_INDEX,

@@ -669,7 +669,9 @@ async def definition_leads(
     carry the op's `agent` and `user_id`; `shape` is the budget shape the call is priced
     by; `reserve` is what the answer after the legs needs, and `cap_s` a caller's own
     deadline less it; `pin` the commit the block answers as of. Never raises but on
-    cancellation, which cancels every leg."""
+    cancellation, which cancels every leg, and for a `pin` a shipped index overtook
+    while the legs read (`at_commit.confirm`), which refuses the call as a commit that
+    does not resolve does."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started, shape, reserve), cap_s)
     if picked is None or wall < MIN_LEG_WALL_S:
@@ -695,6 +697,7 @@ async def definition_leads(
         for task in tasks.values():
             task.cancel()
     await asyncio.gather(*tasks.values(), return_exceptions=True)
+    await at_commit.confirm(pin, op=op_name)  # the legs have read their last index row
     entry = {k: picked[k] for k in ("symbol", "path", "line")}
     if pin is not None:
         entry["at_commit"] = {"sha": pin.sha, "head": pin.head}

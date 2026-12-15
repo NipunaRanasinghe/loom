@@ -530,18 +530,18 @@ conversations and the graph have no TTL. They leave only by an explicit delete, 
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 `on_expire`) or erasure. Tables with a schema TTL hold telemetry, caches or runner state:
 
-| Window     | Tables                                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 60 minutes | `code_search_memo`                                                                                                                         |
-| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                         |
-| 7 days     | `llm_response_cache`, `code_scip_parts`                                                                                                    |
-| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`      |
-| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                      |
-| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome` |
-| 190 days   | `read_receipts`                                                                                                                            |
-| 400 days   | `loom_telemetry.sli_minute`                                                                                                                |
-| 5 years    | `erasure_reversals`                                                                                                                        |
-| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                   |
+| Window     | Tables                                                                                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 60 minutes | `code_search_memo`                                                                                                                                          |
+| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                          |
+| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                 |
+| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`, `code_paths_batches` |
+| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                       |
+| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                  |
+| 190 days   | `read_receipts`                                                                                                                                             |
+| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                 |
+| 5 years    | `erasure_reversals`                                                                                                                                         |
+| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                    |
 
 Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_embeddings`,
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering

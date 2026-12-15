@@ -299,6 +299,7 @@
  "code_parse_memory_mb": 256,
  "code_parse_timeout_s": 3.0,
  "code_path_prefixes": "",
+ "code_paths_apply_enabled": false,
  "code_pr_backfill_months": 12,
  "code_pr_backfill_prs_per_hour": 800,
  "code_pr_check_closed_days": 180,

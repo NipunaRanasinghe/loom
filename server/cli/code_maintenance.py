@@ -808,14 +808,22 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
 
 
 async def _stats(args: argparse.Namespace) -> int:
-    from server.code.store.index import CodeRepo
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.code.domain.index.state import shipment_unfinished
+    from server.code.store.index import CodeRepo, counts_fingerprint
     from server.core.ch import get_client
 
     await connect_declared(get_client(), org_free=reads("reads"))
     org, ns = _identity(args)
     repo = CodeRepo()
     state = await repo.all_state(org, ns)
-    counts = await repo.table_counts(org, ns)
+    shipped = externally_indexed(repo_for_namespace(org, ns))
+    counts = await repo.table_counts(
+        org,
+        ns,
+        fingerprint=counts_fingerprint(state, shipped=shipped),
+        keep=not shipment_unfinished(state, external=shipped),
+    )
     print(f"code index ({org}, {ns})")
     for k, v in sorted(state.items()):
         print(f"  {k:24} {str(v['value'])[:60]}  ({v['updated_at']})")

@@ -19,6 +19,11 @@ match = "tests/unit/test_code_ingest_*.py"
 owner = "code ingest: passes, budgets, rounds and dependents"
 
 [[files]]
+match = "tests/unit/test_code_path*.py"
+owner = "an index another Loom instance ships: format, upload, staging and apply"
+tags = ["security", "negative", "recovery"]
+
+[[files]]
 match = "tests/unit/test_code_extractor_stamp.py"
 owner = "extractor version stamp and the paced heal"
 tags = ["recovery"]

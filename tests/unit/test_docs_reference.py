@@ -183,6 +183,8 @@ def test_an_op_served_in_one_place_names_the_place() -> None:
     assert "MCP `loom_knowledge_search` · " in lines["knowledge.search"]
     assert f"MCP `loom_code_scip_ingest`{upload}" in lines["code.scip_ingest"]
     assert f"MCP `loom_code_scip_status`{upload}" in lines["code.scip_status"]
+    assert f"MCP `loom_code_paths_ingest`{upload}" in lines["code.paths_ingest"]
+    assert f"MCP `loom_code_paths_status`{upload}" in lines["code.paths_status"]
     for op in registry.ALL_OPERATIONS:
         line = lines[op.name]
         one_place = op.name in _MCP_HIDDEN_OPS and _mcp_serves_somewhere(op)

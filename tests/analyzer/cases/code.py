@@ -318,6 +318,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
+    await repo.state_rows(ORG, NS, ["git_head", "k"])
     await repo.all_state(ORG, NS)
     # A per-commit payload's second-level read (CommitCache)
     await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
@@ -325,6 +326,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
+    await repo.live_chunk_index_for_paths(ORG, NS, ["src/a.py", "src/b.py"], MODEL)
     # A SQL test's live facet rows, the ingest key-diff's read;
     # the tests-for read with one and two facets (the two-facet form takes
     # the count branch past `limit`), and its positive control
@@ -515,6 +517,14 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
+    # A shipped index's staging: the batch, the order of a namespace's batches, the parts
+    await repo.get_paths_batch(ORG, NS, "b1")
+    await repo.newest_paths_batch_at(ORG, NS)
+    await repo.later_paths_batch_begun(ORG, NS, datetime(2026, 1, 1))
+    await repo.pending_paths_batches()
+    await repo.paths_part_hash(ORG, NS, "b1", 0)
+    await repo.paths_parts_received(ORG, NS, "b1")
+    await repo.paths_parts(ORG, NS, "b1", 0, 4)
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
 
@@ -664,9 +674,18 @@ async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_links.pending(ch, ORG, repo_id, (datetime(2026, 1, 1, tzinfo=UTC), NS, "r1", "a"))
 
 
+async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Which of an erasure's namespaces hold an index-state row or a staged batch: what
+    a code namespace's purge reads before it deletes (server/code/app/index/erasing.py)."""
+    from server.code.app.index import erasing
+
+    await erasing._written(ORG, [NS, f"{NS}-26-1"])
+
+
 def cases() -> list[Case]:
     return [
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
+        Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),
         Case(
             "code_repo.search",
             MODULE,

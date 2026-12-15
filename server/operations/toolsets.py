@@ -150,6 +150,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.coverage.unwatch",
         "code.scip_ingest",
         "code.scip_status",
+        "code.paths_ingest",
+        "code.paths_status",
         "code.reindex",
         "code.calibrate",
         # Adding a repository or a branch clones it, stores and embeds its files and
@@ -194,11 +196,14 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
 )
 
 
-# The compiler-tier upload ops. Hidden with the rest of the ingest surface, except on a
-# deployment whose uploader reaches Loom through MCP only (LOOM_MCP_CODE_UPLOAD_TOOLS=true):
-# there both are callable by tool name and through loom_op, and `all` lists them by its
-# own rules. No curated roster names them, so the default listings stay as they are.
-_MCP_CODE_UPLOAD_OPS: frozenset[str] = frozenset({"code.scip_ingest", "code.scip_status"})
+# The upload ops: a compiler tier's, and an index another Loom instance ships. Hidden with
+# the rest of the ingest surface, except on a deployment whose uploader reaches Loom
+# through MCP only (LOOM_MCP_CODE_UPLOAD_TOOLS=true): there they are callable by tool name
+# and through loom_op, and `all` lists them by its own rules. No curated roster names
+# them, so the default listings stay as they are.
+_MCP_CODE_UPLOAD_OPS: frozenset[str] = frozenset(
+    {"code.scip_ingest", "code.scip_status", "code.paths_ingest", "code.paths_status"}
+)
 
 
 # Code-intelligence tools joining the core listing when the deployment

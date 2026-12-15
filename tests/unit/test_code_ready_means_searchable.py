@@ -372,8 +372,18 @@ def test_memo_replay_carries_this_calls_note(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(h, "embedding_coverage_note", _covered)
     monkeypatch.setattr(cc, "index_as_of", _as_of)
     inp = CodeSearchInput(org=ORG, namespace=NS, query="q")
+    across = cc.AsOfAcross(_as_of, object(), ORG, NS, None)  # type: ignore[arg-type]
     out = asyncio.run(
-        h._replay_memo_hit(row, inp, ORG, NS, object(), embedding_model="m", started=0.0)  # type: ignore[arg-type]
+        h._replay_memo_hit(
+            row,
+            inp,
+            ORG,
+            NS,
+            object(),  # type: ignore[arg-type]
+            embedding_model="m",
+            started=0.0,
+            across=across,
+        )
     )
     assert out.route == "hybrid+memo" and out.note == ""
 

@@ -1,5 +1,6 @@
 """A round's prefetch answers each file's chunk index and facet reads, so a heal
-round sends one statement per table instead of one per file per table."""
+round sends one statement per table instead of one per file per table. A round of
+paths whose rows arrive ready-made reads the same tables and parses nothing."""
 
 from __future__ import annotations
 
@@ -39,6 +40,13 @@ class _Repo:
     ) -> Any:
         assert model == MODEL
         return await self._by_path("live_chunk_index_for_paths", paths)
+
+    async def live_files_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return await self._by_path("live_files_for_paths", paths)
+
+    async def live_files_for_path(self, org: str, ns: str, path: str) -> Any:
+        self.calls.append("live_files_for_path")
+        return []
 
     async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
         self.calls.append("name_candidates")
@@ -83,6 +91,66 @@ def test_without_a_model_the_chunk_index_is_read_per_file() -> None:
     _round(repo, model="")
     assert "live_chunk_index_for_paths" not in repo.calls
     assert "live_chunk_index_for_path" in repo.calls
+
+
+_ROUND_READS = (
+    "live_edges_for_paths",
+    "live_symbols_for_paths",
+    "live_call_misses_for_paths",
+    "live_call_guards_for_paths",
+    "live_facets_for_paths",
+    "live_files_for_paths",
+    "live_chunk_index_for_paths",
+)
+
+
+def test_a_round_of_ready_made_rows_reads_each_table_once_and_parses_nothing() -> None:
+    repo = _Repo()
+
+    async def go() -> tuple[RoundReads, dict[str, Any]]:
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch_live(["a.py", "b.py"], MODEL)
+        answers = {
+            "live_chunk_index_for_paths": await reads.live_chunk_index_for_path(
+                ORG, NS, "a.py", MODEL
+            ),
+            "live_files_for_paths": await reads.live_files_for_path(ORG, NS, "a.py"),
+            "live_symbols_for_paths": await reads.live_symbols_for_path(
+                ORG, NS, "a.py", "treesitter"
+            ),
+            "live_edges_for_paths": await reads.live_edges_for_path(ORG, NS, "a.py", "treesitter"),
+            "live_call_misses_for_paths": await reads.live_call_misses_for_path(ORG, NS, "a.py"),
+            "live_call_guards_for_paths": await reads.live_call_guards_for_path(ORG, NS, "a.py"),
+            "live_facets_for_paths": await reads.live_facets_for_path(ORG, NS, "a.py"),
+        }
+        return reads, answers
+
+    reads, answers = asyncio.run(go())
+    assert sorted(repo.calls) == sorted(_ROUND_READS), "one statement a table, no name table"
+    assert reads.parsed == {} and reads.statements == len(_ROUND_READS)
+    for method, rows in answers.items():
+        assert rows == [{"path": "a.py", "from": method}], method
+    assert (reads.hits, reads.misses) == (len(_ROUND_READS), 0)
+
+    # no path: no statement
+    idle = _Repo()
+    asyncio.run(RoundReads(idle, ORG, NS).prefetch_live([], MODEL))
+    assert idle.calls == []
+
+
+def test_a_round_read_that_fails_leaves_the_per_file_read() -> None:
+    class _NoFiles(_Repo):
+        async def live_files_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+            raise RuntimeError("the statement failed")
+
+    repo = _NoFiles()
+
+    async def go() -> Any:
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch_live(["a.py"], MODEL)
+        return await reads.live_files_for_path(ORG, NS, "a.py")
+
+    assert asyncio.run(go()) == [] and repo.calls[-1] == "live_files_for_path"
 
 
 def test_the_rechunk_heal_runs_at_the_configured_concurrency(monkeypatch: Any) -> None:

@@ -3,7 +3,8 @@ its chunks, parser symbols, parser edges, caller guards, declined call sites,
 contract facts and file row, each as a newer version of the same key, and
 forgets the file's cached header text. The two disclosure tables are best
 effort: their failure never keeps the file's own rows alive. The contract
-facts are not: their failure fails the delete before the file row goes."""
+facts are not: their failure fails the delete before the file row goes. A
+caller may take the file row's tombstone and write it itself."""
 
 from __future__ import annotations
 
@@ -141,6 +142,30 @@ def test_a_failing_disclosure_table_still_retires_the_file(fail: str) -> None:
     assert len(repo.inserted["code_files"]) == 1
     assert len(repo.inserted["code_chunks"]) == 2
     assert (stats.guards_tombstoned if fail == "guards" else stats.misses_tombstoned) == 0
+
+
+def test_a_caller_that_passes_a_list_writes_the_file_rows_tombstones_itself() -> None:
+    """The apply of a shipped index writes a retired path's file row after the path's
+    other rows have landed: it hands `tombstone_file` the list that takes the row."""
+    repo = _Repo()
+    held: list[dict[str, Any]] = []
+    stats = asyncio.run(
+        ingest.tombstone_file(  # type: ignore[arg-type]
+            repo, "o", "n", path=PATH, embedding_model="m", file_tombstones=held
+        )
+    )
+    assert "code_files" not in repo.inserted
+    assert {t: len(rows) for t, rows in repo.inserted.items()} == {
+        "code_chunks": 2,
+        "code_symbols": 1,
+        "code_edges": 1,
+        "code_caller_guards": 1,
+        "code_call_sites_unresolved": 1,
+    }
+    (row,) = held
+    assert (row["path"], row["lang"]) == (PATH, "cpp")
+    assert row["tombstoned_at"] is not None and row["version"] > 1
+    assert stats.chunks_tombstoned == 2
 
 
 def test_the_cached_header_text_of_a_deleted_file_is_forgotten() -> None:

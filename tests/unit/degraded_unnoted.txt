@@ -53,6 +53,7 @@ server/code/app/index/egress.py::EgressProxy.handle::timeout::1                 
 server/code/app/index/egress.py::_splice::timeout::1                                   logged_only_nonanswer  # an idle tunnel's close check in a repository job's egress proxy
 server/code/app/index/gitrepo.py::_read_until::timeout::2                              logged_only_nonanswer  # the reap after stdout ended or was cut: what was read stands; the exit code is the kill's, so a caller that checks it raises
 server/code/app/index/history_bound.py::publish::1                                     write
+server/code/app/index/history_bound.py::publish_shipped::1                             write
 server/code/app/index/ingest_parse.py::parse_with_outcome::1                           noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
 server/code/app/index/ingest_parse.py::parse_with_outcome::2                           noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
 server/code/app/index/ingest_trigger.py::refresh::1                                    logged_only_nonanswer  # the registry refresh timer's untriggered count keeps its last reading

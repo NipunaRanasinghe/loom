@@ -84,8 +84,9 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 `code.hook_events`, `code.agent_use`, `code.agent_sessions`, `code.session_timeline`,
 `code.refresh`,
 `code.reindex`, `code.calibrate`, `code.context_packs`, `code.coverage.watch`,
-`code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
-`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
+`code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`, `code.paths_ingest`,
+`code.paths_status`;
+`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last four over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
 **CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
@@ -1250,7 +1251,12 @@ never wrote.
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
 of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
-reads no mirror. A namespace no entry indexes is refused for any other commit with
+reads no mirror. For an entry another Loom instance indexes that holds only while no
+shipped index is half applied: until the shipment is applied to its end the index is
+not at its head, and the head is refused as any other commit of such an entry is. A
+shipment can begin once the head is resolved, so the answer is also refused (422) when a
+shipment was applied while its rows were read. A namespace no entry indexes is refused
+for any other commit with
 `no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
 entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
 lacks or places outside the indexed head, an abbreviation that matches more than one
@@ -1319,8 +1325,10 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
+| `code.paths_status`     | viewer | the state of a shipped index's batch ([below](#an-index-shipped-by-another-instance))                                                                                         |
 | `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                             |
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                           |
+| `code.paths_ingest`     | writer | upload one part of an index another Loom instance built (applied by `code_paths_apply`)                                                                                       |
 | `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                        |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                         |
 
@@ -1347,6 +1355,66 @@ Adding, branching, restricting and removing repositories (`code.repo.add`,
 Listing, setting and deleting repository groups (`code.repo_group.list`,
 `code.repo_group.set`, `code.repo_group.delete`) are on
 [repository-groups.md](repository-groups.md).
+
+### An index shipped by another instance
+
+An entry whose `indexer` is `external` takes its index from another Loom instance
+([repositories.md](repositories.md#operator-configured-repositories)). That instance
+uploads a shipment a part at a time and reads how far it is applied. The format, the
+staging and the apply are in the
+[architecture](../../architecture/code-index-architecture.md#an-index-shipped-by-another-instance).
+
+`code.paths_ingest` stores one part of a batch. The caller picks the `batch_id`, a UUID.
+Part 0 (`seq: 0`) carries the `header`, which says what the shipment is and how many
+parts it has, and starts the batch. Every part carries a `payload`: the base64 text of
+one gzip member of a slice of the body, at most 4,194,304 characters. After part 0 the
+parts may arrive in any order, and a part sent again with the same content stores
+nothing. The answer has `parts_received`, `total_parts` and `complete`; once every part
+is stored the `code_paths_apply` worker applies the batch. Send every part of a batch
+before part 0 of the next: a batch that lacks a part is passed over, and a delta that
+follows it is refused. A batch takes the parts it lacks for six days after its part 0;
+after that, start another batch.
+
+`code.paths_status` reports one batch: its `status` (`pending`, `applied` or `failed`),
+`parts_received` and the first 1,000 `missing_parts`, `paths` and `paths_applied`, the
+`error` of a failed batch, its `commit_sha`, and `git_head`, the namespace's indexed
+commit. An uploader that was interrupted reads it and sends the parts that are missing.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.paths_status" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-myrepo","batch_id":"5f0c1c1e-6a52-4a8e-9b0e-3f6f2f4f8f10"}'
+```
+
+What `code.paths_ingest` refuses, and what the uploader does:
+
+| Answer                               | When                                                                                                                                                | Then                                                                                                            |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 404 `RESOURCE_NOT_FOUND`             | the namespace has no repository entry                                                                                                               | ship to a namespace whose entry is `external`                                                                   |
+| 422 `INDEXED_HERE`                   | this deployment indexes the entry itself                                                                                                            | nothing: the entry takes no shipped index                                                                       |
+| 422 `SHIPMENTS_OFF`                  | `LOOM_CODE_PATHS_APPLY_ENABLED` is off                                                                                                              | ask the operator; a retry changes nothing                                                                       |
+| 503 `OVERLOADED`, `retry_after_s` 30 | a replica runs a build without the staging tables, or the replicas cannot be read                                                                   | send the same part again after the delay                                                                        |
+| 409 `ERASURE_RUNNING`                | the namespace is being erased, or was erased since the upload of this part began                                                                    | ship once the erasure has finished                                                                              |
+| 422 `VALIDATION_FAILED`              | a part over the cap or not base64 of gzip, a header on a later part, a `seq` outside the batch                                                      | correct the part                                                                                                |
+| 422 `INDEXER_MISMATCH`               | the header's build, extractor stamps, repository or row-shaping settings differ from the deployment's; the message names the first with both values | run the indexer instance at this deployment's build with the same entry settings, then ship a complete snapshot |
+| 503 `OVERLOADED`, `retry_after_s` 1  | another batch of the namespace is being started, another upload of the same part is being stored, or the lease of either is not available           | send the same part again after the delay                                                                        |
+| 422 `BATCH_NOT_STARTED`              | a part arrived before part 0                                                                                                                        | send part 0 first                                                                                               |
+| 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied, failed, being applied or over six days old    | start another batch under another id                                                                            |
+
+The one-second retry can repeat for up to a minute after an upload was cut off while
+its row was being written: the lease it held stands until it expires.
+
+A batch that fails in the apply keeps the reason in `error`, and the entry's `ingest`
+tier reports it
+([when a tier fails](../../operations/code-index-operations.md#when-a-tier-fails)). A
+delta that does not follow the indexed commit fails that way: ship a complete snapshot.
+So does every delta while another batch was not applied to its end, because it failed
+or its entry was removed meanwhile: that batch's rows stay in the index until a
+complete snapshot is applied, and the `error` says that the shipment "was not applied
+to its end".
+A batch whose last part arrives after a later batch of its namespace began to apply
+fails with "the batch was started before a shipment that is already applied or being
+applied": ship it again.
 
 ## Related
 

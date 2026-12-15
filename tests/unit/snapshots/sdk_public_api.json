@@ -444,6 +444,14 @@
               "body",
               "options"
             ],
+            "paths_ingest": [
+              "body",
+              "options"
+            ],
+            "paths_status": [
+              "body",
+              "options"
+            ],
             "pr_check": [
               "body",
               "options"

@@ -9,6 +9,7 @@ from typing import Any
 
 from server.code.api.models_grep import CodeFilesOutput
 from server.code.app.common import (
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -76,6 +77,7 @@ async def handle_code_files(input: Any) -> Any:
         )
         return not_covered
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
     glob_re = glob_to_re2(input.glob) if input.glob else ""
     route = "files" + ("+glob" if glob_re else "") + ("+stem" if input.stem else "")
     with code_span("files.list", route=route) as sp:
@@ -125,6 +127,6 @@ async def handle_code_files(input: Any) -> Any:
         files=files,
         total=total,
         truncated=total > len(files),
-        as_of=await index_as_of(repo, org, ns),
+        as_of=await across.after(),
         trace_run_id=trace_run_id,
     )

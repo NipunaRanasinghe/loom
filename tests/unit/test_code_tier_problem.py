@@ -1019,3 +1019,41 @@ def test_an_ssh_refusal_before_the_kept_tail_keeps_its_fix_on_the_record() -> No
     health = _failing_with(f"{refusal}\n{retries}")
     assert health.kind == "credential" and refusal not in health.error
     assert health.fix.startswith("The ssh key was refused")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unfinished", ["batch-2", ""], ids=["shipment-unfinished", "none"])
+async def test_a_shipped_entry_s_failing_parser_tier_is_listed_with_no_lag(
+    monkeypatch: pytest.MonkeyPatch, unfinished: str
+) -> None:
+    """For an entry another Loom instance indexes no ingest pass runs here, so no lag is
+    counted for it: its failing parser tier is in the snapshot with a lag of -1, with a
+    shipment unfinished and with none, whatever the status snapshot or the last shipment
+    says. An unknown lag is never an error, so the problem warns."""
+    cfg = _Cfg("code-x")
+    cfg.indexer = "external"  # type: ignore[attr-defined]
+    shipped = {"commit": HEAD, "remote_head": TIP, "ahead": 250, "complete": True}
+    snapshot = {"git_head": HEAD, "clone_head": TIP, "fast_tier_lag": 250, "compiler_tiers": []}
+    state = {
+        "clone_head": {"value": TIP, "detail": "main", "updated_at": datetime.now(UTC)},
+        "git_head": {"value": HEAD},
+        "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+        "index_shipment_unfinished": {"value": unfinished},
+        "status_snapshot": {"value": json.dumps(snapshot)},
+    }
+    store = _Store([_row("code-x", "ingest", _failing(4))], {("o", "code-x"): state})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
+
+    async def restricted_set(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification.restricted_set", restricted_set
+    )
+    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
+    await recorder.refresh_failing()
+    [failing] = recorder._FAILING or ()
+    assert (failing.namespace, failing.health.tier, failing.lag_commits) == ("code-x", "ingest", -1)
+    [row] = recorder.problem_rows(T0 + timedelta(hours=2)) or ()
+    assert (row["lag_commits"], row["severity"]) == (-1, "warn")

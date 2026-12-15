@@ -2212,6 +2212,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "code.paths_ingest",
+        true,
+        false,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
+        "code.paths_status",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
         "code.reindex",
         false,
         false,
@@ -17113,6 +17127,309 @@ impl CodePathGuardsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodePathGuardsOutput>, crate::CallFailure> {
         client.call("code.path_guards", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsIngestOutput {
+    pub batch_id: String,
+    pub parts_received: Integer,
+    pub total_parts: Integer,
+    pub complete: bool,
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathsHeaderRequired {
+    pub format_version: Integer,
+    pub commit_sha: String,
+    pub total_parts: Integer,
+    pub paths: Integer,
+    pub build: String,
+    pub extractor_stamp: String,
+    pub stage_stamps: std::collections::HashMap<String, String>,
+    pub language_stamps: std::collections::HashMap<String, String>,
+    pub shape: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathsHeader {
+    pub format_version: Integer,
+    pub commit_sha: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub base_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub complete: Option<bool>,
+    pub total_parts: Integer,
+    pub paths: Integer,
+    pub build: String,
+    pub extractor_stamp: String,
+    pub stage_stamps: std::collections::HashMap<String, String>,
+    pub language_stamps: std::collections::HashMap<String, String>,
+    pub shape: std::collections::HashMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub remote_head: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ahead: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub chain: Option<Vec<(String, Integer)>>,
+}
+impl PathsHeader {
+    pub fn new(required: PathsHeaderRequired) -> Self {
+        Self {
+            format_version: required.format_version,
+            commit_sha: required.commit_sha,
+            base_sha: None,
+            complete: None,
+            total_parts: required.total_parts,
+            paths: required.paths,
+            build: required.build,
+            extractor_stamp: required.extractor_stamp,
+            stage_stamps: required.stage_stamps,
+            language_stamps: required.language_stamps,
+            shape: required.shape,
+            remote_head: None,
+            ahead: None,
+            chain: None,
+        }
+    }
+    pub fn base_sha(mut self, base_sha: impl Into<String>) -> Self {
+        self.base_sha = Some(base_sha.into());
+        self
+    }
+    pub fn complete(mut self, complete: bool) -> Self {
+        self.complete = Some(complete);
+        self
+    }
+    pub fn remote_head(mut self, remote_head: impl Into<String>) -> Self {
+        self.remote_head = Some(remote_head.into());
+        self
+    }
+    pub fn ahead(mut self, ahead: impl Into<Integer>) -> Self {
+        self.ahead = Some(ahead.into());
+        self
+    }
+    pub fn chain(mut self, chain: Vec<(String, Integer)>) -> Self {
+        self.chain = Some(chain);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsIngestInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    pub batch_id: String,
+    pub seq: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub header: Option<Option<PathsHeader>>,
+    pub payload: String,
+}
+impl CodePathsIngestInput {
+    pub fn new(
+        batch_id: impl Into<String>,
+        seq: impl Into<Integer>,
+        payload: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            batch_id: batch_id.into(),
+            seq: seq.into(),
+            header: None,
+            payload: payload.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn header(mut self, header: PathsHeader) -> Self {
+        self.header = Some(Some(header));
+        self
+    }
+    pub fn header_null(mut self) -> Self {
+        self.header = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodePathsIngestOutput>, crate::CallFailure> {
+        client.call("code.paths_ingest", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsStatusOutput {
+    pub batch_id: String,
+    pub status: String,
+    pub parts_received: Integer,
+    pub total_parts: Integer,
+    #[serde(default = "default_code_paths_status_output_missing_parts")]
+    pub missing_parts: Vec<Integer>,
+    #[serde(default = "default_code_paths_status_output_paths")]
+    pub paths: Integer,
+    #[serde(default = "default_code_paths_status_output_paths_applied")]
+    pub paths_applied: Integer,
+    #[serde(default = "default_code_paths_status_output_error")]
+    pub error: String,
+    #[serde(default = "default_code_paths_status_output_commit_sha")]
+    pub commit_sha: String,
+    #[serde(default = "default_code_paths_status_output_applied_at")]
+    pub applied_at: String,
+    #[serde(default = "default_code_paths_status_output_git_head")]
+    pub git_head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsStatusInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    pub batch_id: String,
+}
+impl CodePathsStatusInput {
+    pub fn new(batch_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            batch_id: batch_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodePathsStatusOutput>, crate::CallFailure> {
+        client.call("code.paths_status", &self, options).await
     }
 }
 
@@ -95636,6 +95953,27 @@ fn default_code_path_guards_output_visited_symbols() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_code_path_guards_output_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_missing_parts() -> Vec<Integer> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_paths_status_output_paths() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_paths_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_commit_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_applied_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_git_head() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_pr_check_output_verdict() -> String {

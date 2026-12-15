@@ -1775,6 +1775,65 @@ export interface CodePathGuardsOutput {
   trace_run_id?: string;
 }
 
+export interface PathsHeader {
+  format_version: number;
+  commit_sha: string;
+  base_sha?: string;
+  complete?: boolean;
+  total_parts: number;
+  paths: number;
+  build: string;
+  extractor_stamp: string;
+  stage_stamps: Record<string, string>;
+  language_stamps: Record<string, string>;
+  shape: Record<string, string>;
+  remote_head?: string;
+  ahead?: number;
+  chain?: Array<[string, number]>;
+}
+
+export interface CodePathsIngestInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  batch_id: string;
+  seq: number;
+  header?: PathsHeader | null;
+  payload: string;
+}
+
+export interface CodePathsIngestOutput {
+  batch_id: string;
+  parts_received: number;
+  total_parts: number;
+  complete: boolean;
+}
+
+export interface CodePathsStatusInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  batch_id: string;
+}
+
+export interface CodePathsStatusOutput {
+  batch_id: string;
+  status: string;
+  parts_received: number;
+  total_parts: number;
+  missing_parts?: number[];
+  paths?: number;
+  paths_applied?: number;
+  error?: string;
+  commit_sha?: string;
+  applied_at?: string;
+  git_head?: string;
+}
+
 export interface CodePrCheckInput {
   org?: string;
   namespace?: string;
@@ -18570,6 +18629,8 @@ export type OpName =
   | "code.outcome"
   | "code.outline"
   | "code.path_guards"
+  | "code.paths_ingest"
+  | "code.paths_status"
   | "code.pr_check"
   | "code.read"
   | "code.recent_commits"
@@ -19095,6 +19156,8 @@ export interface OpMap {
   "code.outcome": { input: CodeOutcomeInput; output: CodeOutcomeOutput };
   "code.outline": { input: CodeOutlineInput; output: CodeOutlineOutput };
   "code.path_guards": { input: CodePathGuardsInput; output: CodePathGuardsOutput };
+  "code.paths_ingest": { input: CodePathsIngestInput; output: CodePathsIngestOutput };
+  "code.paths_status": { input: CodePathsStatusInput; output: CodePathsStatusOutput };
   "code.pr_check": { input: CodePrCheckInput; output: CodePrCheckOutput };
   "code.read": { input: CodeReadInput; output: CodeReadOutput };
   "code.recent_commits": { input: CodeRecentCommitsInput; output: CodeRecentCommitsOutput };
@@ -19620,6 +19683,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.outcome", group: "code", method: "outcome", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "code.outline", group: "code", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "code.path_guards", group: "code", method: "pathGuards", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "code.paths_ingest", group: "code", method: "pathsIngest", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "code.paths_status", group: "code", method: "pathsStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "code.pr_check", group: "code", method: "prCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: true },
   { name: "code.read", group: "code", method: "read", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },

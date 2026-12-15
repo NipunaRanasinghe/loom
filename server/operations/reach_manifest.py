@@ -136,6 +136,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "code.path_guards": ("sdk_method",),
+    "code.paths_ingest": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "code.paths_status": ("sdk_method",),
     "code.pr_check": ("sdk_method",),
     "code.read": (
         "sdk_method",

@@ -154,6 +154,31 @@ def test_the_round_writes_the_rows_a_file_by_file_ingest_writes(
     assert len(plain.inserts) > len(batched.inserts)
 
 
+def test_a_round_of_an_entry_indexed_here_reads_without_sequential_consistency() -> None:
+    """The reads a round of this deployment's own indexer makes keep the consistency
+    they had: `RoundReads` sets none, whatever the apply of a shipped index does."""
+    from server.core.ch import sequential_reads_active
+
+    seen: list[bool] = []
+
+    class _Recording(_Repo):
+        def __getattribute__(self, name: str) -> Any:
+            got = super().__getattribute__(name)
+            if name.startswith(("live_", "symbols_", "chunks_")) and asyncio.iscoroutinefunction(
+                got
+            ):
+
+                async def recorded(*args: Any, **kw: Any) -> Any:
+                    seen.append(sequential_reads_active())
+                    return await got(*args, **kw)
+
+                return recorded
+            return got
+
+    asyncio.run(_round(_Recording(), _LLM(), _Emb()))
+    assert seen and not any(seen)
+
+
 def test_descriptions_run_concurrently_under_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_ingest_round_model_concurrency", 3)
     llm = _LLM()

@@ -398,8 +398,9 @@ class CodeSymbolOutput(BaseModel):
     # verdict: present | absent | unknown, path, start_line, end_line, tier,
     # indexed_commit, index_status, ms, reason, definitions}. `absent` only when the
     # namespace answered with an index behind it (a git_head watermark); `unknown` names
-    # why in `reason` (deadline | error:<code> | no_index). `summary` = {present: [...],
-    # absent: [...], unknown: [...]}. Both off the wire otherwise.
+    # why in `reason` (deadline | error:<code> | no_index | shipment_unfinished).
+    # `summary` = {present: [...], absent: [...], unknown: [...]}. Both off the wire
+    # otherwise.
     presence: list[dict[str, Any]] = Field(default_factory=list)
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.

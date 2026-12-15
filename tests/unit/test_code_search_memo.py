@@ -93,6 +93,16 @@ def test_another_build_or_ranking_setting_computes_its_own_answer(
     assert _key(_inp()) != k
 
 
+def test_a_memo_is_found_only_until_the_next_shipment_ends() -> None:
+    """The memo of an entry another Loom instance indexes is keyed by the shipment the
+    entry had applied last: a search after the next shipment's end computes its own
+    answer, also when that shipment ended at the same commit. Any other entry names no
+    shipment and keeps the key it had."""
+    under = _key(_inp(), shipment="batch-1")
+    assert under == _key(_inp(), shipment="batch-1") != _key(_inp(), shipment="batch-2")
+    assert under != _key(_inp()) == _key(_inp(), shipment="")
+
+
 def test_fresh_bypasses_the_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 

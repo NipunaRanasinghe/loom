@@ -1737,6 +1737,11 @@
           "type": "string",
           "description": "CSV path prefixes of the scalar entry that are indexed; everything else is skipped. Empty = the whole tree (the ingest denylist still applies)."
         },
+        "code_paths_apply_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Apply the index another Loom instance ships for an entry whose `indexer` is `external` (code.paths_ingest and the code_paths_apply worker). Off: the operation refuses and the worker does not run."
+        },
         "code_pr_backfill_months": {
           "default": 12,
           "type": "integer",
@@ -4482,7 +4487,7 @@
         "mcp_code_upload_tools": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which hides both when off. On, an upload is accepted, on every transport, only for a namespace that has a repository entry."
+          "description": "Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is accepted, on every transport, only for a namespace that has a repository entry."
         },
         "mcp_loom_search_floor_mode": {
           "default": "drop",

@@ -21,6 +21,7 @@ import pytest
 
 from server.code.app import answers as ca
 from server.code.app import answers_cache, answers_entry
+from server.code.app.common import ShipmentWatch
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -239,6 +240,7 @@ def _ask(
     kwargs: dict[str, Any] | None = None,
     no_cache: bool = False,
     head: str = HEAD,
+    watch: ShipmentWatch | None = None,
 ) -> answers_entry.AskResult:
     return asyncio.run(
         ca.ask(
@@ -251,6 +253,7 @@ def _ask(
             search_kwargs=dict(kwargs or {"top_k": 10, "token_budget": 4000}),
             no_cache=no_cache,
             index_head=head,
+            watch=watch,
         )
     )
 
@@ -1082,6 +1085,64 @@ def test_no_negative_entry_without_an_index_head(env: dict[str, Any]) -> None:
     env["abstain"] = True
     _ask(repo, "how does the server encrypt data at rest?", head="")
     assert not repo.inserts
+
+
+def test_an_abstain_of_a_shipped_index_is_kept_under_its_last_shipment(
+    env: dict[str, Any],
+) -> None:
+    """An entry another Loom instance indexes hands `ask` the shipment marks it took. Two
+    asks with no shipment between them share the abstain. A complete snapshot of the
+    head's own commit ends with the head where it was and another shipment applied
+    last: the abstain of the index before it is not found, and the ask retrieves."""
+    repo = env["repo"]
+    env["abstain"] = True
+    q = "how does the server encrypt data at rest?"
+    before = ShipmentWatch(head=HEAD, applied="batch-1")
+    assert _ask(repo, q, watch=before).cache == "miss" and env["searches"] == 1
+    kept = repo.inserts[-1]
+    assert kept["entry_kind"] == "negative" and len(kept["indexed_commit"]) == 40
+    assert kept["indexed_commit"] != HEAD  # the head and the shipment, as one digest
+    assert _ask(repo, q, watch=before).cache == "negative" and env["searches"] == 1
+    after = ShipmentWatch(head=HEAD, applied="batch-2")
+    assert _ask(repo, q, watch=after).cache == "miss" and env["searches"] == 2
+    assert _ask(repo, q, watch=after).cache == "negative" and env["searches"] == 2
+    # the entry is the question's one row: the later abstain replaced the earlier
+    assert _ask(repo, q, watch=before).cache == "miss" and env["searches"] == 3
+    # marks that name no shipment yet key by the head alone, as an entry indexed here
+    unshipped = ShipmentWatch(head=HEAD)
+    assert _ask(repo, q, watch=unshipped).cache == "miss"
+    assert repo.inserts[-1]["indexed_commit"] == HEAD
+    assert _ask(repo, q).cache == "negative"
+
+
+def test_an_answer_read_while_a_shipment_was_applied_is_not_stored(env: dict[str, Any]) -> None:
+    """A synthesized answer is stored with the hashes of the files it cited and was
+    shown, read after the synthesis. A shipment that wrote one of those files in between
+    would leave an entry whose hashes are the index's after it, over an answer from the
+    excerpts before it. So the marks are read again once the hashes are: an answer is
+    kept only when no shipment was unfinished at either read or applied between them. An
+    ask that hands no marks (an entry indexed here) reads none."""
+    repo, q = env["repo"], "how does TTL drop old parts?"
+    marks = {"git_head": {"value": HEAD}, "index_shipment": {"value": "batch-1"}}
+    read: list[list[str]] = []
+
+    async def state_rows(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        read.append(keys)
+        return marks
+
+    repo.state_rows = state_rows
+    before = ShipmentWatch(head=HEAD, applied="batch-1")
+    marks["index_shipment"] = {"value": "batch-2"}  # a snapshot of the head's commit ended
+    assert _ask(repo, q, watch=before).source == "synthesized" and not repo.inserts
+    marks["index_shipment"] = {"value": "batch-1"}
+    marks["index_shipment_unfinished"] = {"value": "batch-2"}  # one began and has not ended
+    assert _ask(repo, q, watch=before).source == "synthesized" and not repo.inserts
+    del marks["index_shipment_unfinished"]
+    assert _ask(repo, q, watch=before).cache == "miss" and len(repo.inserts) == 1
+    assert _ask(repo, q, watch=before).cache == "hit"
+    assert len(read) == 3  # once for each answer that was about to be stored
+    assert _ask(repo, q, no_cache=True).cache == "bypassed"  # no marks handed in
+    assert len(repo.inserts) == 2 and len(read) == 3
 
 
 # ---- 5. cross-branch reuse -----------------------------------------------------

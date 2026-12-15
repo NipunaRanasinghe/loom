@@ -50,6 +50,7 @@ from typing import Any
 
 from server.code.api.models_history import CodeBackportGapOutput
 from server.code.app.common import (
+    as_of_across,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -73,6 +74,9 @@ logger = logging.getLogger(__name__)
 MAX_BRANCHES = 8
 _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4
+# The `stale_reason` of a block whose rows were read while a shipped index was being
+# applied (`index_as_of`): a presence read over such rows answers neither way.
+_SHIPMENT = "shipment_unfinished"
 
 
 # A note about one branch's read whose row claims only what the reads that answered show,
@@ -261,10 +265,11 @@ async def _symbol_presence(
 ) -> dict[str, dict[str, tuple[str, str]]]:
     """symbol → namespace → (verdict, reason) with `code.symbol`'s presence verdicts
     (present / absent under a watermark / unknown), from ONE name-keyed read per namespace
-    for every symbol beside that namespace's `index_as_of`, all under one deadline. Every
-    namespace is authorized first, fail closed (the same read gate `code.symbol` presence
-    uses). A namespace still running at the deadline is `unknown(deadline)` for every
-    symbol."""
+    for every symbol, with that namespace's `index_as_of` across it (`as_of_across`), all
+    under one deadline. Every namespace is authorized first, fail closed (the same read
+    gate `code.symbol` presence uses). A namespace still running at the deadline is
+    `unknown(deadline)` for every symbol, and one whose rows were read while a shipped
+    index was half applied is `unknown(shipment_unfinished)`."""
     from server.code.app import presence as code_presence
     from server.code.app import search_fanout as fanout
 
@@ -274,9 +279,8 @@ async def _symbol_presence(
     code_presence.check_cap("code.backport_gap", namespaces)
 
     async def one(ns: str) -> tuple[dict[str, list[str]], dict[str, Any]]:
-        hits, as_of = await asyncio.gather(
-            repo.symbol_names_present(org, ns, symbols),
-            index_as_of(repo, org, ns),
+        hits, as_of = await as_of_across(
+            index_as_of, repo, org, ns, repo.symbol_names_present(org, ns, symbols)
         )
         return hits, dict(as_of or {})
 
@@ -299,6 +303,12 @@ async def _symbol_presence(
             continue
         hits, as_of = t.result()
         indexed = bool(as_of.get("commit"))
+        if as_of.get("stale_reason") == _SHIPMENT:
+            # read while a shipped index was being applied: neither verdict holds
+            degradations.partial("code_index", "symbol_presence_unread", _SHIPMENT)
+            for s in symbols:
+                result[s][ns] = ("unknown", _SHIPMENT)
+            continue
         for s in symbols:
             if s in hits:
                 result[s][ns] = ("present", "")
@@ -312,17 +322,21 @@ async def _symbol_presence(
 async def _file_presence(
     repo: CodeRepo, org: str, ns: str, files: list[str]
 ) -> tuple[list[str], list[str], bool]:
-    """(present, absent, indexed) for the fix's source files on one branch."""
+    """(present, absent, indexed) for the fix's source files on one branch; nothing is
+    known of a branch whose rows were read while a shipped index was half applied."""
     if not files:
         return [], [], False
     try:
-        present, as_of = await asyncio.gather(
-            repo.live_paths_present(org, ns, files),
-            index_as_of(repo, org, ns),
+        present, as_of = await as_of_across(
+            index_as_of, repo, org, ns, repo.live_paths_present(org, ns, files)
         )
     except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
         degradations.partial("code_index", "file_presence_unread", e)
         logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
+        return [], [], False
+    if dict(as_of or {}).get("stale_reason") == _SHIPMENT:
+        # read while a shipped index was being applied: the files are not known
+        degradations.partial("code_index", "file_presence_unread", _SHIPMENT)
         return [], [], False
     return (
         [f for f in files if f in present],

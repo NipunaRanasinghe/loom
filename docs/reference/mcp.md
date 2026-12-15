@@ -479,13 +479,16 @@ on every toolset except `assistant` (`readonly` included). Its write twin,
 `memory.extraction_retry_mine`, replays the caller's failed batches once more;
 `loom_op` routes it on every toolset but `readonly` and `assistant`.
 
-**Compiler-tier uploads.** `LOOM_MCP_CODE_UPLOAD_TOOLS=true` (default off) takes
-`code.scip_ingest` and `code.scip_status` off the hidden ops, for a deployment whose
-uploader of compiler-tier indexes reaches Loom through MCP only. Both are then callable
+**Code index uploads.** `LOOM_MCP_CODE_UPLOAD_TOOLS=true` (default off) takes
+`code.scip_ingest`, `code.scip_status`, `code.paths_ingest` and `code.paths_status` off
+the hidden ops, for a deployment whose uploader of compiler-tier indexes, or of an index
+another Loom instance builds, reaches Loom through MCP only. The four are then callable
 on every toolset but `assistant`, by tool name and through `loom_op` (which routes only
-`code.scip_status` on `readonly`). `all` lists them by its own rules, so only with
-`LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`; no curated
-roster lists either. Each keeps its role: writer for the upload, viewer for the status.
+the two status ops on `readonly`). `all` lists the compiler-tier pair by its own rules,
+so only with `LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`;
+no curated roster lists either. No toolset lists `code.paths_ingest` or
+`code.paths_status`, which are experimental. Each keeps its role: writer for the upload,
+viewer for the status.
 
 With the setting on, `code.scip_ingest` accepts a part only for a namespace that has a
 repository entry, self-service or operator-configured
@@ -495,8 +498,10 @@ its own memory namespace included. A part for another namespace answers
 `RESOURCE_NOT_FOUND` (404 over HTTP). Send the namespace itself: when a code tool's
 `namespace` names a repository and is not a namespace the caller can read, MCP resolves
 it to the index of the repository's default branch, and the upload lands there.
+`code.paths_ingest` takes a part only for an entry another Loom instance indexes
+([an index shipped by another instance](../features/code-index/operations.md#an-index-shipped-by-another-instance)).
 `ops.capabilities` and the generated [operations reference](./operations.md) describe
-the default: they report both ops as hidden whatever the setting.
+the default: they report the four ops as hidden whatever the setting.
 
 ### Toolsets
 

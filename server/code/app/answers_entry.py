@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
+from server.code.app.common import ShipmentWatch
 from server.code.app.search import CodeSearchResult
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -165,6 +166,9 @@ class _AskCtx:
     index_head: str
     started: float
     cost_at_start: float
+    # the shipment marks taken before the ask's first read of index rows; None for an
+    # entry this deployment indexes itself
+    watch: ShipmentWatch | None = None
 
 
 def cache_hit_threshold(model: str) -> float:

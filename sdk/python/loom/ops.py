@@ -87,6 +87,8 @@ OpName = Literal[
     "code.outcome",
     "code.outline",
     "code.path_guards",
+    "code.paths_ingest",
+    "code.paths_status",
     "code.pr_check",
     "code.read",
     "code.recent_commits",
@@ -612,6 +614,8 @@ OP_NAMES: tuple[str, ...] = (
     "code.outcome",
     "code.outline",
     "code.path_guards",
+    "code.paths_ingest",
+    "code.paths_status",
     "code.pr_check",
     "code.read",
     "code.recent_commits",
@@ -1607,6 +1611,30 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         1500,
+        False,
+        True,
+    ),
+    "code.paths_ingest": OpSpec(
+        "code.paths_ingest",
+        "CodePathsIngestInput",
+        "CodePathsIngestBody",
+        "CodePathsIngestOutput",
+        True,
+        "writer",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "code.paths_status": OpSpec(
+        "code.paths_status",
+        "CodePathsStatusInput",
+        "CodePathsStatusBody",
+        "CodePathsStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
         False,
         True,
     ),
@@ -9939,6 +9967,88 @@ class CodePathGuardsOutput(TypedDict, total=False):
     named_at: NotRequired[list[str]]
     visited_symbols: NotRequired[int]
     trace_run_id: NotRequired[str]
+
+
+class CodePathsIngestInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+    seq: Required[int]
+    header: NotRequired[Optional["PathsHeader"]]
+    payload: Required[str]
+
+
+class PathsHeader(TypedDict, total=False):
+    "What one shipment of an index is: its commit, the build and settings behind it."
+
+    format_version: Required[int]
+    commit_sha: Required[str]
+    base_sha: NotRequired[str]
+    complete: NotRequired[bool]
+    total_parts: Required[int]
+    paths: Required[int]
+    build: Required[str]
+    extractor_stamp: Required[str]
+    stage_stamps: Required[dict[str, str]]
+    language_stamps: Required[dict[str, str]]
+    shape: Required[dict[str, str]]
+    remote_head: NotRequired[str]
+    ahead: NotRequired[int]
+    chain: NotRequired[list[tuple[str, int]]]
+
+
+class CodePathsIngestBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+    seq: Required[int]
+    header: NotRequired[Optional["PathsHeader"]]
+    payload: Required[str]
+
+
+class CodePathsIngestOutput(TypedDict, total=False):
+    batch_id: Required[str]
+    parts_received: Required[int]
+    total_parts: Required[int]
+    complete: Required[bool]
+
+
+class CodePathsStatusInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+
+
+class CodePathsStatusBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+
+
+class CodePathsStatusOutput(TypedDict, total=False):
+    batch_id: Required[str]
+    status: Required[str]
+    parts_received: Required[int]
+    total_parts: Required[int]
+    missing_parts: NotRequired[list[int]]
+    paths: NotRequired[int]
+    paths_applied: NotRequired[int]
+    error: NotRequired[str]
+    commit_sha: NotRequired[str]
+    applied_at: NotRequired[str]
+    git_head: NotRequired[str]
 
 
 class CodePrCheckInput(TypedDict, total=False):

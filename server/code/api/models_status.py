@@ -60,7 +60,10 @@ class CodeCommitCoverage(BaseModel):
     """Whether every index tier has reached one commit. `ready` is true only when the
     fast tier and every compiler tier with a watermark have reached it; `waiting_on`
     names the ones that have not. A commit the fast tier has not reached answers as a
-    commit the mirror does not hold (`in_mirror` false, every `covered` null)."""
+    commit the mirror does not hold (`in_mirror` false, every `covered` null). While a
+    shipment is half applied to an entry another Loom instance indexes, no commit is
+    ready and `waiting_on` names the shipment alone; when that entry's state cannot be
+    read, no commit is ready and `waiting_on` says it was not checked."""
 
     commit: str = ""
     in_mirror: bool = False
@@ -179,16 +182,22 @@ class CodeIndexStatusOutput(BaseModel):
     # Freshness. clone_head is the bare clone's branch tip as of the last
     # poller fetch (<= interval old); *_lag = first-parent commits between a
     # watermark and that tip, -1 when a watermark is unset or the clone is
-    # unreadable. 0 everywhere == converged.
+    # unreadable. 0 everywhere == converged. For an entry another Loom instance
+    # indexes it is the remote tip that instance saw at its last shipment, and the
+    # fast tier's lag is -1 (unknown) while a shipment is half applied.
     clone_head: str = ""
     # When the ingest pass last fetched this entry's mirror (the `clone_head`
     # row's updated_at, ISO-8601 UTC; '' with no fetch on record). The lags below
-    # are counted against the local mirror and read 0 for as long as it stalls.
+    # are counted against the local mirror and read 0 for as long as it stalls. For
+    # an entry another Loom instance indexes: when its last shipment was applied.
     clone_fetched_at: str = ""
     # True when the last fetch, or with none on record the `git_head` write, is
-    # older than `code_fetch_stale_after_seconds`.
+    # older than `code_fetch_stale_after_seconds`. Always false for an entry another
+    # Loom instance indexes: this deployment fetches nothing for it.
     fetch_overdue: bool = False
     # First-parent commits between `git_head` and `clone_head`; -1 when either is unknown.
+    # For an entry another Loom instance indexes: how far the remote tip was ahead when
+    # the last shipment was built.
     fast_tier_lag: int = -1
     # First-parent commits between `scip_commit` and `clone_head`; -1 when either is unknown.
     scip_lag: int = -1
@@ -205,9 +214,14 @@ class CodeIndexStatusOutput(BaseModel):
     # The path prefixes the entry indexes; `[""]` = the whole tree.
     path_prefixes: list[str] = Field(default_factory=list)
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
-    # in the brief answer.
+    # in the brief answer, and while an entry another Loom instance indexes has its first
+    # shipment half applied, when they are not known: the fields derived from them then
+    # read as for counts that do not carry them.
     counts: dict[str, int] = Field(default_factory=dict)
-    # Every code_index_state row: {key: {value, detail, updated_at}}.
+    # Every code_index_state row: {key: {value, detail, updated_at}}. For an entry another
+    # Loom instance indexes whose state could not be read this call, the shipment rows
+    # (`index_shipment`, `index_shipment_unfinished`, `index_shipment_chain`) are left
+    # out: ask again.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)
@@ -334,7 +348,9 @@ class CodeCoverageOutput(BaseModel):
 
     org: str
     namespace: str
-    as_of_commit: str = ""  # git_head
+    # git_head; "" also while a shipment is half applied to an entry another Loom
+    # instance indexes, whose rows are then of two commits
+    as_of_commit: str = ""
     # One row per language, the most files first.
     languages: list[CodeLanguageCoverage]
     # Source languages present only as text rows, most files first.

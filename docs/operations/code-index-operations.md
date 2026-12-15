@@ -273,9 +273,11 @@ LOOM_CODE_REPOS_JSON='[
 ```
 
 This deployment's workers do not clone, fetch or index such an entry, and no replica
-keeps a mirror of it. No operation of this build takes an index from another instance,
-so the entry has no index: `code.index_status` reports `indexer: external` and, in
-`quality_warnings`, "No index of this entry has been received from its indexer yet."
+keeps a mirror of it. Its index arrives from the other instance
+([an index built by another Loom instance](#an-index-built-by-another-loom-instance)).
+Until the first shipment is applied, `code.index_status` reports `indexer: external`
+and, in `quality_warnings`, "No index of this entry has been received from its indexer
+yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -532,6 +534,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 | `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                                                                                  |
 | `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                                                                                      |
 | `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code_paths_apply` | `LOOM_CODE_PATHS_APPLY_ENABLED` | applies the indexes other Loom instances ship through `code.paths_ingest` ([below](#an-index-built-by-another-loom-instance)) |
 | `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                                                                              |
 | `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                                                                                     |
 
@@ -1540,6 +1543,74 @@ at another commit can remain unverified. Missing identity metadata also remains
 unverified. Matching measurement, source, symbol-span, and test indexing commits verify
 line evidence. The import retains historical evidence until a complete run replaces it.
 
+## An index built by another Loom instance
+
+An entry whose `indexer` is `external`
+([the entry](#an-entry-indexed-by-another-loom-instance)) is indexed by another Loom
+instance, which ships its rows here. This deployment keeps no mirror and runs no git for
+it. What a shipment holds and how it is merged is in the
+[architecture](../architecture/code-index-architecture.md#an-index-shipped-by-another-instance).
+On this deployment:
+
+1. Configure the entry with `indexer: "external"` on every process. The indexer
+   instance holds the same repository under the same namespace name, with the same
+   branch, path prefixes, excludes and row-shaping settings, and runs the same build as
+   this deployment. The same repository means the same host and path: Loom compares the
+   two entries by `repo_key`, which `code.repos` returns on each side. It is read off
+   the entry's remote, in lower case, without `.git` and without any credential; an
+   entry whose remote is a local path or a `file://` mirror is read by its `repo`, and
+   a bare `owner/name` is GitHub's. So a repository on another host needs its remote
+   (or `repo` as `host/owner/name`) on this deployment's entry too, and an indexer
+   instance that clones through another host name must state the repository's own
+   remote. Entries that differ are refused with `INDEXER_MISMATCH`, which names
+   `shape.repo` and both values.
+2. Set `LOOM_CODE_PATHS_APPLY_ENABLED=true` on every process. The workers process
+   then runs `code_paths_apply`, which merges each uploaded batch, a namespace's oldest
+   first; a serving process without it refuses every part with `SHIPMENTS_OFF`.
+3. Give the indexer instance a token with the writer role on the namespace
+   ([tokens and grants](../guides/tokens-and-grants.md)). It uploads through
+   `code.paths_ingest` and reads `code.paths_status`.
+4. Configure an embedding provider. Vectors do not travel: a chunk this deployment
+   lacks is embedded here, and a chunk that only moved keeps its vector. A provider
+   failure leaves a stub; `LOOM_CODE_EMBED_RECOVERY_ENABLED` has `code_embed_recovery`
+   fill it.
+
+What to watch:
+
+- `code.index_status`: `git_head` is the commit of the last applied shipment,
+  `state.index_shipment` its batch id and what it was, `fast_tier_lag` how far the
+  remote tip was ahead when it was built (-1 while the next shipment is half applied),
+  and `tier_health` the `ingest` tier's last
+  outcome. `state.index_shipment_unfinished` names the batch whose apply began and has
+  not reached its end, with its commit. It names a batch while it is being applied
+  (`code.paths_status` says `pending`), and goes on naming one whose apply failed or
+  whose entry was removed meanwhile: the index then holds rows of that commit too, and
+  the entry takes no other delta until a complete snapshot is applied.
+  `state.index_shipment_chain` names the commit whose first-parent chain this deployment
+  keeps, without the chain: while the row names `git_head`, the worker resolves the
+  entry's history bound from that chain on every pass
+  ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
+  The index is never stale by age
+  ([freshness](../features/code-index/freshness.md#the-mirrors-own-age)).
+- `code.paths_status` for one batch: the parts stored and missing, `paths_applied`, and
+  the `error` of a failed one.
+- An indexer that has stopped shipping does not show here. Watch the indexer instance.
+
+| Failure                                                                | What it leaves                                                          | Fix                                                                                                    |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The indexer's build, extractor stamps, repository or settings differ   | the upload is refused with both values; the index stays at the last one | run the indexer instance at this deployment's build with the same entry settings, then ship a snapshot |
+| A delta does not follow the indexed commit                             | the batch fails; nothing of it is applied                               | ship a complete snapshot                                                                               |
+| A batch fails half way (a line that is no record, a part that is gone) | its applied rounds stay, and `state.index_shipment_unfinished` names it | ship a complete snapshot, which converges the index                                                    |
+| A delta arrives while `index_shipment_unfinished` names another batch  | the delta fails ("was not applied to its end"); none of it is applied   | ship a complete snapshot                                                                               |
+| The embedding provider is down                                         | the batch applies with stub chunks, searchable lexically                | `code_embed_recovery` fills them once the provider answers                                             |
+| The entry is removed, or turned local, with batches pending            | the batches fail; an apply under way stops before its next round        | restore the entry, then ship a complete snapshot                                                       |
+| A batch completes after a later one of its namespace began to apply    | the batch fails; nothing of it is applied                               | ship it again                                                                                          |
+
+The first four are the `ingest` tier's record with kind `shipment`
+([when a tier fails](#when-a-tier-fails)); the last two are on the batch alone, in the
+`error` `code.paths_status` returns. Upgrade this deployment before the indexer instance
+([rollout](#rollout-and-shutdown)).
+
 ## Another branch
 
 A namespace follows one branch, and a branch is indexed only when an entry names it. Add
@@ -1757,11 +1828,25 @@ has a gold question set; it is never run in CI, whose embedder is fake
   `--embed` to request vector rebuilding in the same backfill. To keep the namespace
   unindexed, first retire the self-service entry or remove the operator entry from
   `LOOM_CODE_REPOS_JSON`.
+- **An index shipped by another instance.** A shipment applies only when its indexer
+  runs this deployment's build. Upgrade this deployment first, then the indexer
+  instance: in between, uploads are refused with `INDEXER_MISMATCH` and the index stays
+  at the last applied shipment. During this deployment's own rollout `code.paths_ingest`
+  answers 503 with a 30-second retry until every replica runs a build that has the
+  staging tables ([rolling upgrades](../architecture/rolling-upgrades.md), rule 306).
+  While a replica of an earlier build is live, `code_paths_apply` takes no batch either:
+  a ready batch waits (`pending` in `code.paths_status`; the worker's log says why), and
+  one whose apply has begun runs to its end. Before a rollback to such a build, stop the
+  apply and let the shipment under way end ([rollback](upgrades.md#rollback)).
 - **Writes during an erasure.** While an erasure that may reach a code namespace is
   unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
-  import and graph stats workers skip it and `code.refresh` answers `ERASURE_RUNNING`. The
+  import, graph stats and shipped-index apply workers skip it, and `code.refresh` and
+  `code.paths_ingest` answer `ERASURE_RUNNING`. A shipment's upload asks again under
+  its lease, right before it stores a row, since the second it began. The
   purge refuses with `OVERLOADED` while work begun before the erasure was recorded may
-  still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
+  still write the namespace: a live entry lock or `code.refresh` lease on it, a shipment
+  upload that is starting a batch in it, a part upload that may still land (for two
+  minutes after the record, in a namespace that holds a staged batch), or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
   too. On Loom Lite only the code workers its one process runs count, since no other
@@ -1810,6 +1895,16 @@ failed module beside a hold turns its record back to `file_refused`. A pass of o
 that is held whole builds nothing and writes the hold's record the same way. A `module`
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
+
+For an entry another Loom instance indexes, the `ingest` tier's record is the outcome
+of its last shipment. An upload refused because the indexer's build, extractor stamps,
+repository or settings differ, and a batch that fails in the apply, record kind
+`shipment` with Loom's own sentence as the error; the next batch that applies clears it.
+The upload writes its record under the lease a batch of the namespace is started under:
+one that finds the lease held is refused the same and leaves the record to the next, and
+one that finds the namespace erased since it began writes none. The fix is to run the
+indexer instance at this deployment's build with the same entry settings and ship a
+complete snapshot ([an index built by another Loom instance](#an-index-built-by-another-loom-instance)).
 
 The record is read where each reader already looks:
 

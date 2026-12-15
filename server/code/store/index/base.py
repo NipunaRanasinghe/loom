@@ -186,6 +186,26 @@ class CodeRepoBase:
             for r in rows
         }
 
+    async def state_rows(self, org: str, ns: str, keys: list[str]) -> IndexState:
+        """The namespace's rows of `keys` in one statement, as `all_state` gives them; a
+        key the namespace holds no row of is absent. For a reader that needs a few rows
+        as they stand at one moment, where two point reads could straddle a write."""
+        rows = await self._ch.query_all(
+            """
+            SELECT state_key, state_value, detail, updated_at
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"org": org, "ns": ns, "keys": keys},
+        )
+        return {
+            str(r["state_key"]): StateEntry(
+                value=r["state_value"], detail=r["detail"], updated_at=r["updated_at"]
+            )
+            for r in rows
+        }
+
     async def all_state_many(
         self, pairs: list[tuple[str, str]]
     ) -> dict[tuple[str, str], IndexState]:

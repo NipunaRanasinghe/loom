@@ -13,6 +13,7 @@ from typing import Any
 
 from server.code.api.models_navigation import CodeEnclosingInput, CodeEnclosingOutput
 from server.code.app.common import (
+    as_of_watch,
     index_as_of,
     repo_relative,
     require_code_intel,
@@ -100,6 +101,7 @@ async def handle_code_enclosing(
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
 
     parsed = [
         (repo_relative(m.group("path")), int(m.group("line")))
@@ -248,7 +250,7 @@ async def handle_code_enclosing(
         paths_indexed=len(set(by_path) | set(sections_by_path)),
         paths_total=len(paths),
         took_ms=took_ms,
-        as_of=await index_as_of(repo, org, ns),
+        as_of=await across.after(),
         bodies_returned=bodies_returned,
         bodies_elided=bodies_elided,
         tokens_returned=tokens + neighbour_tokens,

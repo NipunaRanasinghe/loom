@@ -11,6 +11,7 @@ repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -109,15 +110,31 @@ async def indexed_head(org: str, namespace: str) -> str:
 
 
 async def caught_up_heads(org: str, namespaces: Sequence[str]) -> dict[str, str]:
-    """Indexed heads that include the latest fetched tip of their branch."""
+    """Indexed heads that include the latest fetched tip of their branch. An entry
+    whose shipped index is half applied is not caught up: its head and tip name the
+    commit before, over rows of the shipment's commit (`shipment_unfinished`).
+
+    Another process applies a shipment and writes the row that names it, so a replica
+    that is behind that process must not answer for such an entry. When any namespace
+    asked is another Loom instance's to index, the read is sequentially consistent: the
+    one statement, for every namespace asked."""
     from server.code.app.common import mirror_fetch_overdue
     from server.code.app.index_status import published_clone_head
+    from server.code.domain.index.state import shipment_unfinished
+    from server.core.ch import sequential_reads
 
-    states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
+    cfgs = {ns: repo_for_namespace(org, ns) for ns in namespaces}
+    shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+    with sequential_reads() if shipped else contextlib.nullcontext():
+        states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
     caught_up = {}
     for (_, ns), state in states.items():
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None or mirror_fetch_overdue((state.get("clone_head") or {}).get("updated_at")):
+        cfg = cfgs.get(ns)
+        fetched = (state.get("clone_head") or {}).get("updated_at")
+        external = externally_indexed(cfg)
+        if cfg is None or mirror_fetch_overdue(fetched, external=external):
+            continue
+        if shipment_unfinished(state, external=external):
             continue
         tip = published_clone_head(state, cfg.git_branch)
         if tip and (state.get("git_head") or {}).get("value") == tip:

@@ -1,6 +1,7 @@
 """The key-diff of each ingest stage takes the rows a file should hold: records that
 carry the attributes a diff reads and no other, against the live rows an in-memory
-repository returns."""
+repository returns. In snapshot mode the records are the rows another Loom instance
+ships for the path, each at its own commit."""
 
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ from server.code.app.index import ingest_reconcile as reconcile
 from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunks, rewritten_chunks
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
+from server.code.domain.index import path_snapshot as fmt
 from server.code.store.index import build_row
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
@@ -315,3 +318,188 @@ def test_chunk_row_marks_a_failed_embedding_and_a_row_unembedded_by_design() -> 
     assert attempts(by_design) == (0, 0, UNEMBEDDED_BY_DESIGN)
     # no embedder: a stub, with no attempt made
     assert attempts(_chunk_row("c", [])) == (0, 0, "")
+
+
+# -- snapshot mode: the records are another instance's live rows of the path --------------
+
+
+class _FacetRepo(_Repo):
+    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_test_facets")
+        return self.live.get("code_test_facets", [])
+
+
+def _shipped_symbol(commit: str, **changes: Any) -> fmt.SymbolRecord:
+    columns = {"name": "f", "kind": "function", "signature": "()", "doc_comment": "Returns."}
+    span = {"start_line": 3, "end_line": 6, "indexed_commit": commit}
+    return fmt.SymbolRecord(qualified_name="DB::f", symbol_id="id-f", **(columns | span | changes))
+
+
+def _shipped_edge(commit: str, **changes: Any) -> fmt.EdgeRecord:
+    ends = {"from_symbol_id": "id-caller", "to_symbol_id": "id-f", "line": 4}
+    names = {"from_qualified_name": "DB::caller", "to_qualified_name": "DB::f"}
+    columns = ends | names | {"confidence": 0.5, "indexed_commit": commit} | changes
+    return fmt.EdgeRecord(edge_kind="calls", **columns).placed(PATH)
+
+
+def _shipped_miss(commit: str, **changes: Any) -> fmt.MissRecord:
+    site = {"callee_name": "helper", "line": 7, "from_symbol_id": "id-caller"}
+    text = {"from_qualified_name": "DB::caller", "call_text": "obj.helper"}
+    verdict = {"disposition": "ambiguous", "candidates": 2, "indexed_commit": commit}
+    return fmt.MissRecord(**(site | text | verdict | changes)).placed(PATH)
+
+
+def _shipped_guard(commit: str, **changes: Any) -> fmt.GuardRecord:
+    lists = {"guards": ["x > 0"], "guard_kinds": ["if"], "sites": [4], "site_callees": [7]}
+    columns = lists | {"site_guards": [[0]], "indexed_commit": commit} | changes
+    return fmt.GuardRecord(from_symbol_id="id-caller", **columns).placed(PATH)
+
+
+def _shipped_facet(commit: str, **changes: Any) -> fmt.FacetRecord:
+    columns = {"ordinal": 1, "line": 2, "confidence": 0.75, "indexed_commit": commit} | changes
+    return fmt.FacetRecord(facet_kind="tag", name="no-fasttest", **columns)
+
+
+async def _write_facets(repo: Any, *args: Any, **kw: Any) -> None:
+    *head, records, commit, _stats = args
+    await reconcile._reconcile_facets(
+        repo, *head, records, commit, table="code_test_facets", **kw
+    )
+
+
+# table -> (the diff, a record of the path at a commit, a change of a column the
+# built-in diff does not compare)
+_SHIPPED: dict[str, tuple[Any, Any, dict[str, Any]]] = {
+    "code_symbols": (reconcile.write_symbol_diff, _shipped_symbol, {"doc_comment": "Returns one."}),
+    "code_edges": (reconcile.write_edge_diff, _shipped_edge, {"confidence": 0.9}),
+    "code_call_sites_unresolved": (
+        reconcile.write_miss_diff,
+        _shipped_miss,
+        {"call_text": "self.helper"},
+    ),
+    "code_caller_guards": (reconcile.write_guard_diff, _shipped_guard, {}),
+    "code_test_facets": (_write_facets, _shipped_facet, {}),
+}
+# The commit of the pass that calls a diff. A snapshot's rows take their own.
+_PASS = "c" * 40
+
+
+@pytest.mark.parametrize("table", sorted(_SHIPPED))
+async def test_snapshot_mode_rewrites_a_row_whose_commit_differs(table: str) -> None:
+    write, record, other = _SHIPPED[table]
+    first = _FacetRepo()
+    await write(first, *FILE, [record(_OLD)], _PASS, _stats(), snapshot=True)
+    (live,) = _rows(first, table)
+    assert live["indexed_commit"] == _OLD, "the row takes its record's commit, not the pass's"
+    assert live["path"] == PATH and (live["org"], live["namespace"]) == (ORG, NS)
+
+    # the same record again: the row is kept, as bytes or text the store hands back
+    for stored in (_OLD, _OLD.encode()):
+        settled = _FacetRepo({table: [live | {"indexed_commit": stored}]})
+        await write(settled, *FILE, [record(_OLD)], _PASS, _stats(), snapshot=True)
+        assert settled.written() == {}, stored
+
+    # the instance that built the index wrote the row again at another commit
+    moved = _FacetRepo({table: [live]})
+    await write(moved, *FILE, [record(_NEW)], _PASS, _stats(), snapshot=True)
+    (rewritten,) = _rows(moved, table)
+    assert rewritten["tombstoned_at"] is None
+    assert _columns(rewritten) == _columns(live | {"indexed_commit": _NEW})
+    # an ingest of the file at that commit keeps the row: it compares what a parse yields
+    kept = _FacetRepo({table: [live]})
+    await write(kept, *FILE, [record(_NEW)], _NEW, _stats())
+    assert kept.written() == {}
+
+    # a column no parse-time diff compares: equal in a snapshot or written again
+    if other:
+        changed = _FacetRepo({table: [live]})
+        await write(changed, *FILE, [record(_OLD, **other)], _PASS, _stats(), snapshot=True)
+        (rewritten,) = _rows(changed, table)
+        assert _columns(rewritten) == _columns(live | other)
+
+    # a row the snapshot lacks is tombstoned
+    emptied = _FacetRepo({table: [live]})
+    await write(emptied, *FILE, [], _PASS, _stats(), snapshot=True)
+    (tombstone,) = _rows(emptied, table)
+    assert tombstone["tombstoned_at"] is not None and _columns(tombstone) == _columns(live)
+
+
+def test_snapshot_mode_moves_a_chunk_whose_commit_differs() -> None:
+    def live(chunk_id: str, commit: Any) -> dict[str, Any]:
+        span = {"start_line": 1, "end_line": 4, "kind": "function"}
+        return {"chunk_id": chunk_id, "indexed_commit": commit, "version": 1} | span
+
+    existing = [live("kept", _OLD), live("bytes", _OLD.encode()), live("rewritten", _OLD)]
+    spans = [(c, 1, 4, "function", ()) for c in ("kept", "bytes", "rewritten", "fresh")]
+    commits = [_OLD, _OLD, _NEW, _NEW]
+    diff = diff_chunks(existing, spans, _PASS, commits=commits)
+    # the span and the kind agree: only the commit says the row was written again
+    assert diff == ChunkDiff(new=[3], moved={"rewritten": _span(1, 4)}, gone=[])
+    # a span that moved takes its own commit, not the pass's
+    shifted = diff_chunks(existing, [("kept", 2, 5, "function", ())], _PASS, commits=[_OLD])
+    assert shifted.moved == {"kept": _span(2, 5) | {"indexed_commit": _OLD}}
+    assert shifted.gone == ["bytes", "rewritten"]
+    # without the commits the diff is the ingest's: a row at another commit is kept
+    assert diff_chunks(existing, spans[:3], _NEW) == ChunkDiff(new=[], moved={}, gone=[])
+
+
+async def test_snapshot_mode_tombstones_a_folder_inherited_facet_the_records_lack() -> None:
+    """The folder pass gives a file its folder's dialect at the folder confidence, and an
+    ingest keeps that row while the parse decides none. A snapshot holds the rows the
+    instance that built it has, that one among them or not: nothing is kept beside it."""
+    inherited = build_row(
+        "code_test_facets",
+        org=ORG,
+        namespace=NS,
+        path=PATH,
+        facet_kind=FACET_DIALECT,
+        name="clickhouse",
+        ordinal=0,
+        line=1,
+        confidence=CONF_FOLDER,
+        indexed_commit=_OLD,
+    )
+    ingest = _FacetRepo({"code_test_facets": [inherited]})
+    facets = {"table": "code_test_facets"}
+    assert not await reconcile._reconcile_facets(ingest, *FILE, [], _NEW, **facets)
+    assert ingest.written() == {}
+
+    shipped = _FacetRepo({"code_test_facets": [inherited]})
+    assert await reconcile._reconcile_facets(shipped, *FILE, [], _PASS, **facets, snapshot=True)
+    (tombstone,) = _rows(shipped, "code_test_facets")
+    assert tombstone["tombstoned_at"] is not None and _columns(tombstone) == _columns(inherited)
+
+    # the snapshot holds the row: kept as it is
+    record = fmt.FacetRecord(
+        facet_kind=FACET_DIALECT, name="clickhouse", line=1, confidence=CONF_FOLDER
+    ).model_copy(update={"indexed_commit": _OLD})
+    held = _FacetRepo({"code_test_facets": [inherited]})
+    assert not await reconcile._reconcile_facets(
+        held, *FILE, [record], _PASS, **facets, snapshot=True
+    )
+
+
+async def test_a_symbol_another_path_of_the_round_holds_is_not_tombstoned() -> None:
+    """A symbol's key has no path. A function that moved to another file of the same round
+    is that file's row: the file that lost it leaves the key alone."""
+    stayed, moved = _shipped_symbol(_OLD), _shipped_symbol(_OLD, name="g")
+    moved = moved.model_copy(update={"qualified_name": "DB::g", "symbol_id": "id-g"})
+    first = _Repo()
+    await reconcile.write_symbol_diff(first, *FILE, [stayed, moved], _PASS, _stats(), snapshot=True)
+    live = _rows(first, "code_symbols")
+
+    # the snapshot of this path no longer holds `g`; another snapshot of the round does
+    repo, stats = _Repo({"code_symbols": live}), _stats()
+    elsewhere = frozenset({("DB::g", "id-g")})
+    wrote = await reconcile.write_symbol_diff(
+        repo, *FILE, [stayed], _PASS, stats, snapshot=True, held_elsewhere=elsewhere
+    )
+    assert not wrote and repo.written() == {}
+    assert (stats.symbols_tombstoned, stats.symbol_names_removed) == (0, [])
+
+    # no other path holds it: it left the repository
+    repo, stats = _Repo({"code_symbols": live}), _stats()
+    assert await reconcile.write_symbol_diff(repo, *FILE, [stayed], _PASS, stats, snapshot=True)
+    (tombstone,) = _rows(repo, "code_symbols")
+    assert tombstone["symbol_id"] == "id-g" and tombstone["tombstoned_at"] is not None
+    assert stats.symbol_names_removed == ["g"] and stats.symbols_tombstoned_ids == ["id-g"]

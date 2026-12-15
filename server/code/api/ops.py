@@ -67,6 +67,12 @@ from server.code.api.models_navigation import (
     CodeTraceOutput,
 )
 from server.code.api.models_outcome import CodeOutcomeInput, CodeOutcomeOutput
+from server.code.api.models_paths import (
+    CodePathsIngestInput,
+    CodePathsIngestOutput,
+    CodePathsStatusInput,
+    CodePathsStatusOutput,
+)
 from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
@@ -172,6 +178,7 @@ from server.code.app.ingest import (
 )
 from server.code.app.outcome import handle_code_outcome
 from server.code.app.path_guards import handle_code_path_guards
+from server.code.app.paths_ingest import handle_code_paths_ingest, handle_code_paths_status
 from server.code.app.pr_check import handle_code_pr_check
 from server.code.app.read import handle_code_read
 from server.code.app.repo_admin import (
@@ -717,6 +724,25 @@ OPERATIONS: list[Operation] = [
         input_model=CodeScipStatusInput,
         output_model=CodeScipStatusOutput,
         handler=handle_code_scip_status,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    ),
+    Operation(
+        name="code.paths_ingest",
+        maturity="experimental",
+        input_model=CodePathsIngestInput,
+        output_model=CodePathsIngestOutput,
+        handler=handle_code_paths_ingest,
+        idempotent=True,  # the same part again changes nothing
+        required_role=Role.WRITER,
+        audit=True,
+    ),
+    Operation(
+        name="code.paths_status",
+        maturity="experimental",
+        input_model=CodePathsStatusInput,
+        output_model=CodePathsStatusOutput,
+        handler=handle_code_paths_status,
         idempotent=True,
         required_role=Role.VIEWER,
     ),

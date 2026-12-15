@@ -16,10 +16,16 @@ from server.code.app.common import (
 )
 from server.code.app.index.pass_stream import SLICE_KEY
 from server.code.app.index_status import published_clone_head
-from server.code.domain.index.repos import RepoConfig, repo_for_namespace
-from server.code.domain.index.state import STAGE_KEY, IndexState
+from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    STAGE_KEY,
+    IndexState,
+    shipment_unfinished,
+)
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.ch import sequential_reads
 from server.embedding.embedder import get_embedder
 from server.memory.domain.decision_extract import governs
 from server.operations.base import Role
@@ -74,12 +80,13 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
         result.note = "no repository index configured for this namespace"
         return
     repo = CodeRepo()
-    state = await repo.all_state(org, ns)
+    state = await _publication(repo, org, ns, cfg)
     head = str((state.get("git_head") or {}).get("value") or "")
     if not head:
         result.note = "code index has no published commit"
         return
-    if _settled_head(state, cfg) != head:
+    settled = _settled(state, cfg)
+    if settled[0] != head:
         result.status, result.note = "deferred", "code index publication is incomplete"
         return
     embedder = get_embedder()
@@ -121,7 +128,7 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
     for unit in units:
         if candidate := _ground(unit, current.get((unit.path, unit.unit_id))):
             result.candidates.append(candidate)
-    if _settled_head(await repo.all_state(org, ns), cfg) != head:
+    if _settled(await _publication(repo, org, ns, cfg), cfg) != settled:
         result.candidates.clear()
         result.status, result.note = "deferred", "code index changed during discovery"
         return
@@ -140,19 +147,43 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
         result.status, result.note = "abstained", "no code candidates returned"
 
 
+async def _publication(repo: CodeRepo, org: str, ns: str, cfg: RepoConfig) -> IndexState:
+    """The entry's publication rows as they are now. For an entry another Loom instance
+    indexes the read is sequentially consistent: another process applies its shipments,
+    and the row that names an unfinished one is written right before that shipment's
+    first row of the index."""
+    if not externally_indexed(cfg):
+        return await repo.all_state(org, ns)
+    with sequential_reads():
+        return await repo.all_state(org, ns)
+
+
 def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
-    """A completed index at its fetched branch tip, from uncached publication rows."""
+    """A completed index at its fetched branch tip, from uncached publication rows; ''
+    when the index is not that. A shipped index that is half applied is not: its head
+    and its published tip still name the commit before, over rows of the shipment's
+    commit (`shipment_unfinished`)."""
     head = str((state.get("git_head") or {}).get("value") or "")
     clone = state.get("clone_head") or {}
+    external = externally_indexed(cfg)
     if (
         published_clone_head(state, cfg.git_branch) != head
         or (state.get(SLICE_KEY) or {}).get("value")
         or (state.get(STAGE_KEY) or {}).get("value", "") not in ("", "ready")
-        or mirror_fetch_overdue(clone.get("updated_at"))
+        or mirror_fetch_overdue(clone.get("updated_at"), external=external)
         or failing_tiers(state, cfg, ingest_lag=0)
+        or shipment_unfinished(state, external=external)
     ):
         return ""
     return head
+
+
+def _settled(state: IndexState, cfg: RepoConfig) -> tuple[str, str]:
+    """(`_settled_head`, the shipment the entry applied last), which a discovery compares
+    before its reads and after them. A shipment that begins and ends in between is not
+    unfinished at either read. It names itself as the last one applied, and a complete
+    snapshot of the head's own commit leaves the head where it was."""
+    return _settled_head(state, cfg), str((state.get(SHIPMENT_KEY) or {}).get("value") or "")
 
 
 def _ground(unit: CodeUnit, row: dict[str, Any] | None) -> CodeCandidate | None:

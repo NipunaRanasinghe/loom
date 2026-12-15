@@ -74,7 +74,8 @@ class CodeMapOutput(BaseModel):
     map: str
     # Estimated tokens of `map`.
     tokens_used: int
-    # The fast-tier watermark (`git_head`) the map reflects; '' before the first pass.
+    # The fast-tier watermark (`git_head`) the map reflects; '' before the first pass, and
+    # while a shipped index is half applied: the map then holds rows of two commits.
     commit_sha: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

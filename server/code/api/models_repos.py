@@ -118,7 +118,9 @@ class CodeRepoSummary(ProjectedRow):
     default_branch: str = ""
     git_head: str = ""
     clone_head: str = ""
-    clone_fetched_at: str = ""  # The mirror's last fetch
+    # The mirror's last fetch; for an entry another Loom instance indexes, when its last
+    # shipment was applied.
+    clone_fetched_at: str = ""
     fetch_overdue: bool = False  # As code.index_status reports it
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier

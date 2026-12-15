@@ -56,6 +56,8 @@ module ClickHouse
         "code.outcome" => OpSpec.new("code.outcome", "code", "outcome", true, false, "viewer", "stable", %w[org namespace agent user_id consumer trace_run_id action targets source tokens_saved spans reason].freeze, %w[action].freeze),
         "code.outline" => OpSpec.new("code.outline", "code", "outline", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer path kinds token_budget].freeze, %w[path].freeze),
         "code.path_guards" => OpSpec.new("code.path_guards", "code", "path_guards", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer from_symbol to_symbol mentions depth].freeze, %w[from_symbol to_symbol].freeze),
+        "code.paths_ingest" => OpSpec.new("code.paths_ingest", "code", "paths_ingest", true, false, "writer", "experimental", %w[org namespace agent user_id consumer batch_id seq header payload].freeze, %w[batch_id seq payload].freeze),
+        "code.paths_status" => OpSpec.new("code.paths_status", "code", "paths_status", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer batch_id].freeze, %w[batch_id].freeze),
         "code.pr_check" => OpSpec.new("code.pr_check", "code", "pr_check", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer title body paths symbols issues pr_number top_k].freeze, [].freeze),
         "code.read" => OpSpec.new("code.read", "code", "read", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer ranges path start_line end_line prefix token_budget count_only].freeze, [].freeze),
         "code.recent_commits" => OpSpec.new("code.recent_commits", "code", "recent_commits", true, true, "viewer", "stable", %w[org namespace agent user_id consumer limit].freeze, [].freeze),
@@ -879,6 +881,18 @@ module ClickHouse
         # Required: from_symbol, to_symbol.
         def path_guards(body = nil, request_options: nil, **fields)
           call_op("code.path_guards", body, fields, request_options)
+        end
+
+        # `code.paths_ingest` (writer, Idempotency-Key, experimental).
+        # Required: batch_id, seq, payload.
+        def paths_ingest(body = nil, request_options: nil, **fields)
+          call_op("code.paths_ingest", body, fields, request_options)
+        end
+
+        # `code.paths_status` (viewer, read-only, experimental).
+        # Required: batch_id.
+        def paths_status(body = nil, request_options: nil, **fields)
+          call_op("code.paths_status", body, fields, request_options)
         end
 
         # `code.pr_check` (viewer, read-only, experimental).

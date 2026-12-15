@@ -29,6 +29,7 @@ from server.operations.registry import ALL_OPERATIONS
 _WRITES = {
     "code.refresh",
     "code.scip_ingest",
+    "code.paths_ingest",
     "code.reindex",
     "code.calibrate",
     "code.outcome",

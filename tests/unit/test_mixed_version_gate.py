@@ -913,6 +913,81 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
     assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
     assert sent["json"] == {"objects": []}
     assert sent["headers"] == {"Authorization": "Bearer token"}
+    # a call for another org carries that org's token
+    assert scenario.refusal("N", "code.paths_ingest", {}, "other") == read
+    assert sent["headers"] == {"Authorization": "Bearer other"}
+
+
+@pytest.mark.parametrize(
+    ("carried", "answers", "asked", "failures"),
+    [
+        pytest.param(False, {}, 2, 0, id="older"),
+        pytest.param(True, {}, 0, 0, id="base-carries-the-tables"),
+        pytest.param(False, {"N": (200, None)}, 2, 1, id="stored"),
+        pytest.param(False, {"N": (503, 1)}, 2, 1, id="busy"),
+        pytest.param(False, {"N": (422, None)}, 2, 1, id="apply-off"),
+        pytest.param(False, {"N": (404, None)}, 2, 1, id="no-entry"),
+        pytest.param(False, {"N-1": (503, 30)}, 2, 1, id="base-knows-the-op"),
+    ],
+)
+def test_n_refuses_a_shipped_index_while_a_base_build_without_the_tables_serves(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    answers: dict[str, tuple[int, int | None]],
+    asked: int,
+    failures: int,
+) -> None:
+    """Fails when N stores a part of a shipped index beside a replica of N-1, when its
+    refusal is not the 30-second one (a head build without the entry answers 404, one
+    with the apply off 422), or when the check runs against a base build that carries
+    the staging tables."""
+    from types import SimpleNamespace
+
+    from server.core.paths import REPO_ROOT
+
+    (staging,) = (REPO_ROOT / "schemas" / "migrations").glob("*_code_paths_staging.sql")
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in ("156_instance_transfers.sql", *([staging.name] if carried else [])):
+        (migrations / name).write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures = []
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token of {org}/{ns}")
+    sent: list[tuple[str, str, dict[str, object], str | None]] = []
+
+    def refusal(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> tuple[int, int | None]:
+        sent.append((build, op, body, token))
+        return {"N": (503, 30), "N-1": (404, None), **answers}[build]
+
+    scenario.refusal = refusal  # type: ignore[method-assign]
+    scenario.shipments_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [build for build, *_ in sent] == ["N", "N-1"][:asked]
+    for _, op, body, token in sent:
+        assert op == "code.paths_ingest" and token == "token of mixed-shipped/code-shipped"
+        assert (body["org"], body["namespace"], body["seq"]) == ("mixed-shipped", "code-shipped", 0)
+
+
+def test_the_head_build_alone_is_configured_to_take_a_shipped_index(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the part the gate sends names another entry than the head build holds,
+    or when the base build is given the entry: a build that does not read `indexer`
+    clones its remote."""
+    import json
+
+    monkeypatch.setattr(mixed_version, "_free_port", lambda: 18123)
+    head = mixed_version.Server("head", tmp_path, 0, tmp_path, mixed_version.SHIPPED_ENV)
+    base = mixed_version.Server("base", tmp_path, 0, tmp_path)
+    (entry,) = json.loads(head.env()["LOOM_CODE_REPOS_JSON"])
+    assert {k: entry[k] for k in mixed_version.SHIPPED} == mixed_version.SHIPPED
+    assert entry["indexer"] == "external"
+    assert head.env()["LOOM_CODE_PATHS_APPLY_ENABLED"] == "true"
+    assert not {"LOOM_CODE_REPOS_JSON", "LOOM_CODE_PATHS_APPLY_ENABLED"} & set(base.env())
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
@@ -988,7 +1063,7 @@ def test_the_base_build_boots_first_unless_head_is_to_create_the_schema(
     events: list[str] = []
 
     class Build:
-        def __init__(self, name: str, tree, _ch_port: int, _logs) -> None:
+        def __init__(self, name: str, tree, _ch_port: int, _logs, _extra=None) -> None:
             self.name, self.tree = name, tree
 
         def start(self) -> None:

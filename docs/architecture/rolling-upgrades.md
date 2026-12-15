@@ -5886,6 +5886,35 @@ full stop covers it.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
+306. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+     `loom.code_paths_batches` and `loom.code_paths_parts`, migration
+     `248_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     operations as unknown, reads and writes neither table and has no worker that
+     applies a batch. Its ingest pass and tier workers treat an entry another Loom
+     instance indexes as their own (rule 152) and write the state the apply writes, and
+     its answers do not say that a shipment is half applied. So while any live replica's
+     schema version is below 248, or no heartbeat has been read, N refuses
+     `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
+     fleet is on N. The apply worker asks the same check before it takes a batch,
+     because a replica of N-1 can join after a batch was staged, as in a rollback: a
+     ready batch then stays ready, and none is failed. A batch whose apply has begun is
+     carried to its end all the same: held at its cursor it would leave rows of two
+     commits under the replica that cannot say so. Before a rollback, set
+     `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which stops the worker and
+     refuses uploads, and roll back once no shipment is unfinished: the state key
+     `index_shipment_unfinished` is empty for every such entry (`code.index_status`
+     shows it). While it names a batch, turn the setting on again until
+     `code.paths_status` says `applied` for that batch, after a complete snapshot when
+     it says `failed`. N-1's erasure purges both tables, which it finds in the live
+     schema. After a rollback pending batches are not applied and expire; the index
+     stays at the last applied shipment, and N-1's workers take the entry over as rule
+     152 says
+     ([a shipped index](code-index-architecture.md#an-index-shipped-by-another-instance),
+     the [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_paths_ingest.py` and the mixed-version gate check the refusal
+     while N-1 lacks the migration, and `tests/unit/test_code_paths_apply.py` checks
+     that the worker takes no batch then and finishes one it has begun.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -5950,6 +5979,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build without the column serves the item with neither field, and one with it
   answers as this build does (`review_without_revision_across`, rule 196; skipped where
   the base build has no stewardship ops);
+- while a base build without the staging tables serves, this build, configured with an
+  entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 306);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

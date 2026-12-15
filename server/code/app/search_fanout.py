@@ -48,6 +48,9 @@ SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 MAX_NAMESPACES = 8
 INTERLEAVE = "rank"
 _RISK_ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "abstain": 3}
+# The fields of a namespace's `as_of` block its fan-out disclosure carries, each when
+# the block has it: an empty block (unknown freshness) adds none.
+FRESHNESS = ("stale", "status", "stale_reason")
 
 # (output, wall ms) per namespace that answered inside the deadline
 Answered = dict[str, tuple["CodeSearchOutput", int]]
@@ -312,6 +315,10 @@ def _merge_work(
 def _disclosure(
     answered: Answered, namespaces: list[str], dropped: list[str], *, timeout_ms: int, group: str
 ) -> dict[str, Any]:
+    """What each namespace that answered returned, beside the lead's `as_of`. Its rows
+    are of its own index, so its entry carries that namespace's freshness as its own
+    block has it (`FRESHNESS`), made across its own reads: a namespace read while a
+    shipment was applied says stale here, whatever the lead's block says."""
     per: dict[str, Any] = {}
     for ns in namespaces:
         if ns not in answered:
@@ -324,6 +331,7 @@ def _disclosure(
             "route": out.route,
             "commit": str(out.as_of.get("commit") or ""),
             "trace_run_id": out.trace_run_id,
+            **{key: out.as_of[key] for key in FRESHNESS if key in out.as_of},
         }
     return {
         "namespaces": list(namespaces),

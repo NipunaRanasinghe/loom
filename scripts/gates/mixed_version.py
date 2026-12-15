@@ -54,6 +54,9 @@ Then it writes from each build and reads from the other, and checks:
   `rewritten_since_review` is false; a base build that does not know the column serves
   the item with neither field, and one that knows it answers as N does (skipped where
   N-1 has no stewardship ops);
+- while N-1 serves, N refuses a part of a shipped index (`code.paths_ingest`) with a
+  503 and a 30-second retry, and N-1 answers the op as 404 (skipped where N-1 carries
+  the staging tables);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -172,6 +175,16 @@ LINK_WAIT_S = 30.0
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
 OVERRIDE_WAIT_S = 15.0
+# The entry another Loom instance indexes, and what configures the head build to take a
+# shipped index for it. The base build is not given the entry: a build that does not
+# read `indexer` clones the entry's remote.
+SHIPPED = {"org": "mixed-shipped", "namespace": "code-shipped"}
+SHIPPED_ENV = {
+    "LOOM_CODE_PATHS_APPLY_ENABLED": "true",
+    "LOOM_CODE_REPOS_JSON": json.dumps(
+        [{**SHIPPED, "repo": "gate/shipped", "indexer": "external"}]
+    ),
+}
 
 
 _PORTS: list[int] = []
@@ -316,8 +329,11 @@ def base_tree(rev: str, into: Path) -> Path:
 class Server:
     """One Loom process of one build; `restart` keeps its port."""
 
-    def __init__(self, name: str, tree: Path, ch_port: int, logs: Path) -> None:
+    def __init__(
+        self, name: str, tree: Path, ch_port: int, logs: Path, extra: dict[str, str] | None = None
+    ) -> None:
         self.name, self.tree, self.ch_port = name, tree, ch_port
+        self.extra = dict(extra or {})  # settings of this process alone
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.log = logs / f"{name}.log"
@@ -349,6 +365,7 @@ class Server:
         )
         if self.workers != "off":
             env["LOOM_DEPLOYMENT"] = "1"  # one shared lease, not one per instance label
+        env.update(self.extra)
         return env
 
     def start(self) -> None:
@@ -534,6 +551,7 @@ class Scenario:
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
         self.review_without_revision_across()
+        self.shipments_wait_for_the_fleet()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -1146,12 +1164,14 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
+    def refusal(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, Any]:
         """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={"Authorization": f"Bearer {token or self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
         with contextlib.suppress(ValueError, AttributeError, KeyError):
@@ -1346,6 +1366,27 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers a review stored without a revision")
+
+    def shipments_wait_for_the_fleet(self) -> None:
+        """What N refuses of a shipped index while a replica of N-1 serves. N-1 has no
+        worker that applies one, and its ingest pass and tier workers index the entry
+        themselves and write the state the apply writes. So N answers a part 503 with
+        a 30-second retry before it stores a row, and N-1 answers the op it does not
+        have as 404. A base build that carries the staging tables is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_code_paths_staging.sql")):
+            print("  skip  code.paths_ingest: N-1 has the staging tables")
+            return
+        token = mint(SHIPPED["org"], SHIPPED["namespace"])
+        part = {**SHIPPED, "batch_id": str(uuid.uuid4()), "seq": 0, "payload": "-"}
+        self.check(
+            self.refusal("N", "code.paths_ingest", part, token) == (503, 30),
+            "N refuses a part of a shipped index with a 503 and a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", "code.paths_ingest", part, token)[0] == 404,
+            "N-1 answers a part of a shipped index, an op it does not have, as 404",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
@@ -2341,7 +2382,7 @@ def main(argv: list[str] | None = None) -> int:
         with clickhouse(args.keep) as ch_port:
             try:
                 old = Server("base", base_tree(base, work / "base"), ch_port, work)
-                new = Server("head", ROOT, ch_port, work)
+                new = Server("head", ROOT, ch_port, work, SHIPPED_ENV)
                 nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
                 servers += [old, new, nxt]
                 print(f"next carries {add_noop_migration(nxt.tree)}")

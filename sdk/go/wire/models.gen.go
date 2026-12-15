@@ -2470,6 +2470,60 @@ type CodePathGuardsOutput struct {
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
 }
 
+// CodePathsIngestInput is the request to code.paths_ingest.
+type CodePathsIngestInput struct {
+	Org       *string               `json:"org,omitempty"`
+	Namespace *string               `json:"namespace,omitempty"`
+	Agent     *string               `json:"agent,omitempty"`
+	UserID    *string               `json:"user_id,omitempty"`
+	Consumer  *string               `json:"consumer,omitempty"`
+	BatchID   string                `json:"batch_id"`
+	Seq       int64                 `json:"seq"`
+	Header    Optional[PathsHeader] `json:"header,omitempty"`
+	Payload   string                `json:"payload"`
+}
+
+// CodePathsIngestOutput is the response from code.paths_ingest.
+type CodePathsIngestOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	BatchID       string             `json:"batch_id"`
+	PartsReceived int64              `json:"parts_received"`
+	TotalParts    int64              `json:"total_parts"`
+	Complete      bool               `json:"complete"`
+}
+
+// CodePathsStatusInput is the request to code.paths_status.
+type CodePathsStatusInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	Consumer  *string `json:"consumer,omitempty"`
+	BatchID   string  `json:"batch_id"`
+}
+
+// CodePathsStatusOutput is the response from code.paths_status.
+type CodePathsStatusOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	BatchID       string             `json:"batch_id"`
+	Status        string             `json:"status"`
+	PartsReceived int64              `json:"parts_received"`
+	TotalParts    int64              `json:"total_parts"`
+	MissingParts  *[]int64           `json:"missing_parts,omitempty"`
+	Paths         *int64             `json:"paths,omitempty"`
+	PathsApplied  *int64             `json:"paths_applied,omitempty"`
+	Error         *string            `json:"error,omitempty"`
+	CommitSHA     *string            `json:"commit_sha,omitempty"`
+	AppliedAt     *string            `json:"applied_at,omitempty"`
+	GitHead       *string            `json:"git_head,omitempty"`
+}
+
 // CodePrCheckInput is the request to code.pr_check.
 type CodePrCheckInput struct {
 	Org       *string   `json:"org,omitempty"`
@@ -16104,6 +16158,24 @@ type PathEdge struct {
 	CoOccur   int64            `json:"co_occur"`
 	ValidFrom Optional[string] `json:"valid_from,omitempty"`
 	ValidTo   Optional[string] `json:"valid_to,omitempty"`
+}
+
+// PathsHeader is a model used by Loom operations.
+type PathsHeader struct {
+	FormatVersion  int64              `json:"format_version"`
+	CommitSHA      string             `json:"commit_sha"`
+	BaseSHA        *string            `json:"base_sha,omitempty"`
+	Complete       *bool              `json:"complete,omitempty"`
+	TotalParts     int64              `json:"total_parts"`
+	Paths          int64              `json:"paths"`
+	Build          string             `json:"build"`
+	ExtractorStamp string             `json:"extractor_stamp"`
+	StageStamps    map[string]string  `json:"stage_stamps"`
+	LanguageStamps map[string]string  `json:"language_stamps"`
+	Shape          map[string]string  `json:"shape"`
+	RemoteHead     *string            `json:"remote_head,omitempty"`
+	Ahead          *int64             `json:"ahead,omitempty"`
+	Chain          *[]json.RawMessage `json:"chain,omitempty"`
 }
 
 // PendingForMeEntry is a model used by Loom operations.

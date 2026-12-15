@@ -366,8 +366,9 @@ class CodeGrepOutput(_LessonsOut):
     # verdict: present | absent | unknown, path, start_line, end_line, tier: "",
     # files_total, indexed_commit, index_status, ms, reason}. `absent` only when the
     # namespace answered with an index behind it; `unknown` names why in `reason`
-    # (deadline | error:<code> | no_index | not_covered). `summary` = {present, absent,
-    # unknown} lists. Both off the wire otherwise.
+    # (deadline | error:<code> | no_index | not_covered | partial:<cut> |
+    # shipment_unfinished). `summary` = {present, absent, unknown} lists. Both off the
+    # wire otherwise.
     presence: list[dict[str, Any]] = Field(default_factory=list)
     # mode=presence: {present, absent, unknown}, each the namespaces with that verdict.
     summary: dict[str, list[str]] = Field(default_factory=dict)

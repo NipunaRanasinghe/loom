@@ -120,8 +120,6 @@
 "setting:code_search_pr_leg_pool" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_search_pr_leg_units_per_file" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_search_rerank_excerpt_chars" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_shell_chunk_target_chars" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_sql_chunk_target_chars" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_status_building_counts_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_status_ledger_passes_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_status_recent_commits_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }

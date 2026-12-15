@@ -80,6 +80,12 @@ async def _scip(refused: list[str], ch: _CH) -> None:
     await ScipStagingMixin(ch).pending_scip_batches(refused=refused)  # type: ignore[arg-type]
 
 
+async def _paths(refused: list[str], ch: _CH) -> None:
+    from server.code.store.index.paths_staging import PathsStagingMixin
+
+    await PathsStagingMixin(ch).pending_paths_batches(refused=refused)  # type: ignore[arg-type]
+
+
 async def _gaps(refused: list[str], ch: _CH) -> None:
     from server.knowledge.store import gaps
 
@@ -99,6 +105,7 @@ READS = [
     _transfers,
     _extraction,
     _scip,
+    _paths,
     _gaps,
     _query_history,
 ]

@@ -79,6 +79,10 @@ EXEMPT: dict[str, str] = {
     "loom.qa_rollup_days": _TRACKER,
     "loom.qa_test_daily": _TRACKER,
     "loom.code_backport_gaps": _CODE,
+    "loom.code_paths_batches": (
+        "a shipped index's ledger row: commits, counts and a header of stamps and settings; "
+        "its parts hold the content, and the census reads them"
+    ),
     "loom.erasure_reversals": "records an erasure; holds no content",
     "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",

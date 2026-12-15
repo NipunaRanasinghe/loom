@@ -8,7 +8,8 @@ This is the fleet tier for the served response: the shape of the query-embedding
 applied one level up.
 
   key      sha256 over every request field that shapes the result plus the
-           embedding model, the effective reranker and the thresholds the search
+           embedding model, the effective reranker, the shipment an entry another
+           Loom instance indexes applied last, and the thresholds the search
            applies (`resolve_code_thresholds`: a `code.calibrate`, or a sibling
            branch's, moves them, and the explanation, the abstain verdict and
            the confidence the memo replays were computed with them), named at the
@@ -117,7 +118,13 @@ def key_for(
     token_budget: int,
     recent_dirs: list[str],
     thresholds: tuple[float, float, float],
+    shipment: str = "",
 ) -> str:
+    """`shipment`: the shipment an entry another Loom instance indexes had applied last
+    when the search began ('' for any other entry, and before its first). A memo is
+    then found only until the next shipment ends: one computed before a shipment, or
+    while it was half applied, is not replayed for the index after it, whose head may
+    be the same commit."""
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
     parts["query"] = " ".join(str(parts["query"]).split())
     # `llm_legs="none"` is another pool; auto / unset keep the key
@@ -126,6 +133,8 @@ def key_for(
     # An LLM-free read also drops query expansion and the default rerank: its own pool
     if reads_llm_free():
         parts["llm_free"] = True
+    if shipment:
+        parts["shipment"] = shipment
     parts.update(
         v=MEMO_VERSION,
         ranking=_ranking_fingerprint(),

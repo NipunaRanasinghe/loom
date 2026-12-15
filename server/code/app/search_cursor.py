@@ -312,18 +312,28 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
 
 
 def disclose(
-    as_of: dict[str, Any], *, page_commit: str, offset: int, fallback: str
+    as_of: dict[str, Any],
+    *,
+    page_commit: str,
+    offset: int,
+    fallback: str,
+    applied_since: bool = False,
 ) -> dict[str, Any]:
     """The current freshness block plus what a page discloses: the commit
     the pool was ranked at, whether the index moved past it, the offset
-    served, and the fallback reason when the pool could not be read."""
+    served, and the fallback reason when the pool could not be read.
+    `applied_since`: a shipped index was applied since the pool was ranked, which
+    moves the index past the pool whatever commit it ends at, so the page is stale also
+    when the pool holds no commit (a grep pool)."""
     current = dict(as_of or {})
     current["page_offset"] = int(offset)
     if page_commit:
         current["page_commit"] = page_commit
-        current["page_stale"] = bool(
+        current["page_stale"] = applied_since or bool(
             current.get("commit") and page_commit != str(current.get("commit"))
         )
+    elif applied_since:
+        current["page_stale"] = True
     if fallback:
         current["page_fallback"] = fallback
     return current
@@ -339,10 +349,16 @@ def search_pool_payload(
     pool: list[CodeUnit],
     calibration: dict[str, Any],
     degraded: list[str],
+    shipment: str | None = None,
 ) -> dict[str, Any]:
     """The pool row's payload. `degraded`: the first page's notes, which every later page
-    serves again, since the pool holds what that page's fallbacks left."""
+    serves again, since the pool holds what that page's fallbacks left. `shipment`: the
+    shipment an entry another Loom instance indexes had applied last when the pool's
+    search began, which a later page compares with the one applied by then; None for
+    any other entry, whose payload carries none."""
+    held = {} if shipment is None else {"shipment": shipment}
     return {
+        **held,
         "v": CURSOR_VERSION,
         "kind": "s",
         "query": query[:2000],

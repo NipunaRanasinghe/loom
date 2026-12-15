@@ -569,6 +569,18 @@ type CodePathGuardsInput = wire.CodePathGuardsInput
 // CodePathGuardsOutput is the response from code.path_guards.
 type CodePathGuardsOutput = wire.CodePathGuardsOutput
 
+// CodePathsIngestInput is the request to code.paths_ingest.
+type CodePathsIngestInput = wire.CodePathsIngestInput
+
+// CodePathsIngestOutput is the response from code.paths_ingest.
+type CodePathsIngestOutput = wire.CodePathsIngestOutput
+
+// CodePathsStatusInput is the request to code.paths_status.
+type CodePathsStatusInput = wire.CodePathsStatusInput
+
+// CodePathsStatusOutput is the response from code.paths_status.
+type CodePathsStatusOutput = wire.CodePathsStatusOutput
+
 // CodePrCheckInput is the request to code.pr_check.
 type CodePrCheckInput = wire.CodePrCheckInput
 
@@ -3938,6 +3950,9 @@ type PartOut = wire.PartOut
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
+// PathsHeader is a model used by Loom operations.
+type PathsHeader = wire.PathsHeader
+
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
 
@@ -6294,6 +6309,37 @@ func (s CodeService) PathGuards(ctx context.Context, in CodePathGuardsInput) (*C
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodePathGuardsOutput](s.client, ctx, "code.path_guards", in)
+}
+
+// PathsIngest calls code.paths_ingest.
+func (s CodeService) PathsIngest(ctx context.Context, in CodePathsIngestInput) (*CodePathsIngestOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodePathsIngestOutput](s.client, ctx, "code.paths_ingest", in)
+}
+
+// PathsStatus calls code.paths_status.
+// Use WithInput to supply additional request fields.
+func (s CodeService) PathsStatus(ctx context.Context, batchID string, opts ...Option[CodePathsStatusInput]) (*CodePathsStatusOutput, error) {
+	in := applyOptions(opts)
+	in.BatchID = batchID
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodePathsStatusOutput](s.client, ctx, "code.paths_status", in)
 }
 
 // PrCheck calls code.pr_check.
@@ -12767,6 +12813,8 @@ var operationPolicies = map[string]operationPolicy{
 	"code.outcome":                           {idempotent: true, readOnly: false},
 	"code.outline":                           {idempotent: true, readOnly: true},
 	"code.path_guards":                       {idempotent: true, readOnly: true},
+	"code.paths_ingest":                      {idempotent: true, readOnly: false},
+	"code.paths_status":                      {idempotent: true, readOnly: true},
 	"code.pr_check":                          {idempotent: true, readOnly: true},
 	"code.read":                              {idempotent: true, readOnly: true},
 	"code.recent_commits":                    {idempotent: true, readOnly: true},

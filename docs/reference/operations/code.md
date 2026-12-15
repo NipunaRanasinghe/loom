@@ -566,7 +566,7 @@ What the index holds per language and how far it reads each: a language's `tier`
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `as_of_commit` | `str` | git_head |
+| `as_of_commit` | `str` | git_head; "" also while a shipment is half applied to an entry another Loom instance indexes, whose rows are then of two commits |
 | `languages` | `list[CodeLanguageCoverage]` | One row per language, the most files first. |
 | `text_languages` | `list[CodeTextLanguage]` | Source languages present only as text rows, most files first. |
 | `tiers` | `list[CodeTierCoverage]` | Call-graph edge counts per tier. |
@@ -1147,7 +1147,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `last_refresh_detail` | `str` | The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field the caller left empty is left out. |
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
-| `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
+| `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer, and while an entry another Loom instance indexes has its first shipment half applied, when they are not known: the fields derived… |
 | `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
@@ -1186,7 +1186,7 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 | --- | --- | --- |
 | `map` | `str` | The repository map as Markdown: module cards and call-graph hubs, then the most-called symbols when the fan-in stats exist. |
 | `tokens_used` | `int` | Estimated tokens of `map`. |
-| `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass. |
+| `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass, and while a shipped index is half applied: the map then holds rows of two commits. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.outcome`
@@ -1280,6 +1280,60 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 | `named_at` | `list[str]` | The hops whose guards name `mentions`, as "path:line" — the places to read |
 | `visited_symbols` | `int` | Symbols the bounded call walk visited. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+
+## `code.paths_ingest`
+
+Accept one part of an index that another Loom instance built and ships for an entry.
+
+`POST /v1/code.paths_ingest` · MCP `loom_code_paths_ingest` where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · role `writer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `batch_id` | `str` | required | The UUID every part of one shipment is uploaded under. |
+| `seq` | `int` | required | This part's position in the batch, 0-based (`0 <= seq < header.total_parts`). |
+| `header` | `PathsHeader \| None` | `None` | What the shipment is: required on part 0, which starts the batch, and refused on every other part. |
+| `payload` | `str` | required | Base64 of one gzip member: a slice of the batch's JSON Lines body, at most 4,194,304 characters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `batch_id` | `str` | The batch this part was stored under, as sent. |
+| `parts_received` | `int` | Distinct parts of the batch stored so far. |
+| `total_parts` | `int` | The batch's part count, from its header. |
+| `complete` | `bool` | True once every part is stored; the apply worker then picks the batch up. |
+
+## `code.paths_status`
+
+Report a shipped index's batch: the parts stored and missing, and how far it is applied.
+
+`POST /v1/code.paths_status` · MCP `loom_code_paths_status` where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `batch_id` | `str` | required | The UUID the parts were uploaded under. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `batch_id` | `str` | The batch asked about. |
+| `status` | `str` | pending \| applied \| failed |
+| `parts_received` | `int` | Distinct parts of the batch stored so far. |
+| `total_parts` | `int` | The batch's part count, from its header. |
+| `missing_parts` | `list[int]` | The first 1000 part numbers not stored yet, ascending: what an uploader sends next. |
+| `paths` | `int` | Path records the batch holds, from its header. |
+| `paths_applied` | `int` | Path records applied so far. |
+| `error` | `str` | Why the apply failed, as Loom's own sentence or the failure's kind; '' unless `status` is failed. |
+| `commit_sha` | `str` | The commit the batch's rows are at. |
+| `applied_at` | `str` | When the apply worker applied the batch; '' until then. |
+| `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
 
 ## `code.pr_check`
 
@@ -1935,7 +1989,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `trace_run_id` | `str` | Id of the loom.code_search_trace row the server writes for this call. |
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
-| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
+| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id, stale, status, stale_reason}}, dropped: [ns...]}, and `repo_group` when the request named one. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |

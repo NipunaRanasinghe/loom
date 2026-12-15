@@ -28,6 +28,7 @@ TRANSIENT_TABLES = {
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
     "memory_exposures": "an access log of which rows a read served",
     "read_receipts": "which revision of an item a read served: identifiers and a hash",
+    "code_paths_parts": "the uploaded parts of a shipped index; the apply writes the index rows",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
@@ -303,6 +304,7 @@ def test_the_journal_files() -> None:
         "245_decision_sources.sql",
         "246_code_run_links.sql",
         "247_discussion_turns.sql",
+        "248_code_paths_staging.sql",
     ]
 
 

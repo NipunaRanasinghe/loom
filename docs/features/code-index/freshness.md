@@ -17,9 +17,9 @@ revision instead.
 | `branch`        | the branch the namespace tracks                                                                                                                      |
 | `indexed_at`    | when that commit landed                                                                                                                              |
 | `lag_commits`   | first-parent commits between `commit` and the mirror's fetched tip; `-1` unknown                                                                     |
-| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), or the mirror fetch is overdue                                                          |
+| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), the mirror fetch is overdue, or a shipped index is half applied or was while read       |
 | `status`        | `fresh` (at the tip), `behind` (under the stale threshold), `stale`, `unknown` (lag `-1`)                                                            |
-| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching                                                                  |
+| `stale_reason`  | `mirror_not_fetched`: the lag is counted against a mirror that stopped fetching; `shipment_unfinished`: a shipped index is, or was, half applied     |
 | `fetched_at`    | with `stale_reason`: when the mirror last fetched                                                                                                    |
 | `failing_tiers` | present while a tier is failing on the entry: `tier`, `kind`, `failing_since`, `failed_passes`, `fix`, and for a tier with a watermark `lag_commits` |
 
@@ -44,6 +44,51 @@ status ops report the mirror's age. Every pass that fetches records the time. An
 with no fetch on record (a backfill that nothing polls or refreshes) is overdue once its
 `git_head` is older than the same limit; `clone_fetched_at` and `fetched_at` are then
 empty.
+
+An entry another Loom instance indexes has no mirror here, and no host counts commits
+for it. Its `lag_commits` (`fast_tier_lag` in the status ops) is how far the remote tip
+was ahead of the indexed commit when its last shipment was built, and -1 (unknown) while
+the next shipment is half applied, `clone_head` is that
+tip, and `clone_fetched_at` is when the shipment was applied. It is never stale by age:
+`fetch_overdue` is always false, and `stale` turns true with that lag
+([repositories.md](repositories.md#operator-configured-repositories)). It is stale,
+too, with `stale_reason: shipment_unfinished`, from a shipment's first write to the
+index until that shipment is applied to its end, or for as long as one that failed part
+way is not replaced by a complete snapshot: rows of that shipment's commit are then live
+under `commit`. The block reads that state, the entry's head and its last shipment on
+every call, cached or not: once a shipment is applied to its end, the next answer of
+every replica is at that shipment's commit and carries its lag, also when the shipment
+was a complete snapshot of the commit the index was at.
+
+An answer reads its rows before it makes the block, so the same reason also covers a
+shipment that was applied while the answer was read. The answer reads the entry's
+shipment state before its first read of the index and again when it makes the block. It
+is stale, with `stale_reason: shipment_unfinished`, when either read names an unfinished
+shipment, or when the head or the shipment last applied differs between the two: a
+shipment that began after the first read, one that reached its end before the second,
+and one that did both inside the read. `commit` is the head as it is after the read. An
+answer never says fresh over rows that were read while a shipment was written, at the
+cost of one more small read for each answer of such an entry. An entry this deployment
+indexes itself reads nothing more. `code.verify_citations` also reads the base namespace
+of the one asked, for what the asked one does not resolve. Its block is the asked
+namespace's, and it is stale with the same reason when a shipment was applied to the
+base while the answer read it.
+
+A search over several namespaces (`code.search` with `namespaces`) searches each one on
+its own, and each search makes its block across its own reads. The answer's `as_of` is
+the lead namespace's: the first that returned results, else the first that answered.
+The block of every namespace that answered is under `fanout.per_namespace.<namespace>`:
+`commit`, and `stale`, `status` and `stale_reason` as that block has them. A result
+carries the `namespace` it came from; read its freshness there, not in `as_of`. A
+namespace read while a shipment was applied says stale there, with the reason, also
+when the lead's block is fresh.
+
+What a search keeps for a later call follows the same state. The search memo of such an
+entry is found only until its next shipment ends, and a continuation page says
+`page_stale` when a shipment was applied since its pool was ranked, whatever commit that
+shipment ended at and also when it ended while the page was read. So does what `code.ask` keeps: the abstain it caches for a question
+is found only until the next shipment ends, and an answer synthesized while a shipment
+was applied is not cached.
 
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than
@@ -92,6 +137,12 @@ A commit the fast tier has not reached answers as a commit the mirror does not h
 namespace says nothing about a commit outside its indexed head
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), so a poller
 reads `ready` and nothing else until it turns true.
+
+For an entry another Loom instance indexes, no commit is ready while a shipment is half
+applied: `waiting_on` names the shipment alone, and a coverage watch posts nothing until
+the shipment has reached its end. When such an entry's state cannot be read, the commit
+is not checked: `ready` is false and `waiting_on` says why, since the cached heads cannot
+say whether a shipment is half applied.
 
 ```python
 st = await agent.code.index_status(namespace="code-myrepo", commit=merge_sha, paths=pr_files)
@@ -239,6 +290,9 @@ error and `code.status` for one entry's lag; the lagging-tier runbook is in
   namespace until merged there; `code.grep mode=presence namespaces=[…]` checks several.
 - Open pull requests and your working tree are never in the index.
 - There is no push for "the index moved"; `code.coverage.watch` notifies per commit.
+- For an entry another Loom instance indexes, an indexer that has stopped shipping does
+  not show here: the lag stays what the last shipment carried. Watch the indexer
+  instance.
 
 ## Related
 

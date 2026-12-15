@@ -4,7 +4,8 @@ The ledger is filled from the forge up to now, whatever commit the index is at. 
 index of an older checkout (a release branch, a pinned deployment, a bisect checkout)
 therefore holds changes its code does not have. Each writer of `git_head` publishes the
 `history_until` state row for the head it indexed (the ingest pass, `loom code
-backfill`), as does the `code_graph_stats` pass before it mines co-change rows, and the
+backfill`, the apply of an index another Loom instance ships, from the chain its
+shipment carries), as does the `code_graph_stats` pass before it mines co-change rows, and the
 ledger reads that rank or link by history compare `merged_at` with it
 (`server.code.store.index.sql._head_bound`).
 
@@ -152,6 +153,23 @@ async def _write(cfg: Any, repo: Any, state: IndexState, head: str, until: str) 
     row = state.get(HISTORY_UNTIL_KEY) or {}
     if (row.get("value"), row.get("detail")) != (until, head):
         await repo.set_state(cfg.org, cfg.namespace, HISTORY_UNTIL_KEY, until, detail=head)
+
+
+async def publish_shipped(cfg: Any, repo: Any, chain: Sequence[tuple[str, int]]) -> None:
+    """Write the `history_until` row for the indexed head of an entry another Loom
+    instance indexes, from the first-parent `chain` its shipment carried (`(sha,
+    committer time)`, the head first): this deployment holds no mirror to read it from.
+    Nothing is written when there is no indexed head, no chain, or the chain is another
+    head's. Every call resolves the bound again, as `publish` does: the ledger can gain
+    the head's own change after the shipment was applied. Soft like `publish`: a failure
+    leaves the row of an earlier head, which the reads ignore."""
+    try:
+        state, head = await _indexed_head(cfg, repo)
+        if not head or not chain or chain[0][0] != head:
+            return
+        await _write(cfg, repo, state, head, str(await bound_of(cfg, repo, chain)))
+    except Exception as e:  # noqa: BLE001 — never fail an apply over an advisory row
+        logger.warning("history bound not published for %s: %s", cfg.namespace, e)
 
 
 async def publish(cfg: Any, repo: Any) -> None:

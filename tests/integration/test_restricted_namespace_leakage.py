@@ -40,6 +40,7 @@ _SKIP = {
     # writes / admin / feedback — the writer gate is covered by test_grants
     "code.refresh",
     "code.scip_ingest",
+    "code.paths_ingest",
     "code.reindex",
     "code.calibrate",
     "code.outcome",

@@ -151,6 +151,10 @@ def test_stored_index_errors_scip_errors_and_details_are_cut_on_read() -> None:
     assert shown("bootstrap_stage", reason) == '{"reason": "git clone failed"}'
     assert shown("last_refresh_at", reason) == reason
     assert shown("scip_commit", "b1f0c0de-batch") == "b1f0c0de-batch"  # as stored
+    # A shipment's chain is the apply's own record; the shipment row beside it is shown.
+    assert shown("index_shipment_chain", '[["c0ffee",1700000300]]') == ""
+    assert shown("index_shipment", '{"ahead": 2}') == '{"ahead": 2}'
+    assert shown("index_shipment_unfinished", "c0ffee") == "c0ffee"  # that batch's commit
 
 
 async def test_code_index_errors_cuts_a_row_an_older_build_wrote(monkeypatch) -> None:

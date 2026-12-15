@@ -15,6 +15,7 @@ from server.code.api.models_read import BundleBlock, CodeReadInput, CodeReadOutp
 from server.code.app.commit_cache import CommitCache
 from server.code.app.common import (
     answer_args,
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     schedule_code_trace,
@@ -115,8 +116,11 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
     route = "prefix_count" if count else "prefix_bundle"
     budget = bundle.budget_for(input.token_budget, mcp=invocation.declared("transport") == "mcp")
     repo, cfg = CodeRepo(), repo_for_namespace(org, ns)
+    # For an entry another Loom instance indexes, the block served is made again after
+    # the bundle's reads, across them (`as_of_watch`).
+    across = await as_of_watch(index_as_of, repo, org, ns)
     state, as_of, git_dir = await asyncio.gather(
-        repo.all_state(org, ns), index_as_of(repo, org, ns), present_dir(cfg)
+        repo.all_state(org, ns), across.after(), present_dir(cfg)
     )
     head = str((state.get("git_head") or {}).get("value") or "")
     if not head:
@@ -135,6 +139,8 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         "stamp": stamp,
         "read_cap": cap,  # which files a bundle reads, and so whether a count fits
         "indexed": list(scope_build.indexed),  # which files the scope holds
+        # a complete snapshot of the head's own commit leaves the head where it was
+        "shipment": across.applied or "",
     }
     if count:  # `fits` answers for this server's bundle, noted when it has no mirror
         parts["mirror"] = bool(git_dir)
@@ -161,6 +167,8 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         # budget. Noted here: `build` runs in the cache's fill task, whose context does not
         # reach this request.
         note_budget_shape(route if built else "")
+    if across.watch is not None:
+        as_of = await across.after()
     out = _output(payload, as_of)
     _check(out, budget)
     _trace(input, out, org, ns, prefix, budget, route, started, cached=not built)

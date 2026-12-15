@@ -487,3 +487,34 @@ async def test_a_failed_comparison_does_not_fail_the_pass(
     assert (await _pass()).errors == []
     counts, coverage_embedded = await _published(repo)
     assert counts["code_chunks_embedded"] == coverage_embedded == 3
+
+
+async def test_a_shipped_entry_s_counts_are_published_under_its_shipment_marks(
+    configured: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For an entry another Loom instance indexes, readers hold the key of the counts
+    with the entry's shipment marks: a drain publishes under that key. While a shipment
+    is half applied it publishes nothing, and the next idle pass after its end does."""
+    from types import SimpleNamespace
+
+    from server.code.domain.index import repos as repos_mod
+    from server.code.store.index import counts_fingerprint
+
+    shipped = SimpleNamespace(org=ORG, namespace=NS, indexer="external", embed_reuse_from="")
+    monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: shipped)
+    table = _Table(chunks=3, embedded=0)
+    repo = await _namespace(monkeypatch, table)
+    await repo.set_state(ORG, NS, "index_shipment", "batch-1")
+    await repo.set_state(ORG, NS, "index_shipment_unfinished", "batch-2")
+    await _pass()  # the last vectors land
+    writes = table.state_writes
+    drained = await _pass()
+    assert drained.errors == [] and table.state_writes == writes  # half applied: nothing
+
+    await repo.set_state(ORG, NS, "index_shipment_unfinished", "")  # the shipment ended
+    await _pass()
+    with sequential_reads():
+        state = await repo.all_state(ORG, NS)
+    key = counts_fingerprint(state, shipped=True)
+    assert key.endswith("|batch-1|")
+    assert state["coverage"]["detail"] == state["table_counts"]["detail"] == key

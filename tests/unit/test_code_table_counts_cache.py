@@ -158,3 +158,31 @@ def test_counts_fingerprint_leaves_the_pr_cursor_out():
     assert cr.counts_fingerprint(st) == "abc|def|||"
     st["pr_cursor"] = {"value": "2026-09-16"}
     assert cr.counts_fingerprint(st) == "abc|def|||", "the PR cursor moving never busts seven scans"
+
+
+def test_the_key_of_a_shipped_entry_holds_its_shipment_marks():
+    """A complete snapshot of the head's own commit changes the rows and leaves the head
+    where it was: for an entry another Loom instance indexes the key holds the shipment
+    applied last and the one half applied, and moves with them. The key of an entry
+    indexed here is the string it was, whatever rows a shipment left in its state."""
+    st = {"git_head": {"value": "abc"}, "index_shipment": {"value": "batch-1"}}
+    assert cr.counts_fingerprint(st) == "abc||||"
+    assert cr.counts_fingerprint(st, shipped=True) == "abc|||||batch-1|"
+    after = {**st, "index_shipment": {"value": "batch-2"}}
+    assert cr.counts_fingerprint(after) == "abc||||"
+    assert cr.counts_fingerprint(after, shipped=True) == "abc|||||batch-2|"
+    half = {**after, "index_shipment_unfinished": {"value": "batch-3"}}
+    assert cr.counts_fingerprint(half, shipped=True) == "abc|||||batch-2|batch-3"
+
+
+def test_counts_read_while_a_shipment_is_half_applied_are_neither_kept_nor_published():
+    """`keep` false: the shared row answers when there is one and is not remembered;
+    with none no table is counted, nothing is published or remembered, and the answer
+    is empty: the counts are not known."""
+    repo, ch = _repo(shared='{"code_files": 4}')
+    out = asyncio.run(repo.table_counts("o", "ns", fingerprint="half", keep=False))
+    assert out == {"code_files": 4} and len(code_status._COUNTS_CACHE) == 0
+    repo, ch = _repo()
+    out = asyncio.run(repo.table_counts("o", "ns", fingerprint="half", keep=False))
+    assert out == {} and ch.calls == 0
+    assert ch.written == [] and len(code_status._COUNTS_CACHE) == 0

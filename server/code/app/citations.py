@@ -35,6 +35,8 @@ from typing import Any
 
 from server.code.api.models_verify import CodeVerifyCitationsOutput
 from server.code.app.common import (
+    AsOfAcross,
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     path_coverage,
@@ -260,7 +262,12 @@ async def _readable_namespaces(org: str, ns: str, base: str) -> list[str]:
     return [ns, *readable]
 
 
-async def _read_ns(repo: CodeRepo, org: str, ns: str, cits: list[cit.Citation]) -> _Index:
+async def _read_ns(across: AsOfAcross, ns: str, cits: list[cit.Citation]) -> _Index:
+    """The rows of `ns` that `cits` name. The namespace's shipment marks are taken
+    before its first read (`AsOfAcross.also`): the answer's block is the addressed
+    namespace's, made across the reads of every namespace."""
+    await across.also(ns)
+    repo, org = across.repo, across.org
     idx = _Index(namespace=ns)
     numbers = sorted({c.number for c in cits if c.kind == "number" and c.number})
 
@@ -615,7 +622,7 @@ def _note(ex: cit.Extraction, at: dict[str, Any], pr: dict[str, Any] | None = No
 
 
 async def _judge_line_refs(
-    repo: CodeRepo, org: str, namespaces: list[str], cfg: Any, ex: cit.Extraction
+    across: AsOfAcross, namespaces: list[str], cfg: Any, ex: cit.Extraction
 ) -> None:
     """`line N` references take the path of the citation before them once
     that one has resolved, then read and judge like any location — one more
@@ -625,7 +632,7 @@ async def _judge_line_refs(
         if not pending:
             return
         with code_span("verify_citations.line_refs", namespace=ns_i, seeds=len(pending)) as sp:
-            idx = await _read_ns(repo, org, ns_i, pending)
+            idx = await _read_ns(across, ns_i, pending)
             span_attrs(sp, results=len(idx.files))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
@@ -946,6 +953,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())
@@ -954,13 +962,13 @@ async def handle_code_verify_citations(input: Any) -> Any:
         if not pending:
             break
         with code_span("verify_citations.reads", namespace=ns_i, seeds=len(pending)) as sp:
-            idx = await _read_ns(repo, org, ns_i, pending)
+            idx = await _read_ns(across, ns_i, pending)
             span_attrs(sp, results=len(idx.files) + len(idx.items) + len(idx.names))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
-    await _judge_line_refs(repo, org, namespaces, cfg, ex)
+    await _judge_line_refs(across, namespaces, cfg, ex)
     ex.citations = cit.fold_shorthands(ex.citations)
-    as_of = await index_as_of(repo, org, ns)
+    as_of = await across.after()
     at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations)
     verdict = cit.top_verdict(ex.citations)
     counts = cit.counts_of(ex.citations)

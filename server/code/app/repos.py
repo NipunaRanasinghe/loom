@@ -159,7 +159,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import configured_repos, repo_members
+    from server.code.domain.index.repos import configured_repos, externally_indexed, repo_members
 
     await refresh_db_repos()
     auth = current_auth()
@@ -274,7 +274,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     chunks_total=st.chunks_total,
                     chunks_embedded=st.chunks_embedded,
                     embedding_coverage=st.embedding_coverage,
-                    searchable=is_searchable(st.embedding_coverage),
+                    # an entry another Loom instance indexes is searchable once a
+                    # shipment has published its head, whatever counts read before
+                    searchable=is_searchable(st.embedding_coverage)
+                    and (bool(st.git_head) or not externally_indexed(cfg)),
                     has_maintainer=has_maintainer,
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,

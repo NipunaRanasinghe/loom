@@ -11,6 +11,7 @@ from typing import Any
 
 from server.code.api.models_navigation import CodeOutlineInput, CodeOutlineOutput
 from server.code.app.common import (
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     repo_relative,
@@ -147,6 +148,7 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
     path = repo_relative(input.path)
     kinds = tuple(dict.fromkeys(k.strip() for k in input.kinds if k.strip()))
     if not path or not kinds:
@@ -223,7 +225,7 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
         took_ms=took_ms,
         head=head,
         head_truncated=head_truncated,
-        as_of=await index_as_of(repo, org, ns),
+        as_of=await across.after(),
         trace_run_id=trace_run_id,
     )
 

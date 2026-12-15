@@ -8,6 +8,8 @@ from typing import Any
 
 from server.code.api.models_search import CodeAskInput, CodeAskOutput
 from server.code.app.common import (
+    AsOfAcross,
+    as_of_watch,
     cache_outcome_label,
     index_as_of,
     new_trace_run_id,
@@ -49,6 +51,21 @@ def _ask_search_kwargs(
     }
 
 
+async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, dict[str, Any], str]:
+    """(the answer's block across its reads, the block when it is read here, the index
+    head that keys the negative cache). For an entry this deployment indexes itself the
+    block is the 30 s per-namespace one the output carries, read here, and the head is
+    its commit. For an entry another Loom instance indexes the head is that of the marks
+    read here, before the answer, and the block is made after the answer, across it;
+    while those marks name an unfinished shipment no head keys the cache. The abstain of
+    such an entry is kept under the shipment of those marks too (`ask`, `watch`)."""
+    across = await as_of_watch(index_as_of, repo, org, ns)
+    if across.watch is None:
+        as_of = await across.after()
+        return across, as_of, str(as_of.get("commit") or "")
+    return across, {}, "" if across.watch.unfinished else across.watch.head
+
+
 async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     require_code_intel()
     if input.synthesize:
@@ -80,9 +97,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
 
-    # The index head keys the negative cache; the block is the 30 s per-namespace one the
-    # output carries anyway.
-    as_of = await index_as_of(repo, org, ns)
+    across, as_of, head = await _head_before(repo, org, ns)
     res = await ask(
         repo,
         org,
@@ -95,8 +110,11 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         ),
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
-        index_head=str(as_of.get("commit") or ""),
+        index_head=head,
+        watch=across.watch,
     )
+    if across.watch is not None:
+        as_of = await across.after()
     record_code_ask_cache(
         cache=res.cache,
         saved_ms=res.cache_saved_ms,

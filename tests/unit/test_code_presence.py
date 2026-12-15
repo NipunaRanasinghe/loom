@@ -356,6 +356,44 @@ def test_grep_presence_uses_files_mode_limit_one_and_reports_totals(
     assert all(c.mode == "files" and c.limit == 1 and c.namespaces == [] for c in single.calls)
 
 
+_HALF_APPLIED = {"stale": True, "stale_reason": "shipment_unfinished", "status": "stale"}
+
+
+def test_a_symbol_read_while_a_shipment_is_half_applied_is_unknown(
+    _authorized: None, as_of: dict[str, dict[str, Any]]
+) -> None:
+    """A namespace whose block says a shipped index is half applied answered from rows of
+    two commits: an empty answer is not `absent` at the indexed commit, nor a hit
+    `present` there. Both are unknown with the block's reason; a namespace beside it
+    answers as before."""
+    half, other, found = BRANCHES[:3]
+    for ns in (half, found):
+        as_of[ns].update(_HALF_APPLIED)
+    outs = {half: _sym_out(half, 0), other: _sym_out(other, 0), found: _sym_out(found, 1)}
+    out = _run(cp.symbol_presence(_sym(presence=True, namespaces=BRANCHES[:3]), _Single(outs)))
+    by = {r["namespace"]: r for r in out.presence}
+    for ns in (half, found):
+        assert (by[ns]["verdict"], by[ns]["reason"]) == ("unknown", "shipment_unfinished")
+        assert by[ns]["definitions"] == 0 and by[ns]["path"] == ""
+    assert by[other]["verdict"] == "absent"
+
+
+def test_a_grep_read_while_a_shipment_is_half_applied_is_unknown(
+    _authorized: None, as_of: dict[str, dict[str, Any]]
+) -> None:
+    half, other, found = BRANCHES[:3]
+    for ns in (half, found):
+        as_of[ns].update(_HALF_APPLIED)
+    outs = {half: _grep_out(half, 0), other: _grep_out(other, 0), found: _grep_out(found, 4)}
+    out = _run(cp.grep_presence(_grep(mode="presence", namespaces=BRANCHES[:3]), _Single(outs)))
+    by = {r["namespace"]: r for r in out.presence}
+    for ns in (half, found):
+        assert (by[ns]["verdict"], by[ns]["reason"]) == ("unknown", "shipment_unfinished")
+        assert by[ns]["files_total"] == 0
+    assert by[other]["verdict"] == "absent"
+    assert out.summary["unknown"] == [half, found]
+
+
 def test_a_scan_cut_at_its_deadline_is_unknown_never_absent(
     _authorized: None, as_of: dict[str, dict[str, Any]]
 ) -> None:

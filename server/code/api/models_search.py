@@ -350,8 +350,10 @@ class CodeSearchOutput(_LessonsOut):
     # lexical_floor, vector_ceiling}. Empty unless the request set track_path.
     tracked: dict[str, Any] = Field(default_factory=dict)
     # Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace:
-    # {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and
-    # `repo_group` when the request named one. Empty (and off the wire) unless the
+    # {ns: {ms, results, abstain, route, commit, trace_run_id, stale, status,
+    # stale_reason}}, dropped: [ns...]}, and `repo_group` when the request named one.
+    # Each namespace's stale, status and stale_reason are its own as_of block's, each
+    # when that block has it; as_of is the lead's. Empty (and off the wire) unless the
     # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
     # Caller-facing warning when retrieval is unavailable or vector indexing is

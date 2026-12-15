@@ -50,6 +50,7 @@ _FIXED = {
     "conversation.threads": {200},
     "procedure.locate": {404},
     "code.scip_status": {422, 409},
+    "code.paths_status": {422, 409},
 }
 # Under the Lite harness, the ops that answer a documented 5xx there by design, with
 # the status and code each must answer: SQL access runs as the analyst ClickHouse

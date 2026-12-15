@@ -22,10 +22,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-async def being_erased(org: str, namespace: str) -> bool:
-    """True too when the ledger cannot be read: no work starts that the purge may miss."""
+async def being_erased(org: str, namespace: str, since: int | None = None) -> bool:
+    """Whether an erasure that may reach `namespace` had not finished by `since`, the
+    second the caller's work began (now when None): one that is unfinished, and one that
+    completed after that second. Work that was held up asks with the second it began
+    before it writes, and so writes nothing into a namespace an erasure purged in
+    between. True too when the ledger cannot be read: no work starts that the purge may
+    miss."""
     try:
-        return await _reached(org, namespace)
+        return await _reached(org, namespace, since)
     except Exception as e:  # noqa: BLE001 — the pass goes on with the other namespaces
         log.warning("%s/%s: erasure ledger not read, skipped: %s", org, namespace, type(e).__name__)
         return True
@@ -40,13 +45,14 @@ async def refuse_erased(org: str, namespace: str, what: str) -> None:
         raise ErasureRunningError(f"{org}/{namespace} is being erased; send {what} after that")
 
 
-async def _reached(org: str, namespace: str) -> bool:
+async def _reached(org: str, namespace: str, since: int | None = None) -> bool:
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
 
-    since, margin = int(time.time()), ledger_reads.LEDGER_CLOCK_MARGIN_S
+    since_s = int(time.time()) if since is None else int(since)
+    margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
     rows = await ledger_reads.unfinished_reaching(
-        org, namespace, "", since, margin, skip_abandoned=True
+        org, namespace, "", since_s, margin, skip_abandoned=True
     )
     return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
 
@@ -93,23 +99,65 @@ async def _pass_begun_before(recorded: datetime) -> str:
     return ""
 
 
+async def _written(org: str, namespaces: Sequence[str]) -> tuple[set[str], set[str]]:
+    """Of `namespaces`, (those that hold an index-state row, those that hold a staged
+    batch of a shipped index), in one sequentially consistent read. Work may still
+    write a namespace of either kind: an entry's first shipment has a batch row before
+    the entry has any state."""
+    from server.core.ch import get_client, sequential_reads
+
+    with sequential_reads():
+        rows = await get_client().query_all(
+            """
+            SELECT namespace, 'state' AS held FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+            GROUP BY namespace
+            UNION ALL
+            SELECT namespace, 'batch' AS held FROM loom.code_paths_batches
+            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+            GROUP BY namespace
+            """,
+            params={"org": org, "ns": list(namespaces)},
+        )
+    indexed = {str(r["namespace"]) for r in rows if r["held"] == "state"}
+    return indexed, {str(r["namespace"]) for r in rows if r["held"] == "batch"}
+
+
 async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> str:
-    """What may still write an indexed one of `namespaces`, '' when nothing is known to."""
+    """What may still write one of `namespaces`, '' when nothing is known to.
+
+    A shipment's upload (`code.paths_ingest`) asks the erasure ledger again under its
+    lease, right before it stores a row, so one that reaches that point after the
+    erasure was recorded stores nothing. One that passed it before may still be
+    writing. A start writes under the namespace's start lease, which is looked for on
+    every namespace asked: a first shipment's namespace holds no row yet. A part writes
+    under a lease of its own, and its insert ends with that lease, so a namespace that
+    holds a batch is held until that long, and the ledger's clock margin, have passed
+    since the second the erasure was recorded in.
+
+    A namespace that holds no batch row has no part on its way. Under its lease a part
+    is stored only for a batch whose row is there and was started at most
+    `PARTS_WINDOW_DAYS` days ago (`code.paths_ingest`), and that row lasts thirty days:
+    it is still there when the part lands, and for weeks after."""
     from server.code.app.index.entry_lock import entry_lease_name
     from server.code.app.ingest import refresh_lease_name
-    from server.core.ch import get_client
+    from server.code.app.paths_ingest import PART_LEASE_TTL_S, start_lease_name
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
-    rows = await get_client().query_all(
-        "SELECT DISTINCT namespace FROM loom.code_index_state "
-        "WHERE org = {org:String} AND namespace IN {ns:Array(String)}",
-        params={"org": org, "ns": list(namespaces)},
-    )
-    for ns in sorted(str(r["namespace"]) for r in rows):
+    indexed, shipped = await _written(org, namespaces)
+    for ns in sorted(set(namespaces)):
+        if await leases.has_live_holder(start_lease_name(org, ns)):
+            return f"a shipment upload is starting a batch of {ns!r}"
+    for ns in sorted(indexed):
         if await leases.has_live_holder(entry_lease_name(org, ns)):
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
             return f"a code.refresh pass is indexing {ns!r}"
-    if rows and (worker := await _pass_begun_before(recorded)):
+    landed_by = recorded + timedelta(seconds=1 + PART_LEASE_TTL_S + LEDGER_CLOCK_MARGIN_S)
+    if shipped and _now() < landed_by:
+        ns = min(shipped)
+        return f"a shipment upload that began before the erasure may still be writing {ns!r}"
+    if (indexed or shipped) and (worker := await _pass_begun_before(recorded)):
         return f"a {worker} pass that began before the erasure may still be writing"
     return ""
 

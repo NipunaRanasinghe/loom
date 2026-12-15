@@ -16,6 +16,7 @@ from server.code.api.models_read import (
 )
 from server.code.app import read_bundle
 from server.code.app.common import (
+    as_of_across,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -222,8 +223,8 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
         for path, start, end in _request_ranges(input)
     ]
     repo = CodeRepo()
-    as_of, _ = await asyncio.gather(
-        index_as_of(repo, org, ns), fill_verified_ranges(repo, org, ns, results)
+    _, as_of = await as_of_across(
+        index_as_of, repo, org, ns, fill_verified_ranges(repo, org, ns, results)
     )
     if any(result.status == "unavailable" for result in results):
         # The mirror is the only source of the text: an indexed range a host without

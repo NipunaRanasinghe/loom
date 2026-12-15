@@ -547,6 +547,12 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "shipment":
+        return (
+            "A shipped index was refused or did not apply (the error says why): run the "
+            "indexer instance at this deployment's build with the same entry settings, "
+            "then ship a complete snapshot."
+        )
     return (
         "The error matches no known cause: read it in code.index_status or on the "
         "repository page and fix what it names. The tier retries every pass."

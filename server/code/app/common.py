@@ -5,11 +5,14 @@ code plane's span helpers live in `server.code.app.spans`."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -215,7 +218,8 @@ def freshness_status(lag: int, stale: bool) -> str:
     """One word an agent can read without arithmetic:
     `fresh` (at the tip), `behind` (trails by a few merged commits, under the
     stale threshold), `stale` (over it), `unknown` (no watermark or the clone
-    was unreadable, lag -1)."""
+    was unreadable, lag -1). A block whose `stale_reason` is `shipment_unfinished`
+    says `stale` whatever its lag, which is then -1 (`index_as_of`)."""
     if lag < 0:
         return "unknown"
     if stale:
@@ -223,17 +227,76 @@ def freshness_status(lag: int, stale: bool) -> str:
     return "fresh" if lag == 0 else "behind"
 
 
-# (org, ns) -> (as_of block, the failed lag read's text or ""). The block is one point
-# read of code_index_state plus a cached rev-list, and a code.search fan-out asks for it
-# once per namespace per call. 30 s per namespace per worker; code.refresh and the
-# ingest pass invalidate it when git_head moves.
-_AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(
-    30.0, name="code.as_of", maxsize=2000
-)
+# (org, ns) -> (as_of block, the failed lag read's text or "", the shipment the block
+# was built under for an entry another Loom instance indexes and None for any other).
+# The block is one point read of code_index_state plus a cached rev-list, and a
+# code.search fan-out asks for it once per namespace per call. 30 s per namespace per
+# worker; code.refresh and the ingest pass invalidate it when git_head moves. The head
+# of an entry another Loom instance indexes moves in the process that applies its
+# shipments, and a shipment can end at the head's own commit with another remote tip
+# and lag, so `index_as_of` reads that head and the last shipment on every call.
+_AsOf = tuple[dict[str, Any], str, str | None]
+_AS_OF_CACHE: TtlCache[tuple[str, str], _AsOf] = TtlCache(30.0, name="code.as_of", maxsize=2000)
 
 
 def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
+
+
+@dataclass(frozen=True)
+class ShipmentWatch:
+    """The shipment marks of an entry another Loom instance indexes, as one statement
+    read them: whether its state names a shipment that is not applied to its end, its
+    head, and the shipment it last applied.
+
+    An answer takes them before it reads index rows (`shipment_watch`) and again when
+    it makes its freshness block. A shipment writes its rows between naming itself and
+    moving the head, and it records itself as the last one applied at its end, so one
+    that wrote any row between the two reads shows in one of them (`moved`). `unread`
+    is the marks that could not be read: nothing is known of the rows read after.
+    `later` keeps the marks of each block made from these, the last one last."""
+
+    unfinished: bool = False
+    head: str = ""
+    applied: str = ""
+    unread: bool = False
+    later: list[ShipmentWatch] = field(default_factory=list, compare=False, repr=False)
+
+    def moved(self, later: ShipmentWatch) -> bool:
+        """Whether a shipment was being applied at this read or at `later`, or was
+        applied whole between them: one that begins and ends in between names no
+        shipment at either read, and leaves another last shipment, and another head
+        unless it is a snapshot of the head's own commit."""
+        named = self.unfinished or later.unfinished
+        return named or (self.head, self.applied) != (later.head, later.applied)
+
+
+def _marks_of(state: IndexState) -> ShipmentWatch:
+    """The marks in state rows read by one statement."""
+    from server.code.domain.index.state import SHIPMENT_KEY, shipment_unfinished
+
+    return ShipmentWatch(
+        unfinished=shipment_unfinished(state, external=True),
+        head=str((state.get("git_head") or {}).get("value") or ""),
+        applied=str((state.get(SHIPMENT_KEY) or {}).get("value") or ""),
+    )
+
+
+async def shipment_watch(repo: CodeRepo, org: str, ns: str) -> ShipmentWatch | None:
+    """The marks an answer takes before its first read of index rows, to hand to its
+    freshness block after the last one. None for an entry this deployment indexes
+    itself, which reads nothing: the registry entry in memory decides. The read is
+    fail-open, as the block is: marks that cannot be read are noted and returned as
+    `unread`, and the answer's block is then unknown."""
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+
+    if not externally_indexed(repo_for_namespace(org, ns)):
+        return None
+    try:
+        return await shipment_marks(repo, org, ns)
+    except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
+        degradations.partial("code_index", "as_of_unread", err)
+        return ShipmentWatch(unread=True)
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
@@ -271,14 +334,29 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     note = ""
     try:
         from server.code.app.index_status import _counts_max_age_s, coverage_fields
-        from server.code.store.index import state_fingerprint
+        from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+        from server.code.domain.index.state import shipment_unfinished
+        from server.code.store.index import counts_fingerprint, state_fingerprint
+        from server.core.ch import sequential_reads
 
-        state = await repo.all_state(org, ns)
+        shipped = externally_indexed(repo_for_namespace(org, ns))
+        with sequential_reads() if shipped else contextlib.nullcontext():
+            state = await repo.all_state(org, ns)
+        unfinished = shipment_unfinished(state, external=shipped)
+        if unfinished and not (state.get("table_counts") or {}).get("value"):
+            # a first shipment half applied: no published counts, and none is scanned for
+            return "", ""
         counts = await repo.table_counts(
             org,
             ns,
-            fingerprint=state_fingerprint(state),
+            # a shipped entry's key holds its shipment marks; one half applied keeps nothing
+            fingerprint=counts_fingerprint(state, shipped=True)
+            if shipped
+            else state_fingerprint(state),
             max_age_s=_counts_max_age_s(state),
+            # the published row read with the state answers while a shipment is half applied
+            **({"shared_state": state.get("table_counts")} if unfinished else {}),
+            keep=not unfinished,
         )
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory
@@ -287,7 +365,9 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     return note, ""
 
 
-async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
+async def index_as_of(
+    repo: CodeRepo, org: str, ns: str, *, since: ShipmentWatch | None = None
+) -> dict[str, Any]:
     """Provenance + freshness block for conversational responses: which
     branch/commit the index reflects, when it got there, how many merged
     commits it trails the fetched tip by (`lag_commits`, -1 unknown), one
@@ -296,60 +376,262 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     Cached answers are hash-verified against THIS state on every hit, so
     'current as of git_head' is truthful for them too. Served from a 30 s
     per-namespace cache. Fail-open: provenance must never sink a served
-    answer."""
-    hit = _AS_OF_CACHE.get((org, ns))
-    if hit is not None:
-        block = dict(hit[0])
-        if hit[1]:  # each answer served from a failed lag read names it
-            degradations.partial("git_mirror", "lag_unknown", hit[1])
-        if block:
-            set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
-        return block
-    try:
-        state = await repo.all_state(org, ns)
-        head = state.get("git_head") or {}
-        commit = str(head.get("value") or "")
-        if not commit:
-            return {}
-        from server.code.app.index.mirrors import present_dir
-        from server.code.domain.index.repos import repo_for_namespace
+    answer.
 
-        cfg = repo_for_namespace(org, ns)
-        updated = head.get("updated_at")
-        lag_failure = ""
-        if cfg is None:
-            lag = -1
-        elif await present_dir(cfg):
-            lag, lag_failure = await _lag_commits_cached(cfg, commit)
-            if lag_failure:
-                degradations.partial("git_mirror", "lag_unknown", lag_failure)
-        else:
-            lag = _published_lag(state, cfg, commit)
-        fetched = (state.get("clone_head") or {}).get("updated_at")
-        unfetched = mirror_fetch_overdue(fetched, indexed_at=updated)
-        stale = lag > settings.code_stale_after_commits or unfetched
+    An entry another Loom instance indexes is stale, with `stale_reason:
+    shipment_unfinished`, while its state names a shipment whose apply began and has
+    not reached its end: rounds of that shipment are live under `commit`, which is
+    another commit. Another process applies a shipment, so a cached block of such an
+    entry is served only with two rows read on that call (`shipment_marks`): the row
+    that names an unfinished shipment, and the head. A replica whose cache is warm says
+    stale as soon as the apply begins. When the head read is not the cached block's
+    `commit`, or the shipment last applied is not the one the block was built under, a
+    shipment reached its end since the block was built: the block is dropped and built
+    again from the state, so the replica does not go on calling the index fresh at the
+    commit before, nor at the lag before when a complete snapshot of the same commit
+    carried another remote tip.
+
+    The block and whether a shipment is unfinished are always of one read. A cached
+    block goes with the marks that name its commit and its shipment. A block that is
+    built, on a miss or because one of the two differs, goes with what the state it was
+    built from says (`_built_as_of`), never with marks read before it: a shipment that
+    began in between is in that state, and the block of the head before it is not
+    called fresh.
+
+    That is the index at the moment the block is made. An answer reads its rows before
+    that, or beside it, and a shipment can write a round in between. So an answer hands
+    in `since`, the marks it took before its first read of index rows
+    (`shipment_watch`): the block is also stale, with the same reason, when those marks
+    named an unfinished shipment or a shipment was applied since them (`moved`). It is
+    still the block of the head as it is now. Without `since` the block says what the
+    index is and nothing of a read; marks that could not be read give no block."""
+    try:
+        if since is not None and since.unread:
+            return {}  # noted where the marks were read
+        hit = _AS_OF_CACHE.get((org, ns))
+        now: ShipmentWatch | None = None
+        if hit is None:
+            hit, now = await _built_as_of(repo, org, ns)
+        elif hit[2] is not None:
+            now = await shipment_marks(repo, org, ns)
+            if (now.head, now.applied) != (hit[0]["commit"], hit[2]):
+                hit, now = await _built_as_of(repo, org, ns)
+        block, lag_failure = dict(hit[0]), hit[1]
+        if since is not None and now is not None:
+            since.later.append(now)  # what this block is made from, for the answer
+        if lag_failure:  # each answer served from a failed lag read names it
+            degradations.partial("git_mirror", "lag_unknown", lag_failure)
+        if not block:
+            return block
+        if now is not None and (now.unfinished or (since is not None and since.moved(now))):
+            # stale whatever the lag, which a half-applied shipment leaves unknown, also
+            # in a block cached before it began
+            block["stale"], block["stale_reason"] = True, "shipment_unfinished"
+            block["status"] = "stale"
+            if now.unfinished:
+                block["lag_commits"] = -1
+                if failing := block.get("failing_tiers"):  # the parser tier's row alike
+                    block["failing_tiers"] = [
+                        {**t, "lag_commits": -1} if t.get("tier") == "ingest" else t
+                        for t in failing
+                    ]
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
         # "was the index stale when it served this" joins latency and quality.
-        set_code_span_attributes(lag_commits=lag, stale=stale)
-        block = {
-            "branch": cfg.git_branch if cfg else "",
-            "commit": commit,
-            "indexed_at": updated.isoformat() if updated is not None else "",
-            "lag_commits": lag,
-            "stale": stale,
-            "status": freshness_status(lag, stale),
-        }
-        if unfetched:  # the lag above is against a stale mirror
-            block["stale_reason"] = "mirror_not_fetched"
-            block["fetched_at"] = fetched.isoformat() if isinstance(fetched, datetime) else ""
-        if failing := failing_tiers(state, cfg, ingest_lag=lag):
-            # A failing tier stops moving: what it answers may trail the head, and why.
-            block["failing_tiers"] = failing
-        _AS_OF_CACHE.put((org, ns), (block, lag_failure))
-        return dict(block)
+        set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
+        return block
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         degradations.partial("code_index", "as_of_unread", err)
         return {}
+
+
+async def _built_as_of(repo: CodeRepo, org: str, ns: str) -> tuple[_AsOf, ShipmentWatch | None]:
+    """(what `index_as_of` caches, the shipment marks of the state it was built from),
+    from one read of the entry's state (`_read_as_of`). The first is put in the cache in
+    place of what it held, and an empty block is not kept. The second is of that read
+    alone and is not cached: the next call reads it again."""
+    hit, marks = await _read_as_of(repo, org, ns)
+    if hit[0]:
+        _AS_OF_CACHE.put((org, ns), hit)
+    else:
+        _AS_OF_CACHE.pop((org, ns))
+    return hit, marks
+
+
+async def shipment_marks(repo: CodeRepo, org: str, ns: str) -> ShipmentWatch:
+    """The shipment marks of an entry another Loom instance indexes (`ShipmentWatch`), as
+    one statement reads them, sequentially consistent. The apply writes them on another
+    process: the row that names the shipment right before its first write to the index
+    (`SHIPMENT_UNFINISHED_KEY`), and at its end the shipment as the last one applied and
+    the head, before it empties that row. Read apart, they could straddle that end."""
+    from server.code.domain.index.state import SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        keys = [SHIPMENT_UNFINISHED_KEY, "git_head", SHIPMENT_KEY]
+        return _marks_of(await repo.state_rows(org, ns, keys))
+
+
+async def _read_as_of(repo: CodeRepo, org: str, ns: str) -> tuple[_AsOf, ShipmentWatch | None]:
+    """What `index_as_of` caches, read from the entry's state: (the block, the failed
+    lag read's text or "", the shipment that state names as applied last); and the
+    shipment marks of that same state. Both are None for an entry this deployment
+    indexes itself.
+    The block is empty before the entry has a head, and says nothing of an unfinished
+    shipment itself: that is of one read and is not kept with the block.
+
+    The state of an entry another Loom instance indexes is read sequentially
+    consistent. Another process applies its shipments, and neither the head nor the row
+    that names a shipment may be taken from a replica that is behind it."""
+    from server.code.app.index.mirrors import present_dir
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.core.ch import sequential_reads
+
+    cfg = repo_for_namespace(org, ns)
+    shipped = externally_indexed(cfg)
+    with sequential_reads() if shipped else contextlib.nullcontext():
+        state = await repo.all_state(org, ns)
+    marks = _marks_of(state) if shipped else None
+    under = marks.applied if marks is not None else None
+    head = state.get("git_head") or {}
+    commit = str(head.get("value") or "")
+    if not commit:
+        return ({}, "", under), marks
+    updated = head.get("updated_at")
+    lag_failure = ""
+    if cfg is None:
+        lag = -1
+    elif await present_dir(cfg):
+        lag, lag_failure = await _lag_commits_cached(cfg, commit)
+    else:
+        lag = _published_lag(state, cfg, commit)
+    fetched = (state.get("clone_head") or {}).get("updated_at")
+    unfetched = mirror_fetch_overdue(fetched, indexed_at=updated, external=shipped)
+    stale = lag > settings.code_stale_after_commits or unfetched
+    block = {
+        "branch": cfg.git_branch if cfg else "",
+        "commit": commit,
+        "indexed_at": updated.isoformat() if updated is not None else "",
+        "lag_commits": lag,
+        "stale": stale,
+        "status": freshness_status(lag, stale),
+    }
+    if unfetched:  # the lag above is against a stale mirror
+        block["stale_reason"] = "mirror_not_fetched"
+        block["fetched_at"] = fetched.isoformat() if isinstance(fetched, datetime) else ""
+    if failing := failing_tiers(state, cfg, ingest_lag=lag):
+        # A failing tier stops moving: what it answers may trail the head, and why.
+        block["failing_tiers"] = failing
+    return (block, lag_failure, under), marks
+
+
+# What an answer's handler names as its block: `index_as_of`, by the name its own module
+# imports it under, so the handler's module still decides which function makes it.
+_Block = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class AsOfAcross:
+    """An answer's freshness block across its reads of index rows: the marks taken
+    before the first read (`as_of_watch`), and `after`, which makes the block once the
+    last read is done. `watch` is None for an entry this deployment indexes itself: its
+    block is made as it always was, with no statement added before the reads. `others`
+    holds the marks of each further namespace the answer reads (`also`)."""
+
+    block: _Block
+    repo: CodeRepo
+    org: str
+    ns: str
+    watch: ShipmentWatch | None
+    others: dict[str, ShipmentWatch] = field(default_factory=dict, compare=False)
+
+    @property
+    def applied(self) -> str | None:
+        """The shipment the entry had applied last when the marks were taken; None for an
+        entry this deployment indexes itself. What an answer keeps for a later call (a
+        memo, a ranked pool) is kept under it, since the commit alone does not tell a
+        later call that a shipment was applied in between: a complete snapshot of the
+        head's own commit ends with the head where it was."""
+        return self.watch.applied if self.watch is not None else None
+
+    @property
+    def applied_after(self) -> str | None:
+        """The shipment the entry had applied last by the marks `after` made its block
+        from; `applied` until then, and when that block read no marks. A shipment that
+        reached its end between the two reads shows here and not in `applied`."""
+        seen = self.watch.later if self.watch is not None else []
+        return seen[-1].applied if seen else self.applied
+
+    async def also(self, ns: str) -> None:
+        """Take the marks of another namespace of the org before the answer's first read
+        of its rows, once. The block stays that of the answer's own namespace, and
+        `after` makes it stale when a shipment was applied to this one. A namespace this
+        deployment indexes itself reads nothing."""
+        if ns != self.ns and ns not in self.others:
+            if (watch := await shipment_watch(self.repo, self.org, ns)) is not None:
+                self.others[ns] = watch
+
+    async def after(self) -> dict[str, Any]:
+        """The block, made after the answer's last read of index rows. It is stale, with
+        the reason of an unfinished shipment, also when a shipment was applied to
+        another namespace the answer read since that one's marks were taken (`also`).
+        Marks of such a namespace that cannot be read leave the answer no block."""
+        if self.watch is None:
+            block = await self.block(self.repo, self.org, self.ns)
+        else:
+            block = await self.block(self.repo, self.org, self.ns, since=self.watch)
+        if not block:
+            return block
+        for ns, since in self.others.items():
+            later = await shipment_watch(self.repo, self.org, ns)
+            if later is None or since.unread or later.unread:
+                return {}  # noted where the marks were read
+            if since.moved(later):
+                block["stale"], block["stale_reason"] = True, "shipment_unfinished"
+                block["status"] = "stale"  # the word of every block with this reason
+        return block
+
+    def __await__(self) -> Generator[Any, None, dict[str, Any]]:
+        return self.after().__await__()
+
+
+async def as_of_watch(block: _Block, repo: CodeRepo, org: str, ns: str) -> AsOfAcross:
+    """Take the shipment marks before an answer's first read of index rows. The answer
+    awaits `after()` on what this returns once its last read is done."""
+    return AsOfAcross(block, repo, org, ns, await shipment_watch(repo, org, ns))
+
+
+async def as_of_beside(
+    block: _Block, repo: CodeRepo, org: str, ns: str
+) -> Awaitable[dict[str, Any]]:
+    """An answer's block, started before its reads and awaited after the last of them.
+    For an entry this deployment indexes itself the block depends on no row the answer
+    reads, so it is read beside them, as it was: it is cached 30 s per namespace and
+    fail-open, so a request that errors before awaiting it leaves no failed task
+    behind. For an entry another Loom instance indexes the marks are read here and the
+    block is made when it is awaited, across the reads between."""
+    across = await as_of_watch(block, repo, org, ns)
+    if across.watch is None:
+        return asyncio.ensure_future(across.after())
+    return across
+
+
+async def as_of_across[T](
+    block: _Block, repo: CodeRepo, org: str, ns: str, read: Awaitable[T]
+) -> tuple[T, dict[str, Any]]:
+    """An answer's read of index rows and the block that holds across it. For an entry
+    this deployment indexes itself the two run side by side, as they did. For one
+    another Loom instance indexes: the marks, then the read, then the block."""
+    try:
+        across = await as_of_watch(block, repo, org, ns)
+    except BaseException:
+        if inspect.iscoroutine(read):
+            read.close()  # cancelled at the marks: the read never started
+        raise
+    if across.watch is None:
+        out, as_of = await asyncio.gather(read, across.after())
+        return out, as_of
+    out = await read
+    return out, await across.after()
 
 
 def failing_tiers(
@@ -387,12 +669,14 @@ def failing_tiers(
 
 
 def fetch_freshness(
-    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None
+    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None, external: bool = False
 ) -> tuple[str, bool]:
     """The mirror's last fetch as ISO-8601 UTC ('' when the `clone_head` row is missing)
     and whether it is overdue by `mirror_fetch_overdue`'s rule: what `code.index_status`
-    and `code.repos` carry so a client's freshness verdict sees a stalled mirror."""
-    overdue = mirror_fetch_overdue(fetched_at, now, indexed_at=indexed_at)
+    and `code.repos` carry so a client's freshness verdict sees a stalled mirror. For an
+    entry another Loom instance indexes (`external`) the time is when its last shipment
+    was applied, and it is never overdue."""
+    overdue = mirror_fetch_overdue(fetched_at, now, indexed_at=indexed_at, external=external)
     if not isinstance(fetched_at, datetime):
         return "", overdue
     ts = fetched_at if fetched_at.tzinfo else fetched_at.replace(tzinfo=UTC)
@@ -400,7 +684,7 @@ def fetch_freshness(
 
 
 def mirror_fetch_overdue(
-    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None
+    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None, external: bool = False
 ) -> bool:
     """The entry's mirror has not fetched for longer than
     `code_fetch_stale_after_seconds`. `fetched_at` is the `clone_head` row's `updated_at`
@@ -408,7 +692,14 @@ def mirror_fetch_overdue(
     without it has an index no pass ever fetched for (a backfill with no poller and no
     `code.refresh`): `indexed_at`, the `git_head` row's `updated_at`, stands in as the
     last moment the mirror is known to have matched its remote. With neither there is no
-    index to be stale."""
+    index to be stale.
+
+    Never for an entry another Loom instance indexes (`external`): this deployment keeps
+    no mirror of it and fetches nothing, and a quiet repository ships nothing. Such an
+    index is stale by how far the remote tip was ahead at its last shipment, not by that
+    shipment's age."""
+    if external:
+        return False
     limit = int(settings.code_fetch_stale_after_seconds)
     at = fetched_at if isinstance(fetched_at, datetime) else indexed_at
     if limit <= 0 or not isinstance(at, datetime):
@@ -428,9 +719,11 @@ def _published_lag(state: Any, cfg: Any, git_head: str) -> int:
     """A host without the mirror has no clone to count with: the lag another process
     published for this same index head and clone tip, else -1 (unknown)."""
     from server.code.app.index_status import published_clone_head, published_lags
+    from server.code.domain.index.repos import externally_indexed
 
     tip = published_clone_head(state, cfg.git_branch)
-    return published_lags(state, {"git_head": git_head}, tip)["git_head"]
+    marks = {"git_head": git_head}
+    return published_lags(state, marks, tip, shipped=externally_indexed(cfg))["git_head"]
 
 
 async def _lag_commits_cached(cfg: Any, git_head: str) -> tuple[int, str]:

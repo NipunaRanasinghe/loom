@@ -261,13 +261,31 @@ async def _republish(
             with sequential_reads():  # a lagging replica must not replace a row with older figures
                 if await repo.pending_embed_chunks(org, ns, embedder.model_name, max_attempts, 1):
                     continue  # its own stubs remain
-                await repo.refresh_coverage(org, ns, must_land=True)
-                await repo.refresh_table_counts(org, ns, must_land=True)
+                key = await _counts_key(repo, org, ns)
+                if key is None:
+                    continue  # a shipment is half applied: its end publishes them
+                await repo.refresh_coverage(org, ns, must_land=True, fingerprint=key)
+                await repo.refresh_table_counts(org, ns, must_land=True, fingerprint=key)
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             logger.warning("code_embed_recovery: %s/%s not republished: %s", org, ns, e)
             result.errors.append(f"{org}/{ns}: republish: {caller_text(e)}")
             continue
         _unpublished.discard((org, ns))
+
+
+async def _counts_key(repo: Any, org: str, ns: str) -> str | None:
+    """The key the counts of `ns` are published under, as its readers hold it: for an
+    entry another Loom instance indexes it holds the shipment marks too. None while such
+    an entry's state names an unfinished shipment, when nothing is published."""
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.code.domain.index.state import shipment_unfinished
+    from server.code.store.index import counts_fingerprint
+
+    shipped = externally_indexed(repo_for_namespace(org, ns))
+    state = await repo.all_state(org, ns)
+    if shipment_unfinished(state, external=shipped):
+        return None
+    return counts_fingerprint(state, shipped=shipped)
 
 
 # Scans a pass may chain while the pages hold only

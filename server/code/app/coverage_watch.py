@@ -7,6 +7,7 @@ namespace, the rule `/v1/task/watch` applies to an inbox stream.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any
 
@@ -94,7 +95,14 @@ def _caller_subject() -> str:
 
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
     """Ask for a task-inbox message when the index covers a commit, instead of polling for it."""
+    from server.code.app.index.commit_coverage import (
+        SHIPMENT_UNFINISHED,
+        STATE_UNREAD,
+        commit_coverage,
+    )
+    from server.code.domain.index.repos import externally_indexed
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -105,16 +113,25 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     if watch is None:
         watch = svc.new_watch(org, ns, sha, input.inbox, _caller_subject())
         await repo.insert_watch_version(watch)
-    coverage = await svc.coverage_for(cfg, sha, await CodeRepo().all_state(org, ns))
+    with sequential_reads() if externally_indexed(cfg) else contextlib.nullcontext():
+        state = await CodeRepo().all_state(org, ns)
+    coverage = await svc.coverage_for(cfg, sha, state)
     emitted = False
-    if coverage.get("ready") and watch.delivered_at is None:
+    if coverage.get("ready") and (moved := await svc.shipment_moved(CodeRepo(), cfg, state)):
+        # a shipment moved since the state was read, or its marks are unread: the block
+        # says why it is not ready, and the pass delivers the watch later
+        coverage = await commit_coverage(
+            "", sha, "", [], unfinished=moved == SHIPMENT_UNFINISHED, unread=moved == STATE_UNREAD
+        )
+    ready = bool(coverage.get("ready"))
+    if ready and watch.delivered_at is None:
         emitted, watch = await svc.deliver(watch, coverage)
     return CodeCoverageWatchOutput(
         org=org,
         namespace=ns,
         commit=sha,
         inbox=input.inbox,
-        ready=bool(coverage.get("ready")),
+        ready=ready,
         emitted=emitted,
         delivered_at=watch.delivered_at,
         event_id=repo.event_id(org, ns, sha, input.inbox),

@@ -1,10 +1,12 @@
-"""`mcp_code_upload_tools`: the compiler-tier upload ops over MCP.
+"""`mcp_code_upload_tools`: the upload ops over MCP.
 
 MCP hides `code.scip_ingest` and `code.scip_status` with the rest of the ingest
 surface. A deployment whose uploader reaches Loom through MCP only turns the setting
 on: both ops are then callable by tool name and through `loom_op`, `all` lists them
 where it lists code tools, and no curated roster does. On, an upload is accepted only
-for a namespace that has a repository entry.
+for a namespace that has a repository entry. The setting serves `code.paths_ingest` and
+`code.paths_status`, through which another Loom instance ships an index, the same way;
+they are experimental, so no listing names them.
 
 The calls go through the MCP endpoint with no token and the real handlers, against a
 store that keeps the parts in memory.
@@ -21,7 +23,7 @@ from fastapi.testclient import TestClient
 
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
-from server.code.app import ingest
+from server.code.app import ingest, paths_ingest
 from server.operations.capabilities import capability_snapshot
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS, MCP_TOOLSETS
@@ -31,6 +33,8 @@ from server.transport.mcp_tools import _tools_descriptor
 
 UPLOAD_OPS = {"code.scip_ingest", "code.scip_status"}
 UPLOAD_TOOLS = {"loom_code_scip_ingest", "loom_code_scip_status"}
+PATHS_OPS = {"code.paths_ingest", "code.paths_status"}
+PATHS_TOOLS = {"loom_code_paths_ingest", "loom_code_paths_status"}
 BATCH = "00000000-0000-4000-8000-000000000001"
 # `code-widgets` has a repository entry; `notes` is a namespace the caller writes memory to.
 PART = {
@@ -42,6 +46,14 @@ PART = {
     "payload": "{}",
 }
 STATUS = {"org": "acme", "namespace": "code-widgets", "batch_id": BATCH}
+# One part of a shipped index: base64 of a gzip member, without the header part 0 carries.
+SHIPPED_PART = {
+    "org": "acme",
+    "namespace": "code-widgets",
+    "batch_id": BATCH,
+    "seq": 1,
+    "payload": "H4sIAAAAAAAAAwMAAAAAAAAAAAA=",
+}
 
 
 class _Store:
@@ -63,6 +75,9 @@ class _Store:
     async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
         return len(self.parts)
 
+    async def get_paths_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        return None
+
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
@@ -74,6 +89,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     )
     fake = _Store()
     monkeypatch.setattr(ingest, "CodeRepo", lambda: fake)
+    monkeypatch.setattr(paths_ingest, "CodeRepo", lambda: fake)
     return fake
 
 
@@ -104,7 +120,8 @@ def _call(client: TestClient, name: str, arguments: dict[str, Any]) -> dict[str,
 
 
 def _listed(toolset: str) -> set[str]:
-    return {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))} & UPLOAD_TOOLS
+    listed = {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))}
+    return listed & (UPLOAD_TOOLS | PATHS_TOOLS)
 
 
 def test_off_mcp_neither_lists_nor_calls_the_upload_ops(
@@ -119,9 +136,13 @@ def test_off_mcp_neither_lists_nor_calls_the_upload_ops(
         _call(client, "loom_op", {"op": "code.scip_ingest", "arguments": PART}),
         _call(client, "loom_code_scip_status", STATUS),
         _call(client, "loom_op", {"op": "code.scip_status", "arguments": STATUS}),
+        _call(client, "loom_code_paths_ingest", SHIPPED_PART),
+        _call(client, "loom_op", {"op": "code.paths_ingest", "arguments": SHIPPED_PART}),
+        _call(client, "loom_code_paths_status", STATUS),
+        _call(client, "loom_op", {"op": "code.paths_status", "arguments": STATUS}),
     ):
         assert answer["isError"] and answer["structuredContent"]["code"] == "OP_NOT_ON_MCP"
-    assert mcp_op.catalog("scip")["ops"] == []
+    assert mcp_op.catalog("scip")["ops"] == [] and mcp_op.catalog("paths_")["ops"] == []
     assert store.parts == {}
 
 
@@ -150,10 +171,11 @@ def test_on_both_ops_are_callable_by_tool_name_and_through_loom_op(
 def test_on_every_other_hidden_op_stays_off_mcp(
     client: TestClient, store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The setting serves the two upload ops and no other hidden op: `code.refresh`, hidden
+    """The setting serves the four upload ops and no other hidden op: `code.refresh`, hidden
     beside them, still answers as an op kept off MCP."""
     monkeypatch.setattr(settings, "mcp_code_upload_tools", True)
-    assert {name for name in _MCP_HIDDEN_OPS if not mcp_op.is_hidden(name)} == UPLOAD_OPS
+    served = {name for name in _MCP_HIDDEN_OPS if not mcp_op.is_hidden(name)}
+    assert served == UPLOAD_OPS | PATHS_OPS
     refresh = {"org": "acme", "namespace": "code-widgets"}
     for answer in (
         _call(client, "loom_code_refresh", refresh),
@@ -178,6 +200,35 @@ def test_on_all_lists_them_where_it_lists_code_tools_and_no_curated_roster_does(
     # `all` lists a code op only with the code tools; without them both stay callable by name.
     monkeypatch.setattr(settings, "mcp_code_tools", False)
     assert not _listed("all") and mcp_op.reachable(ingest_op, "all")
+
+
+def test_on_the_ops_of_a_shipped_index_are_callable_by_name_and_listed_nowhere(
+    client: TestClient, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Served by the same setting, they reach their handlers: the entry here is one this
+    deployment indexes, so a part is refused by the handler, and the batch is unknown."""
+    monkeypatch.setattr(settings, "mcp_code_upload_tools", True)
+    monkeypatch.setattr(settings, "mcp_code_tools", True)
+    for answer in (
+        _call(client, "loom_code_paths_ingest", SHIPPED_PART),
+        _call(client, "loom_op", {"op": "code.paths_ingest", "arguments": SHIPPED_PART}),
+    ):
+        assert answer["isError"] and answer["structuredContent"]["code"] == "INDEXED_HERE"
+    for answer in (
+        _call(client, "loom_code_paths_status", STATUS),
+        _call(client, "loom_op", {"op": "code.paths_status", "arguments": STATUS}),
+    ):
+        body = answer["structuredContent"]
+        assert answer["isError"] and body["code"] == "RESOURCE_NOT_FOUND"
+        assert "paths batch not found" in body["message"]
+    assert {row["op"] for row in mcp_op.catalog("paths_")["ops"]} == PATHS_OPS
+    # experimental: callable by name on every listing, named by none
+    for toolset in MCP_TOOLSETS:
+        assert not _listed(toolset) & PATHS_TOOLS, toolset
+    ingest_op = OPERATIONS_BY_NAME["code.paths_ingest"]
+    status_op = OPERATIONS_BY_NAME["code.paths_status"]
+    assert mcp_op.reachable(ingest_op, "all") and mcp_op.reachable(status_op, "all")
+    assert not mcp_op.reachable(ingest_op, "readonly") and mcp_op.reachable(status_op, "readonly")
 
 
 def test_on_an_upload_for_a_namespace_without_a_repository_entry_is_refused(
@@ -206,5 +257,5 @@ def test_the_catalogue_describes_the_default_whatever_the_setting(
     must not vary with a deployment's setting."""
     monkeypatch.setattr(settings, "mcp_code_upload_tools", True)
     ops = capability_snapshot()["ops"]
-    for name in UPLOAD_OPS:
+    for name in UPLOAD_OPS | PATHS_OPS:
         assert (ops[name]["mcp_tier"], ops[name]["toolsets"]) == ("hidden", [])

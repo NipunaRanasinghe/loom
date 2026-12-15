@@ -477,10 +477,14 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
     async def states(self: Any, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
         return {}
 
+    from server.code.domain.index import repos as entries
+
     async def coverage_for(cfg: Any, commit: str, state: Any) -> dict[str, Any]:
+        assert entries._block() is not None  # each watch's work inside the pass's block
         return {"ready": commit != "c4", "repo": cfg.repo}
 
     async def deliver(watch: Any, coverage: dict[str, Any]) -> tuple[bool, Any]:
+        assert entries._block() is not None
         delivered.append((watch.namespace, watch.commit_sha, coverage["repo"]))
         return True, watch
 
@@ -511,7 +515,8 @@ async def test_a_watch_is_delivered_once_its_repository_covers_the_commit(
 async def test_a_notifier_pass_derives_the_configured_entries_once(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each namespace with a pending watch is asked for its entry."""
+    """Each namespace with a pending watch is asked for its entry, and each watch's
+    coverage and delivery run inside the same block."""
     await _notified(monkeypatch)
     assert derivations == [1], f"one pass derived the operator's entries {derivations[0]} times"
 

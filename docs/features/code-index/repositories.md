@@ -475,12 +475,39 @@ until `loom code backfill` runs. Every setting is in the
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
 An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
-no replica keeps a mirror of it: another Loom instance builds its index. No operation of
-this build takes an index from another instance, so such an entry has no index.
+no replica keeps a mirror of it: another Loom instance builds its index and ships it
+through `code.paths_ingest`
+([an index shipped by another instance](operations.md#an-index-shipped-by-another-instance)).
 `code.repos` and `code.index_status` report the entry's `indexer`. A value that is
 neither skips the entry: the server logs the reason once and counts the entry in
 `loom.code.repos_config_errors`. What such an entry refuses is in the
 [runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
+
+An `external` entry gets its index when:
+
+- `LOOM_CODE_PATHS_APPLY_ENABLED` is on, so the `code_paths_apply` worker merges what
+  arrives;
+- the indexer instance holds a token with the writer role on the namespace;
+- both sides give the namespace one name and the entry the same settings (branch, path
+  prefixes, excludes and the settings that shape rows), and run one build. A shipment
+  that differs in any of them is refused with both values.
+
+It has search (vector and lexical), grep, symbols, callers and callees, impact, files,
+the test map, summaries and cross-references, and pull request history read from the
+forge. It does not have:
+
+- A mirror on any host. A read that needs one answers without it and says
+  `no_git_mirror: <label> is indexed by another Loom instance`: exact source ranges
+  (`code.read`), blame, a read at a commit, a pull request's diff in a review brief, a
+  commit's subject and time in `code.recent_commits`.
+- Context packs, stored review briefs, or a unit-risk refresh per commit (the weekly
+  build still runs).
+- A recheck of the memories linked to its code against each commit.
+- A compiler tier built on this deployment. One arrives only through `code.scip_ingest`.
+- `code.refresh`, `code.reindex` and `code.repo.add_branch`: they refuse it.
+
+The serving side as a procedure is in the
+[runbook](../../operations/code-index-operations.md#an-index-built-by-another-loom-instance).
 
 ## Who can read
 

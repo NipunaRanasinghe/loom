@@ -1,5 +1,6 @@
 """Prose nominations stay grounded suggestions, separate from exact file links."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -210,7 +211,7 @@ async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, i
     elif change == "tier":
         monkeypatch.setattr(pc, "failing_tiers", lambda *args, **kwargs: [{"tier": "ingest"}])
     elif change == "stale":
-        monkeypatch.setattr(pc, "mirror_fetch_overdue", lambda fetched: True)
+        monkeypatch.setattr(pc, "mirror_fetch_overdue", lambda fetched, **_: True)
     elif change == "unknown":
         index.clone = ""
     elif change == "branch":
@@ -411,6 +412,94 @@ async def test_cached_freshness_never_labels_partial_ingest_as_published_commit(
     discovery = report.records[0].code_discovery
     assert discovery.status == "deferred" and discovery.candidates == []
     assert report.records[0].body["files"] == []
+
+
+@pytest.mark.parametrize("indexer", ["external", "local"])
+@pytest.mark.asyncio
+async def test_a_half_applied_shipment_defers_discovery_until_its_end(monkeypatch, index, indexer):
+    """A round of a shipment replaced the chunk, and the entry's head and published tip
+    still name the commit before: the shipment moves them at its end. For an entry
+    another Loom instance indexes, the state names the shipment as unfinished and
+    discovery is deferred; applied to its end, it returns the candidates at the
+    shipment's commit. The same row left on an entry that is indexed here is inert."""
+    from server.code.app.prose_candidates import discover_candidates
+
+    entry = {"org": "o", "namespace": "ns", "repo": "example/deliveries", "git_branch": "main"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**entry, "indexer": indexer}]))
+    published, shipment, later = CodeRepo.all_state, "b" * 40, {"value": "batch-2"}
+
+    async def named(self, org, ns):
+        return {**await published(self, org, ns), "index_shipment_unfinished": dict(later)}
+
+    monkeypatch.setattr(CodeRepo, "all_state", named)
+    index.rows[0]["content"] = SOURCE + "\n# the shipment's revision"
+    out = await discover_candidates("o", "ns", PROSE)
+    if indexer == "local":
+        assert (out.status, out.as_of["commit"]) == ("candidates", COMMIT)
+        return
+    assert (out.status, out.candidates, out.as_of) == ("deferred", [], {})
+    assert out.note == "code index publication is incomplete" and index.calls == []
+
+    later["value"] = ""  # applied to its end: the head and the tip are the shipment's
+    index.commit = index.clone = shipment
+    out = await discover_candidates("o", "ns", PROSE)
+    assert (out.status, out.as_of["commit"]) == ("candidates", shipment)
+    assert [c.excerpt for c in out.candidates] == [index.rows[0]["content"]]
+
+
+@pytest.mark.asyncio
+async def test_a_shipment_that_begins_during_discovery_discards_the_candidates(monkeypatch, index):
+    """The shipment's first round lands while the candidates are grounded. The state
+    names it before that round writes, so the read after grounding finds it."""
+    from server.code.app.prose_candidates import discover_candidates
+
+    entry = {"org": "o", "namespace": "ns", "repo": "example/deliveries", "git_branch": "main"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**entry, "indexer": "external"}]))
+    published, grounded, later = CodeRepo.all_state, CodeRepo.chunks_by_keys, {"value": ""}
+
+    async def named(self, org, ns):
+        return {**await published(self, org, ns), "index_shipment_unfinished": dict(later)}
+
+    async def begins(self, org, namespace, model, keys):
+        later["value"] = "batch-2"
+        return await grounded(self, org, namespace, model, keys)
+
+    monkeypatch.setattr(CodeRepo, "all_state", named)
+    monkeypatch.setattr(CodeRepo, "chunks_by_keys", begins)
+    out = await discover_candidates("o", "ns", PROSE)
+    assert (out.status, out.candidates, out.as_of) == ("deferred", [], {})
+    assert out.note == "code index changed during discovery"
+
+
+@pytest.mark.asyncio
+async def test_a_whole_shipment_inside_a_discovery_discards_the_candidates(monkeypatch, index):
+    """A complete snapshot of the head's own commit begins and ends while the candidates
+    are grounded. The state names no shipment before the reads nor after them, and the
+    head and the published tip are where they were: only the shipment last applied
+    differs. The candidates were read from both sides of that snapshot. With no
+    shipment in between they are returned."""
+    from server.code.app.prose_candidates import discover_candidates
+
+    entry = {"org": "o", "namespace": "ns", "repo": "example/deliveries", "git_branch": "main"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**entry, "indexer": "external"}]))
+    published, grounded, applied = CodeRepo.all_state, CodeRepo.chunks_by_keys, {"value": "batch-1"}
+    ends = ["batch-2"]
+
+    async def named(self, org, ns):
+        return {**await published(self, org, ns), "index_shipment": dict(applied)}
+
+    async def applied_meanwhile(self, org, namespace, model, keys):
+        if ends:
+            applied["value"] = ends.pop()
+        return await grounded(self, org, namespace, model, keys)
+
+    monkeypatch.setattr(CodeRepo, "all_state", named)
+    monkeypatch.setattr(CodeRepo, "chunks_by_keys", applied_meanwhile)
+    out = await discover_candidates("o", "ns", PROSE)
+    assert (out.status, out.candidates, out.as_of) == ("deferred", [], {})
+    assert out.note == "code index changed during discovery"
+    out = await discover_candidates("o", "ns", PROSE)  # nothing is applied across this one
+    assert (out.status, out.as_of["commit"]) == ("candidates", COMMIT)
 
 
 @pytest.mark.parametrize("incomplete", ["unpublished_tip", "slice", "bootstrap", "wrong_branch"])

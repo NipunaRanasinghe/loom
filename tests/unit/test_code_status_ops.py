@@ -413,6 +413,30 @@ async def test_index_status_of_a_namespace_no_entry_indexes_names_no_repository(
 
 
 @pytest.mark.asyncio
+async def test_a_commit_is_judged_on_the_cached_heads_when_the_state_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry this deployment indexes applies no shipment: when the state read a
+    commit is judged on fails, the commit is judged against the cached status's heads,
+    as it was."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    reads = {"n": 0}
+
+    async def all_state(self: Any, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        reads["n"] += 1
+        if reads["n"] > 1:  # the cached status read, then this call's own read
+            raise RuntimeError("the replica did not answer")
+        return dict(_STATE)
+
+    monkeypatch.setattr(_FakeRepo, "all_state", all_state)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit="a" * 40))
+    assert reads["n"] == 2 and out.commit_coverage is not None
+    assert out.commit_coverage.fast is True and out.commit_coverage.commits_since == 0
+    assert out.commit_coverage.waiting_on == ["C++"]  # the cached tier has not reached it
+
+
+@pytest.mark.asyncio
 async def test_index_status_survives_missing_clone(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.code.app.index.gitrepo as gitrepo
     from server.code.api.models_status import CodeIndexStatusInput
@@ -588,6 +612,21 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     monkeypatch.setattr(settings, "code_pr_history_enabled", False)
     out = await index_status.handle_code_coverage(CodeCoverageInput())
     assert out.as_of_commit == "a" * 40
+
+    async def with_a_leftover_mark(self: Any, org: str, ns: str) -> dict[str, Any]:
+        return {**_STATE, "index_shipment_unfinished": {"value": "batch-2"}}
+
+    marks_read: list[str] = []
+
+    async def state_rows(self: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        marks_read.append(ns)
+        return {}
+
+    # an entry this deployment indexes leaves such a row inert, and reads no marks again
+    monkeypatch.setattr(_FakeRepo, "all_state", with_a_leftover_mark)
+    monkeypatch.setattr(_FakeRepo, "state_rows", state_rows, raising=False)
+    assert (await index_status.handle_code_coverage(CodeCoverageInput())).as_of_commit == "a" * 40
+    assert marks_read == []
     by = {row.lang: row for row in out.languages}
     assert [row.lang for row in out.languages] == ["cpp", "python", ""]  # most files first
     cpp = by["cpp"]
@@ -1001,7 +1040,10 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app.index import commit_coverage as cc
 
-    async def _cov(git_dir, commit, head, tiers, paths=None, gap=""):
+    async def _cov(
+        git_dir, commit, head, tiers, paths=None, gap="", unfinished=False, unread=False
+    ):
+        assert not (unfinished or unread)  # an entry this deployment indexes ships nothing
         return {
             "commit": commit,
             "in_mirror": True,

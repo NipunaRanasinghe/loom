@@ -1099,13 +1099,14 @@ def _facet_set(row: dict[str, Any]) -> set[tuple[str, str]]:
 async def handle_code_tests_for(input: Any) -> Any:
     """code.tests_for: the stateless tests whose statement records carry every named facet —
     one keyed read of `loom.code_test_facets` instead of a grep."""
-    from server.code.app.common import index_as_of
+    from server.code.app.common import as_of_watch, index_as_of
 
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
     closest = bool(input.closest)
     at = await at_commit.resolve(repo, org, ns, input.at_commit, op="code.tests_for")
     past = at is not None and at.past
@@ -1133,6 +1134,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         # carried these names: a statement removed after it matches nothing at the head
         elif not past:
             verdict = "no_match"
+    await at_commit.confirm(at, op="code.tests_for")  # after the last read of index rows
     paths = [str(t["path"]) for t in tests]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
@@ -1175,7 +1177,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         verdict=verdict,
         abstain=verdict == "not_covered",
         uncovered_kinds=uncovered_kinds,
-        as_of=await index_as_of(repo, org, ns),
+        as_of=await across.after(),
         at_commit=seen.block(at) if at is not None else {},
         tokens_returned=sum(len(p) + 24 for p in paths) // 4,
         took_ms=int((time.monotonic() - started) * 1000),
