@@ -1024,6 +1024,30 @@ async def test_an_abort_refuses_a_freeze_its_copy_did_not_write_before_it_change
 
 
 @pytest.mark.asyncio
+async def test_an_abort_names_a_freeze_another_postgres_wrote_after_its_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an abort whose first read saw `clickhouse` reports itself done while
+    another Postgres's `--apply` froze the deployment since: the operator would take the
+    deployment for one that boots on ClickHouse again. Its own copy is still undone, and the
+    freeze, which is not its own, is left as it is."""
+    events: list[Any] = []
+    store = _PG(events, "c1", dict(_MIGRATING))
+    _deployment(monkeypatch, store)
+    ch = _CH(events, [("d1", "c1")])
+    ch.record = dict(_FROZEN)
+    with pytest.raises(
+        mover.Refused,
+        match="^the pre-copy c1 is undone, and ClickHouse records `migrating` at epoch 5, "
+        "which another Postgres's `--apply` wrote: point LOOM_PG_DSN at that Postgres and "
+        "run --abort there$",
+    ):
+        await mover.abort(ch, _RECORD)
+    assert store.copy is None and ch.record == _FROZEN
+    assert not [e for e in events if str(e[-1]).startswith("record ")]
+
+
+@pytest.mark.asyncio
 async def test_an_abort_thaws_a_freeze_clickhouse_does_not_read_yet(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2418,7 +2418,12 @@ async def freeze(ch: Any, copy: authority_copy.Marker) -> dict[str, Any]:
             await pg_profile.write_ch_record(ch, "migrating", epoch, deployment, quorum=True)
     with _answered("the read of `migrating`"):
         frozen = await pg_profile.ch_record_if_migrated(ch, warn=False)
-    if frozen is None or frozen["authority"] != "migrating":
+    if (
+        frozen is None
+        or frozen["authority"] != "migrating"
+        or int(frozen["epoch"]) != epoch
+        or str(frozen["deployment_id"]) != deployment
+    ):
         raise Refused(
             "ClickHouse does not read back the `migrating` record just written: run the "
             "command again"
@@ -2706,13 +2711,14 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> Aborted | None:
     record `aborting` in one transaction, then delete the copy's marker and wait until no
     replica reads it, then give Loom's ClickHouse user back the host lists the fence
     recorded, then record `clickhouse` again if `--apply` froze it, then drop the copy's
-    row, its id and fence with it, and the record. The copy goes before the marker, so no
-    erasure, redaction, privacy purge or org deletion skips a copy that holds memory;
-    between the two they fail and are retried. Each step can run again: a run that stopped
-    resumes from what it finds, and the record still names the deployment. Once it reads
-    `aborting`, what is left in ClickHouse is the marker rows naming the copy's id, a random
-    one, which only the copy this Postgres held can have written; the run again deletes
-    those whatever else ClickHouse marks by then. The caller holds `pass_lock`."""
+    row, its id and fence with it, and the record, then refuse if another Postgres's
+    `--apply` froze the deployment meanwhile (`_check_unfrozen`). The copy goes before the
+    marker, so no erasure, redaction, privacy purge or org deletion skips a copy that holds
+    memory; between the two they fail and are retried. Each step can run again: a run that
+    stopped resumes from what it finds, and the record still names the deployment. Once it
+    reads `aborting`, what is left in ClickHouse is the marker rows naming the copy's id, a
+    random one, which only the copy this Postgres held can have written; the run again
+    deletes those whatever else ClickHouse marks by then. The caller holds `pass_lock`."""
     import asyncpg
 
     set_query_tag("authority.migrate.abort")
@@ -2830,7 +2836,25 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> Aborted | None:
         await conn.execute(
             f"DELETE FROM loom.authority WHERE authority = '{authority_copy.ABORTING}'"
         )
+    await _check_unfrozen(ch, held_copy)
     return Aborted(held_copy, fenced.user if fenced else None, thawed_at)
+
+
+async def _check_unfrozen(ch: Any, held_copy: str) -> None:
+    """Refuse when ClickHouse records `migrating` once `--abort` undid its copy: another
+    Postgres's `--apply` froze the deployment after this run's first read, which saw no
+    freeze, and only that Postgres undoes it. Read last, so a freeze that lands at any point
+    of the run is named instead of an abort reported as done."""
+    from server.core import pg_profile
+
+    with _answered("the read of its authority record"):
+        recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    if recorded is not None and recorded["authority"] == "migrating":
+        raise Refused(
+            f"the pre-copy {held_copy} is undone, and ClickHouse records `migrating` at epoch "
+            f"{recorded['epoch']}, which another Postgres's `--apply` wrote: point "
+            "LOOM_PG_DSN at that Postgres and run --abort there"
+        )
 
 
 async def _thaw(ch: Any, deployment: str, frozen_epoch: int | None) -> int | None:

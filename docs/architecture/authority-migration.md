@@ -478,11 +478,11 @@ written since the last pass.
    that took it first leaves no copy to freeze for), write ClickHouse's record as
    `migrating` at that epoch on a majority of the replicas (`insert_quorum = 'auto'`, or 1
    on a table with one replica, where `'auto'` waits out its timeout and fails), and read it
-   back. A run after a stop keeps a `migrating` record at the copy's epoch, and refuses one
-   at another epoch, which another Postgres's `--apply` wrote. Both builds of a rolling
-   upgrade already refuse to boot on an authority other than the configured one, and a CLI
-   command that connects to the stores for the org it writes refuses to run, so no new
-   memory writer starts.
+   back at that epoch and deployment. A run after a stop keeps a `migrating` record at the
+   copy's epoch, and refuses one at another epoch, which another Postgres's `--apply` wrote.
+   Both builds of a rolling upgrade already refuse to boot on an authority other than the
+   configured one, and a CLI command that connects to the stores for the org it writes
+   refuses to run, so no new memory writer starts.
 2. **Fence.** Record on the copy's row, in a transaction of its own, Loom's user and the
    host lists it can connect from, read on every server and the same on each, once the mover
    gave the user those lists again and read them back unchanged: ClickHouse lists some
@@ -588,7 +588,9 @@ copy, or fail on a full disk, before the copy empties. Then:
    land later and the later epoch outranks it; a record above the freeze is a run before's
    thaw, and `migrating` at another epoch refuses;
 5. it deletes the copy's row, its id and the fence with it, and `loom.authority`, leaving
-   the Postgres empty.
+   the Postgres empty, then reads ClickHouse's record once more: a `migrating` record there
+   is another Postgres's `--apply`, which froze the deployment after the first read, and it
+   refuses, naming it, instead of reporting the deployment back on ClickHouse.
 
 The copy goes before the marker, so no moment passes in which an erasure, a redaction, a
 privacy purge or an org deletion skips a copy that still holds memory. Each step can repeat:

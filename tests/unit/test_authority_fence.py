@@ -275,6 +275,32 @@ async def test_the_freeze_refuses_a_record_it_does_not_read_back(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read_back",
+    [
+        {"authority": "migrating", "epoch": 9, "deployment_id": "d1"},
+        {"authority": "migrating", "epoch": 5, "deployment_id": "d2"},
+    ],
+    ids=["another epoch", "another deployment"],
+)
+async def test_the_freeze_refuses_a_migrating_record_it_did_not_write(
+    monkeypatch: pytest.MonkeyPatch, read_back: dict[str, Any]
+) -> None:
+    """Fails when the freeze takes a `migrating` record at another epoch or of another
+    deployment for the one it wrote (a lagging replica's older freeze, another Postgres's):
+    the fence would lock Loom's user for a freeze this copy's row does not record."""
+    _deployment(monkeypatch, _FencePG([]))
+    ch = _RecordCH(dict(_CLICKHOUSE))
+    ch.overtaken = read_back
+    with pytest.raises(
+        mover.Refused,
+        match="^ClickHouse does not read back the `migrating` record just written: run the "
+        "command again$",
+    ):
+        await mover.freeze(ch, _COPY)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("replicas", [1, 2])
 async def test_the_thaw_writes_the_record_as_the_freeze_does_and_reads_back_its_own(
     replicas: int,
