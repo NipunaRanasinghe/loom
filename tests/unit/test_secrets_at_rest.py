@@ -178,6 +178,16 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     written: list[list[tuple[str, ...]]] = []
 
     class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if "FROM loom.signing_keys" in sql:
+                # No signing key here; the root's record is never read as one.
+                assert "AND kid <> 'default'" in sql
+                return []
+            assert "FROM loom.org_oidc_connections" in sql
+            # Read in key order from past the cursor: one page holds every row.
+            assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            return rows
+
         async def executemany(self, sql: str, args: list[tuple[str, ...]]) -> None:
             assert sql.endswith("AND client_secret_sealed = $4")
             written.append(list(args))
@@ -186,16 +196,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     async def transaction() -> Any:
         yield _Conn()
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.signing_keys" in sql:
-            # No signing key here; the root's record is never read as one.
-            assert "AND kid <> 'default'" in sql
-            return []
-        assert "FROM loom.org_oidc_connections" in sql
-        return rows
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "transaction", transaction)
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"

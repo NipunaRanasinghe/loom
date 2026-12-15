@@ -19,6 +19,7 @@ from server.cli._ch import OrgFree, reads, revokes, run_connected, writes
 from server.cli._client import token_path
 from server.core import principals
 from server.core.pg import AuthorityMismatch
+from server.core.pg_copy import CopyPending
 from server.core.retirement import unfinished
 
 
@@ -632,33 +633,16 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
     from server.core.principals import org_of_end_user_revocation
 
     try:
-        expires_at = _parse_expires_at(args.expires_at)
-        issued_before = _parse_expires_at(args.issued_before)
+        expires_at, issued_before = _revoke_token_times(args)
     except ValueError as e:
-        print(
-            f"  ✗ --expires-at / --issued-before must be ISO-8601 (e.g. 2027-01-31T00:00:00Z): {e}",
-            file=sys.stderr,
-        )
-        return 2
-    if issued_before is not None and not args.subject:
-        print("  ✗ --issued-before narrows a --subject revocation; pass --subject", file=sys.stderr)
+        print(f"  ✗ {e}", file=sys.stderr)
         return 2
     subject = (args.subject or "").strip()
     end_user_org = org_of_end_user_revocation(subject)
-    problem = principals.revocation_refusal(subject) if args.subject is not None else None
-    if problem:
-        print(f"  ✗ {problem}", file=sys.stderr)
-        return 2
-    if args.scim and (issued_before is None or expires_at is not None):
-        print(
-            "  ✗ --scim narrows SCIM's revocation, which never lapses; pass --issued-before "
-            "and no --expires-at",
-            file=sys.stderr,
-        )
-        return 2
     for_good = bool(args.subject) and not args.scim and expires_at is None and issued_before is None
 
     async def _run(ch: Any) -> int:
+        await revocation.require_copied()
         if args.list:
             return _print_revocations(await revocation.list_active(), as_json=args.json)
         token_id = (args.jti or subject).strip()
@@ -702,13 +686,37 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
             _run,
             org_free=_revoke_kind(args, expires_at=expires_at, issued_before=issued_before),
         )
-    except AuthorityMismatch:
-        raise  # a shell configured for another deployment: its own one-line refusal
+    except (AuthorityMismatch, CopyPending):
+        raise  # another deployment's shell, or a copy not done: its own one-line refusal
     except Exception as e:  # a revocation that did not land must say so
         if unfinished(e):
             raise  # `_dispatch` prints it
         print(f"  ✗ revocation not recorded: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
+
+
+def _revoke_token_times(args: argparse.Namespace) -> tuple[Any, Any]:
+    """`revoke-token`'s `--expires-at` and `--issued-before`. Raises ValueError naming a
+    refused combination of its flags."""
+    try:
+        expires_at = _parse_expires_at(args.expires_at)
+        issued_before = _parse_expires_at(args.issued_before)
+    except ValueError as e:
+        raise ValueError(
+            f"--expires-at / --issued-before must be ISO-8601 (e.g. 2027-01-31T00:00:00Z): {e}"
+        ) from e
+    if issued_before is not None and not args.subject:
+        raise ValueError("--issued-before narrows a --subject revocation; pass --subject")
+    subject = (args.subject or "").strip()
+    problem = principals.revocation_refusal(subject) if args.subject is not None else None
+    if problem:
+        raise ValueError(problem)
+    if args.scim and (issued_before is None or expires_at is not None):
+        raise ValueError(
+            "--scim narrows SCIM's revocation, which never lapses; pass --issued-before "
+            "and no --expires-at"
+        )
+    return expires_at, issued_before
 
 
 async def _revoke_for_good(subject: str, *, by: str, org: str, reason: str) -> Any:
@@ -816,7 +824,8 @@ def _add_revoke_token_parser(sub: Any) -> None:
     p_revoke = sub.add_parser(
         "revoke-token",
         help="Revoke one token by jti or subject (writes loom.revoked_tokens "
-        "through the revocation module; needs the configured ClickHouse).",
+        "through the revocation module; needs the configured ClickHouse, or Postgres "
+        "under the Postgres authority).",
     )
     which = p_revoke.add_mutually_exclusive_group(required=True)
     which.add_argument(

@@ -374,5 +374,7 @@ def test_the_boot_copies_the_moved_tables(monkeypatch: pytest.MonkeyPatch) -> No
         "machine_identities",
         "service_accounts",
         "namespace_invites",
+        "revoked_tokens",
+        "oauth_state",
     ]
     assert ran == [(ch, copied)]

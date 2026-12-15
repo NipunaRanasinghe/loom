@@ -448,7 +448,15 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
 def table_copies() -> list[Copy]:
     """The copies of the ClickHouse tables this release moves to Postgres
     (`server.core.pg_copy`)."""
-    from server.auth import attempts, claims, keyring, machines, service_accounts
+    from server.auth import (
+        attempts,
+        claims,
+        keyring,
+        machines,
+        oauth_store,
+        revocation,
+        service_accounts,
+    )
     from server.identity.store import invites
 
     return [
@@ -458,6 +466,8 @@ def table_copies() -> list[Copy]:
         machines.COPY,
         service_accounts.COPY,
         invites.COPY,
+        revocation.COPY,
+        oauth_store.COPY,
     ]
 
 

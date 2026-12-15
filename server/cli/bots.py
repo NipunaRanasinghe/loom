@@ -121,7 +121,7 @@ def _fail(message: str, code: int = 2) -> int:
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
-    from server.auth import machines
+    from server.auth import machines, revocation
     from server.auth.grant_claims import NotClaimed
     from server.core.errors import GrantBusyError
     from server.identity.app import account_admin
@@ -149,6 +149,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
         return _fail(str(e))
 
     async def _run(ch: Any) -> int:
+        # A replace writes a cutoff among the revocations.
+        await revocation.require_copied()
         if args.generate_key:
             # Never over an existing file, and gone again if the bot is refused.
             try:
@@ -211,9 +213,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_disable(args: argparse.Namespace) -> int:
+    from server.auth import revocation
     from server.identity.app import account_admin
 
     async def _run(ch: Any) -> int:
+        await revocation.require_copied()  # a disable writes a cutoff among them
         if not await account_admin.disable_bot(args.name, by=f"cli:{getpass.getuser()}"):
             return _fail(f"no bot {args.name!r}")
         print(f"bot {args.name} disabled; its tokens are revoked")

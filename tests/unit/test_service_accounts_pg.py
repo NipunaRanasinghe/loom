@@ -733,7 +733,7 @@ async def test_what_the_commands_read_and_write_refuses_while_the_copy_is_pendin
     with pytest.raises(pg_copy.CopyPending):
         await service_accounts.revoke_created_by(["alice@x.io"], revoked_by="cli")
     with pytest.raises(pg_copy.CopyPending):
-        await cell_scim._services_page(None, time.monotonic() + 30)
+        await cell_scim._pg_page("services", None, time.monotonic() + 30)
     with pytest.raises(pg_copy.CopyPending):
         await pg_machines.active("triage")
     for rows in (pg_service_accounts.export_rows(["acme"]), pg_machines.export_rows(["acme"])):
@@ -814,4 +814,6 @@ def test_a_bot_command_refuses_in_one_line_while_the_copy_is_pending(
     )
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()
-    assert len(err) == 1 and "loom.machine_identities" in err[0] and "loom migrate" in err[0]
+    # A create or a disable asks first after the revocations, among which it writes a cutoff.
+    copy = "loom.machine_identities" if command == "list" else "loom.revoked_tokens"
+    assert len(err) == 1 and copy in err[0] and "loom migrate" in err[0]

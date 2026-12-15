@@ -71,12 +71,16 @@ async def now() -> datetime:
 
 async def record_root(kid: str, record: str, *, force: bool) -> None:
     """Write the root's `record` into the row of `kid` when it holds none (always, with
-    `force`). A retired root stays retired: only the record changes."""
+    `force`). A retired root stays retired: only the record changes, and its created_at,
+    which says since when that root is the deployment's (`loom secrets reseal` counts the
+    sessions sealed before it)."""
     await pg.execute(
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at) "
         "VALUES ($1, 'HS256', $2, 'epoch') "
-        "ON CONFLICT (kid) DO UPDATE SET sealed_key = EXCLUDED.sealed_key "
-        "WHERE $3::boolean OR loom.signing_keys.sealed_key = ''",
+        "ON CONFLICT (kid) DO UPDATE SET sealed_key = EXCLUDED.sealed_key, "
+        "created_at = clock_timestamp() "
+        "WHERE ($3::boolean OR loom.signing_keys.sealed_key = '') "
+        "AND loom.signing_keys.sealed_key <> EXCLUDED.sealed_key",
         kid,
         record,
         force,
@@ -114,6 +118,14 @@ async def root_record(kid: str) -> str:
     """The record the row of `kid` holds ('' for none)."""
     recorded = await pg.fetchval("SELECT sealed_key FROM loom.signing_keys WHERE kid = $1", kid)
     return str(recorded or "")
+
+
+async def root_recorded(kid: str) -> tuple[str, datetime | None]:
+    """The record the row of `kid` holds and when it was written ('' and None for none)."""
+    row = await pg.fetchrow(
+        "SELECT sealed_key, created_at FROM loom.signing_keys WHERE kid = $1", kid
+    )
+    return ("", None) if row is None else (str(row["sealed_key"]), row["created_at"])
 
 
 # -- the copy at the upgrade's boot (`server.core.pg_copy`) --------------------------------

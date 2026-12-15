@@ -510,7 +510,7 @@ async def test_cell_scim_and_the_export_read_postgres(admin: Any) -> None:
         (org, "live", live["sa_subject"])
     ]
     assert [r["name"] async for r in pg_machines.export_rows([org])] == [bot["name"]]
-    page = await cell_scim._services_page((org, ""), time.monotonic() + 30)
+    page = await cell_scim._pg_page("services", (org, ""), time.monotonic() + 30)
     ours = [i for i in page["identities"] if i[0] == org]
     assert ours == [
         (

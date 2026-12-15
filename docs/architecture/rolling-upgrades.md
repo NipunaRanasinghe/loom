@@ -53,8 +53,12 @@ copied, their ClickHouse rows are deleted, so no key sealed under a root a later
 retires stays where the reseal no longer reaches. Service-account tokens and bots are copied
 whole, revoked and disabled ones too, since a revocation still reaches what their tokens
 made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them, a week
-past their expiry, so a user's erasure still finds the ones that user made. ClickHouse-only
-reads and writes those tables in ClickHouse as before.
+past their expiry, so a user's erasure still finds the ones that user made. Every unexpired
+revocation is copied, its text stored escaped so none is skipped, and the boot stops if a
+page's revocations did not all land. OAuth clients registered within 90 days, unexpired
+refresh grants and owed revocations are copied, then ClickHouse's partition of refresh
+grants is dropped, so no identity provider token sealed under a root a later reseal retires
+stays in ClickHouse. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 

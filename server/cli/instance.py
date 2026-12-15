@@ -56,12 +56,15 @@ def register_instance_cli(sub: Any) -> None:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
+    from server.auth import revocation
     from server.cli._ch import reads, run_connected
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
     from server.cli.instance_bundle import TransferRefused
     from server.cli.instance_export import export
 
     async def _run(ch: Any) -> dict[str, Any]:
+        # Its REVOKED marks would miss a revocation not yet copied.
+        await revocation.require_copied()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
             export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
@@ -83,6 +86,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
+    from server.auth import revocation
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
@@ -102,6 +106,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:
+        # Its check of the bundle's people against the target's revocations would miss one
+        # not yet copied.
+        await revocation.require_copied()
         # Every read sees the target's latest writes, on whichever replica it lands: what a
         # rerun must not write again is decided by them. No request waits on the run, so
         # the blacklist checks each value whole rather than within a request's budget.

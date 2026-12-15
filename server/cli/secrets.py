@@ -67,8 +67,11 @@ PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
         "",
     ),
 )
-# SEALED's tables the Postgres authority holds in Postgres alone: those PG_SEALED lists.
-_IN_POSTGRES = frozenset({t for t, *_ in PG_SEALED} & {t for t, *_ in SEALED})
+# SEALED's tables the Postgres authority holds in Postgres alone: those PG_SEALED lists, and
+# oauth_state, whose sessions' refresh grants lapse there instead (`_lapsing_grants`).
+_IN_POSTGRES = frozenset({t for t, *_ in PG_SEALED} & {t for t, *_ in SEALED}) | {
+    "loom.oauth_state"
+}
 # not a setting: rows per transaction of a one-off operator command
 _PG_BATCH = 500
 # Each table's key, to name a row whose value opens with neither root.
@@ -237,10 +240,12 @@ async def reseal_all(
 
 async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
     """`PG_SEALED`'s values that open only with the previous root, sealed again (unless
-    `dry_run`), up to `_PG_BATCH` rows a transaction: per table and column how many, and
-    the keys of the rows neither root opens. A row is written only while it still holds
-    the value read, so an edit made meanwhile, sealed under the new root, stands. Nothing
-    without the Postgres authority."""
+    `dry_run`): per table and column how many, and the keys of the rows neither root opens.
+    Each table is walked in pages of `_PG_BATCH` rows in key order, each page read and its
+    changes written in one transaction, so a run holds one page, and one cut short keeps the
+    pages it wrote. A row is written only while it still holds the value read, so an edit
+    made meanwhile, sealed under the new root, stands. Nothing without the Postgres
+    authority."""
     from server.core import pg
 
     counts: dict[str, int] = {}
@@ -248,33 +253,51 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     if not pg.enabled():
         return counts, lost
     for table, keys, column, purpose, row_filter in PG_SEALED:
-        named = ", ".join(f"{k}::text AS {k}" for k in keys)
-        rows = await pg.fetch(
-            f"SELECT {named}, {column} FROM {table} WHERE {column} != ''"
-            + (f" AND {row_filter}" if row_filter else "")
-            + f" ORDER BY {', '.join(keys)}"
-        )
-        changes: list[tuple[str, ...]] = []
-        unopened: list[str] = []
-        for row in rows:
-            key = tuple(str(row[k]) for k in keys)
-            new, opens = _resealed_value(str(row[column]), (), purpose)
-            if not opens:
-                unopened.append("/".join(key))
-            if new is not None:
-                changes.append((*key, new, str(row[column])))
-        counts[f"{table}.{column}"] = len(changes)
+        n, unopened = await _reseal_pg_table(table, keys, column, purpose, row_filter, dry_run)
+        counts[f"{table}.{column}"] = n
         if unopened:
             lost[f"{table}.{column}"] = unopened
-        if dry_run or not changes:
-            continue
-        by_key = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
-        n = len(keys)
-        update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {by_key} AND {column} = ${n + 2}"
-        for start in range(0, len(changes), _PG_BATCH):
-            async with pg.transaction() as conn:
-                await conn.executemany(update, changes[start : start + _PG_BATCH])
     return counts, lost
+
+
+async def _reseal_pg_table(
+    table: str, keys: tuple[str, ...], column: str, purpose: str, row_filter: str, dry_run: bool
+) -> tuple[int, list[str]]:
+    from server.core import pg
+
+    named = ", ".join(f"{k}::text AS {k}" for k in keys)
+    # Each key as text, so '' is below every key (a uuid's text sorts as the uuid does).
+    texts = ", ".join(f"{k}::text" for k in keys)
+    cursor = ", ".join(f"${i}" for i in range(1, len(keys) + 1))
+    page_sql = (
+        f"SELECT {named}, {column} FROM {table} WHERE ({texts}) > ({cursor}) "
+        f"AND {column} <> ''"
+        + (f" AND {row_filter}" if row_filter else "")
+        + f" ORDER BY {texts} LIMIT {_PG_BATCH}"
+    )
+    match = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
+    n = len(keys)
+    update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {match} AND {column} = ${n + 2}"
+    count = 0
+    unopened: list[str] = []
+    after: tuple[str, ...] = ("",) * len(keys)
+    while True:
+        async with pg.transaction() as conn:
+            rows = await conn.fetch(page_sql, *after)
+            changes: list[tuple[str, ...]] = []
+            for row in rows:
+                key = tuple(str(row[k]) for k in keys)
+                new, opens = _resealed_value(str(row[column]), (), purpose)
+                if not opens:
+                    unopened.append("/".join(key))
+                if new is not None:
+                    changes.append((*key, new, str(row[column])))
+            if changes and not dry_run:
+                await conn.executemany(update, changes)
+        count += len(changes)
+        if len(rows) < _PG_BATCH:
+            return count, unopened
+        after = tuple(str(rows[-1][k]) for k in keys)
 
 
 async def _reseal_registry(
@@ -392,6 +415,32 @@ async def _pg_in_flight() -> tuple[int, int]:
     return n, last
 
 
+async def _lapsing_grants() -> int:
+    """Under the Postgres authority, when the last of the sessions' refresh grants whose
+    identity provider token opens only with the previous root lapses (epoch seconds), 0 for
+    none. Not resealed: a deployment holds too many to rewrite within a hook's deadline. A
+    grant is written when its refresh token is issued and lapses 30 days later, so those
+    sealed under the previous root were issued before the current root was recorded, and
+    they lapse on their own. Before it is recorded, every grant is the previous root's. 0
+    under ClickHouse-only, where `SEALED` reseals them."""
+    from server.auth import pg_keyring, pg_oauth_store
+    from server.auth.keyring import ROOT_KID, records_root
+    from server.auth.oauth import _REFRESH_TTL
+    from server.core import pg
+    from server.settings import settings
+
+    if not pg.enabled():
+        return 0
+    record, at = await pg_keyring.root_recorded(ROOT_KID)
+    before = None
+    if at is not None and records_root(record, str(settings.jwt_secret)):
+        # A process on the previous root seals under it until its heartbeat finds the
+        # root changed, as the reseal's wait allows for.
+        late = 2 * float(settings.instance_heartbeat_seconds)
+        before = int(at.timestamp() + _REFRESH_TTL + late)
+    return await pg_oauth_store.last_grant_lapse(before)
+
+
 def _sealed_under_previous(value: str) -> bool:
     """Whether a sign-in state value holds an unspent IdP refresh token that opens only
     with the previous root."""
@@ -420,11 +469,13 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(ch: Any) -> int:
-        from server.auth import keyring
-        from server.core import pg_copy
+        from server.auth import keyring, oauth_store
+        from server.core import pg, pg_copy
 
         try:
             await keyring.require_copied()
+            if pg.enabled():
+                await pg_copy.require_copied(oauth_store.COPY.name)
         except pg_copy.CopyPending:
             # A publish hook runs `--dry-run` before any process of the new build copied.
             print(f"✗ {PUBLISH_LATER}", file=sys.stderr)
@@ -447,31 +498,40 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         lost |= pg_lost
         try:
             pending, until = await in_flight(ch)
+            lapse = await _lapsing_grants()
         except Exception as e:  # noqa: BLE001 — only the check needs it; a reseal goes on
-            print(f"! cannot read the sign-ins in flight: {e}", file=sys.stderr)
+            print(f"! cannot read the sign-ins in flight or the sessions: {e}", file=sys.stderr)
             if args.check:
                 return 1
-            pending, until = 0, 0
+            pending, until, lapse = 0, 0, 0
         for where, n in counts.items():
             print(f"  {where}: {n} {'to reseal' if dry else 'resealed'}")
         if pending:
-            last = datetime.fromtimestamp(until, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             print(
                 f"  loom.oauth_signin_state: {pending} sign-in{'s' * (pending > 1)} in flight "
-                f"under the previous root, the last expiring at {last}"
+                f"under the previous root, the last expiring at {_utc(until)}"
+            )
+        if lapse:
+            print(
+                "  loom.oauth_state: sessions signed in under the previous root, not "
+                f"resealed; the last lapses at {_utc(lapse)}"
             )
         for where, keys in lost.items():
             print(f"! {where}: opens with neither root, enter it again: {', '.join(keys)}")
         if lost and not checked:
             print("✗ no recorded root to check LOOM_JWT_SECRET_PREVIOUS against", file=sys.stderr)
             return 1
-        if args.check and (any(counts.values()) or pending):
+        if args.check and (any(counts.values()) or pending or lapse):
             print("✗ values still open only with LOOM_JWT_SECRET_PREVIOUS", file=sys.stderr)
             return 1
         print("✓ dry run, nothing written" if dry else "✓ resealed under LOOM_JWT_SECRET")
         return 0
 
     return run_connected(_go, org_free=_reseal_org_free(args))
+
+
+def _utc(epoch_s: int) -> str:
+    return datetime.fromtimestamp(epoch_s, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def register_secrets_cli(sub: Any) -> None:
