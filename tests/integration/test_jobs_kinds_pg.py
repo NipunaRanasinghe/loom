@@ -1,9 +1,9 @@
 """What the queues moving onto `loom.jobs` share, against Postgres on a database of the
 test's own (LOOM_PG_DSN): jobs of given ids, one at a time or many in one statement, the
-copy of a moved queue's rows, the identity columns and the summary, the claim's org skip
-scan, `claim_keys`, `claim_ids`, `withdraw`, an erasure's batched first phase over
-finished jobs and its reach into the identity columns, and the kind-predicated indexes
-(server/core/jobs.py, schemas/pg_migrations/053_jobs_identity.sql)."""
+copy of a moved queue's rows, a failed run's error, the identity columns and the summary,
+the claim's org skip scan, `claim_keys`, `claim_ids`, `withdraw`, an erasure's batched first
+phase over finished jobs and its reach into the identity columns, and the kind-predicated
+indexes (server/core/jobs.py, schemas/pg_migrations/053_jobs_identity.sql)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import asyncpg
 import pytest
 
 from server.core import jobs, pg
@@ -240,6 +241,21 @@ async def test_copy_carries_rows_at_their_state_and_times_and_replaces_none(dsn:
     assert [j.id for j in taken] == [hook[0].id]
 
 
+async def test_a_failed_run_stores_its_error_with_a_question_mark_for_what_text_refuses(
+    dsn: str,
+) -> None:
+    """An error may quote content holding a NUL or a lone surrogate; the run still ends."""
+    retried = await jobs.enqueue("o", KIND, {})
+    _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
+    await jobs.fail(run, "bad\x00", retry_after_s=60)
+    dead = await jobs.enqueue("o", KIND, {})
+    _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
+    await jobs.fail(run, "lone \ud800")
+    for job_id, ended in ((retried, ("ready", "bad?")), (dead, ("failed", "lone ?"))):
+        row = await _row("o", job_id)
+        assert (row["state"], row["last_error"]) == ended
+
+
 async def test_a_save_replaces_the_summary_under_its_token(dsn: str) -> None:
     job_id = await jobs.enqueue("o", KIND, {"users": {"u1": {}}}, summary={"spent": 0})
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
@@ -435,10 +451,12 @@ async def test_withdraw_deletes_an_unstarted_job_and_cancels_a_running_one(dsn: 
     assert await jobs.sweep(KIND, 0, limit=10, states=("cancelled",)) == 2
 
 
-async def _waiting(count: int) -> None:
-    """Until `count` statements of this database wait on a lock."""
+async def _waiting(conn: Any, count: int) -> None:
+    """Until `count` statements of this database wait on a lock, asked on `conn`, whose
+    open transaction would otherwise keep reading its first view of pg_stat_activity."""
     for _ in range(200):
-        waiting = await pg.fetchval(
+        await conn.execute("SELECT pg_stat_clear_snapshot()")
+        waiting = await conn.fetchval(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
             "AND cardinality(pg_blocking_pids(pid)) > 0"
         )
@@ -453,19 +471,24 @@ async def test_a_withdraw_and_a_users_erasure_never_deadlock(
 ) -> None:
     """A withdraw locks its jobs in id order, as the erasure's fence does: it holds the
     lower job and waits on the higher one another transaction holds, the fence waits on the
-    lower one, and once the holder ends both finish."""
+    lower one, and once the holder ends both finish. The holder's connection is its own, so
+    the withdraw and the erasure fit a pool of two."""
     low, high = UUID(int=1), UUID(int=2)
     await jobs.enqueue("o", KIND, {}, job_id=low, user_id="u1")
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
     assert run.id == low
     await jobs.enqueue("o", KIND, {}, job_id=high, user_id="u1", delay_s=3600)
     monkeypatch.setattr(pg, "wait_out", lambda leases: asyncio.sleep(0))
-    async with pg.transaction() as holder:
-        await holder.execute("SELECT 1 FROM loom.jobs WHERE id = $1 FOR UPDATE", high)
-        withdraw = asyncio.create_task(jobs.withdraw("o", KIND, [low, high]))
-        await _waiting(1)
-        erase = asyncio.create_task(steps_pg.delete_pg_cell_jobs_by_user("o", "u1"))
-        await _waiting(2)
+    holder = await asyncpg.connect(dsn)
+    try:
+        async with holder.transaction():
+            await holder.execute("SELECT 1 FROM loom.jobs WHERE id = $1 FOR UPDATE", high)
+            withdraw = asyncio.create_task(jobs.withdraw("o", KIND, [low, high]))
+            await _waiting(holder, 1)
+            erase = asyncio.create_task(steps_pg.delete_pg_cell_jobs_by_user("o", "u1"))
+            await _waiting(holder, 2)
+    finally:
+        await holder.close()
     assert await asyncio.wait_for(withdraw, 10) == 2
     assert await asyncio.wait_for(erase, 10) == 1
     assert await pg.fetchval("SELECT count(*) FROM loom.jobs") == 0

@@ -1088,7 +1088,9 @@ async def fail(
     job: Job, error: str, *, retry_after_s: float | None = None, conn: Any = None
 ) -> None:
     """The run failed with `error`: the job is ready again `retry_after_s` from now, or with
-    none, failed for good."""
+    none, failed for good. The error is stored with `?` for each NUL and lone surrogate,
+    which a text column refuses."""
+    error = _encoded(error)
     if retry_after_s is None:
         await _fenced(_FAIL, (job.org, job.id, job.token, error), conn)
     else:
