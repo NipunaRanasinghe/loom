@@ -6057,8 +6057,8 @@ full stop covers it.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
      mixed-version gate does not check this rule.
 
-307. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
-     Postgres migration `053_mode_step_passes.sql`): under the Postgres authority, before
+315. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
+     Postgres migration `054_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
@@ -6071,7 +6071,7 @@ full stop covers it.
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
-308. **Deferred extraction requests are jobs under the Postgres authority** (no
+316. **Deferred extraction requests are jobs under the Postgres authority** (no
      migration): N's `memory.set_from_messages` with `defer` inserts a job of kind
      `extraction` in `loom.jobs`, its id the queue id it answers, in the transaction
      that checks the request against the refusal policy; the extraction worker claims,
