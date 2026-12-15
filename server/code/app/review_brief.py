@@ -8,7 +8,10 @@ on-demand store is the caller's `store` flag — never for a measurement consume
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
 `history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
-open PR (`open: true`) is by definition outside it and is briefed against it."""
+open PR (`open: true`) is by definition outside it and is briefed against it.
+
+A served brief lists the runs linked to its PR that the caller reads (`runs`), read beside
+the rationale and the reading order, and the rationale adds their decisions as `run_rows`."""
 
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.code.api.models_common import CodeDecisionRef
 from server.code.api.models_conventions import CodeConventionsInput, CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefOutput
@@ -28,6 +32,7 @@ from server.code.api.models_testing import (
     CodeTestGateInput,
     CodeTestHomeInput,
 )
+from server.code.app import run_links
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -53,6 +58,7 @@ from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
+from server.tasks.api.models_run import LinkedRun
 
 if TYPE_CHECKING:
     from server.memory.app.code_plane_reads import DecisionRows
@@ -61,6 +67,11 @@ logger = logging.getLogger(__name__)
 
 Source = Literal["precomputed", "built", "built_from_mirror", "missing"]
 Ledger = Literal["", "present", "absent"]
+
+# Linked runs a brief lists at most.
+BRIEF_RUNS = 10
+# Decisions read for each linked run, newest first.
+RUN_DECISIONS = 10
 
 
 class _Served(NamedTuple):
@@ -156,10 +167,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     tokens_used, budget = 0, int(input.token_budget)
     decisions: dict[str, bool] = {}
     order: Literal["stored", "reading"] = "stored"
+    runs: list[LinkedRun] = []
     # (verdict, verdict_causes); '' when no brief was found
     answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
-        sections, tokens_used, budget, served, order = await _serve(
+        sections, tokens_used, budget, served, order, runs = await _serve(
             repo, org, ns, payload, input, tier=tier, pr_number=pr_number, is_open=is_open
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
@@ -239,6 +251,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         and not degradations.current(),
         trace_run_id=trace_run_id,
         order=order,
+        runs=runs,
         **overlay_fields,
     )
 
@@ -246,13 +259,14 @@ async def handle_code_review_brief(input: Any) -> Any:
 class _Sections(NamedTuple):
     """One read of a stored brief: the sections served, their tokens, the budget, the
     payload whose sections the verdict reads (the stored ones and this read's rationale),
-    and the order the symbols section was served in."""
+    the order the symbols section was served in, and the PR's linked runs."""
 
     sections: dict[str, dict[str, Any]]
     tokens_used: int
     budget: int
     served: dict[str, Any]
     order: Literal["stored", "reading"]
+    runs: list[LinkedRun]
 
 
 async def _serve(
@@ -268,43 +282,97 @@ async def _serve(
 ) -> _Sections:
     """The sections `tier` and `input.sections` name, with the rationale read now and served
     beside the stored sections, never written into them. With `order: reading`, the symbols
-    section adds its steps, which reuse the rationale's one memory read."""
+    section adds its steps, which reuse the rationale's one memory read. The PR's linked
+    runs are read beside both, and their decisions join the rationale as `run_rows`."""
     served = payload
     requested = list(input.sections)
     wanted = rb.tier_sections(tier, requested)
     build = rb.RATIONALE in wanted
+    # a read that named only `merge_sha` has the PR from the brief
+    pr_number = int(payload.get("pr_number") or pr_number)
     rationale: dict[str, Any] | None = None
+    trunk = ""
     reading: tuple[RationaleRead, ReadingInputs] | None = None
+    runs_read = _linked_runs(org, ns, pr_number)
     if input.order == "reading" and "symbols" in wanted:
-        (read, rationale), extras = await asyncio.gather(
+        (read, rationale), extras, runs = await asyncio.gather(
             _rationale(org, ns, payload, build=build, pr_number=pr_number, is_open=is_open),
-            reading_inputs(
-                repo,
-                org,
-                ns,
-                payload,
-                # a read that named only `merge_sha` has the PR from the brief
-                pr_number=int(payload.get("pr_number") or pr_number),
-                is_open=is_open,
-            ),
+            reading_inputs(repo, org, ns, payload, pr_number=pr_number, is_open=is_open),
+            runs_read,
         )
-        reading = (read, extras)
+        reading, trunk = (read, extras), read.trunk
     elif build:
-        _, rationale = await _rationale(
-            org, ns, payload, build=True, pr_number=pr_number, is_open=is_open
+        (read, rationale), runs = await asyncio.gather(
+            _rationale(org, ns, payload, build=True, pr_number=pr_number, is_open=is_open),
+            runs_read,
         )
+        trunk = read.trunk
+    else:
+        runs = await runs_read
     if rationale is not None:
         stored = dict(payload.get("sections") or {})
         served = {**payload, "sections": {**stored, rb.RATIONALE: rationale}}
     budget = int(input.token_budget or 0)
     sections, tokens_used, _ = rb.serve(served, tier=tier, requested=requested, budget=budget)
+    if rationale is not None:
+        # after the budget: a decision it trimmed from `rows` is cited as a run row; the
+        # verdict, which `served` feeds, reads no run row
+        cited = sections[rb.RATIONALE]
+        cited["run_rows"] = _run_rows(runs, cited["rows"], trunk)
     if reading is None:
-        return _Sections(sections, tokens_used, budget, served, "stored")
+        return _Sections(sections, tokens_used, budget, served, "stored", runs)
     # the steps take at most what the sections leave of a budget
     room = budget - tokens_used if budget else None
     tokens_used += add_steps(sections["symbols"], payload, *reading, room=room)
     note_budget_shape("reading")
-    return _Sections(sections, tokens_used, budget, served, "reading")
+    return _Sections(sections, tokens_used, budget, served, "reading", runs)
+
+
+async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:
+    """The runs linked to the briefed PR that the caller reads, each with its summary, its
+    requirements' coverage, its checks and its newest decisions. Empty for a narrowed
+    token, a namespace with no repository and a failed read (`run_links.linked_runs_in`)."""
+    views = await run_links.linked_runs_in(
+        org,
+        ns,
+        [pr_number] if pr_number else [],
+        op="code.review_brief",
+        with_checks=True,
+        with_summary=True,
+        decisions_per_run=RUN_DECISIONS,
+        per_pr=BRIEF_RUNS,
+        most=BRIEF_RUNS,
+    )
+    return [LinkedRun.model_validate(r) for r in views.by_pr.get(pr_number, ())]
+
+
+def _run_rows(
+    runs: list[LinkedRun], path_rows: list[dict[str, Any]], trunk: str
+) -> list[dict[str, Any]]:
+    """The decisions of the linked runs as `CodeDecisionRef` dumps (`via: run`), runs in
+    their order and each run's newest first, leaving out a (namespace, key) the served path
+    rows (of the trunk code namespace) or an earlier run row already cite, at most
+    `code_review_brief_rationale_rows` of them. The rationale's verdict does not read them:
+    the records plane does not hold a decision's files, so no token check applies."""
+    seen = {(trunk, str(r["memory_key"])) for r in path_rows}
+    out: list[dict[str, Any]] = []
+    for run in runs:
+        for d in run.decisions or ():
+            if (run.namespace, d.memory_key) in seen:
+                continue
+            seen.add((run.namespace, d.memory_key))
+            line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
+            ref = CodeDecisionRef(
+                memory_key=d.memory_key,
+                namespace=run.namespace,
+                line=line[:300],
+                via="run",
+                run_id=run.run_id,
+            )
+            out.append(ref.model_dump())
+            if len(out) >= settings.code_review_brief_rationale_rows:
+                return out
+    return out
 
 
 def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:

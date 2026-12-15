@@ -193,6 +193,31 @@ def test_at_a_terminal_the_person_types_the_hold_id(
     assert out.splitlines()[-1] == "Released H-7 in legal. The deletions start within 15 minutes."
 
 
+def test_at_a_terminal_the_previews_notes_come_before_the_prompt(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the server could not read for the preview is shown before the person types
+    the hold id, not only after the change is applied."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", _typed("H-7"))
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    preview = {
+        "released": False,
+        "would_run": WAITING,
+        "hold": HOLD,
+        "degraded": ["example: preview_part_unread"],
+    }
+    wired(
+        (422, refusal),
+        (200, preview),
+        (200, {"released": True, "would_run": WAITING, "hold": HOLD}),
+    )
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    assert code == 0 and json.loads(out)["released"] is True
+    # Under --json every line for a person is on stderr, in the order it was printed.
+    assert err.index("degraded: example: preview_part_unread") < err.index("Type H-7")
+
+
 STALE = {
     "detail": {
         "code": "PRECONDITION_FAILED",

@@ -710,6 +710,10 @@ A link read that fails leaves `code` empty and lists `run_get: code_failed` in
 `degraded`; a PR history read that fails answers the merge facts the links recorded
 and lists `run_get: code_merges_failed`.
 
+From the pull request's side, `code.history` rows and review briefs list the runs linked
+to it that the caller reads, a brief with each run's checks, requirement coverage and
+decisions ([runs linked to a PR](code-index/history-and-prs.md#runs-linked-to-a-pr)).
+
 ## Recalled is not relied on
 
 Two lists travel on `run.complete`:

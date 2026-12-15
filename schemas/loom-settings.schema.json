@@ -1919,7 +1919,7 @@
           "maximum": 50,
           "minimum": 1,
           "type": "integer",
-          "description": "Decision and constraint rows the `rationale` section serves."
+          "description": "Decision and constraint rows the `rationale` section serves in `rows`. It caps the linked runs' decisions in `run_rows` separately, so a section can cite twice as many."
         },
         "code_review_brief_rationale_tokens": {
           "default": 0,

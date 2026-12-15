@@ -141,6 +141,7 @@ CACHE_NAMES = frozenset(
         "code.tsconfig",
         "code.unit_risk",
         "code.unsandboxed_logged",
+        "code.why_horizon",
         "code.workspace",
         "embedding.vectors",
         "identity.autoregistered",

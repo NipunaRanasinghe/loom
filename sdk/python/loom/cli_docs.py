@@ -608,9 +608,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 @contextlib.asynccontextmanager
-async def docs_session(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Agent]:
+async def docs_session(
+    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (as `loom call` reads them), closed on the way out."""
+    unless given (as `loom call` reads them), labelled `consumer` ('' leaves the label to
+    the token), closed on the way out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -619,6 +622,7 @@ async def docs_session(args: argparse.Namespace, base_url: str | None) -> AsyncI
         "loom-cli",
         base_url=base_url,
         profile=args.profile,
+        consumer=consumer,
         **agent_options(),
     )
     try:
@@ -722,7 +726,7 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     if not named:
         wanted = ref.removeprefix("repo:")
         return [r for r in rows if wanted in (r["namespace"], _repo_id(r))]
-    if hosted := _host_owner_name(ref):
+    if hosted := _checkout.canonical_remote(ref):
         rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     return rows
@@ -730,18 +734,6 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
 
 def _repo_id(row: Mapping[str, Any]) -> str:
     return str((row.get("documents") or {}).get("repo_id") or "")
-
-
-def _host_owner_name(ref: str) -> str:
-    """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
-    the scheme, user, port and `.git` dropped, as the server derives a repository's id from
-    its remote; '' for a reference that states no host."""
-    u = re.sub(r"^[a-z+]+://", "", ref.strip(), flags=re.I)
-    u = re.sub(r"^[^@/]+@", "", u)
-    u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    parts = [p for p in u.split("/") if p]
-    return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:

@@ -6542,6 +6542,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeBlameRangeOutput>, crate::CallFailure> {
         self.call("code.blame_range", &request, options)
     }
+    /// Call `code.why`.
+    pub fn code_why(
+        &self,
+        request: crate::CodeWhyInput,
+    ) -> Result<crate::CodeWhyOutput, crate::Error> {
+        self.code_why_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.why` with per-request options and metadata.
+    pub fn code_why_with_options(
+        &self,
+        request: crate::CodeWhyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeWhyOutput>, crate::CallFailure> {
+        self.call("code.why", &request, options)
+    }
     /// Call `code.setting_facts`.
     pub fn code_setting_facts(
         &self,

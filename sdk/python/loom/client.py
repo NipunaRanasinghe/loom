@@ -696,6 +696,12 @@ class CodeOps:
             await self._agent.call("code.verify_citations", body, **options),
         )
 
+    async def why(
+        self, body: _ops.CodeWhyBody | None = None, /, **options: Any
+    ) -> _ops.CodeWhyOutput:
+        """`code.why`."""
+        return cast("_ops.CodeWhyOutput", await self._agent.call("code.why", body, **options))
+
 
 class CollectionOps:
     """The `collection.*` operations."""

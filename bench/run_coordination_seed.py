@@ -30,6 +30,16 @@ last 29 days left pending. Then it reads one page of the resolver's pending scan
 (`pending`) and `--point-reads` seeded runs' links one by one as `run.get` reads them
 (`for_run`), each reported from `system.query_log` as for `run_state`.
 
+`--table code_pr_history` writes `--prs` merged pull requests of one repository's
+ledger, spread over `--namespaces` namespaces (the first the trunk, `main`; the rest
+release branches) and merged over the last `--days` days, each changing a few files of a
+pool and one in 50 the shared file. Then it reads, `--point-reads` times over the
+namespaces, the two statements a `code.why` answer reads from the ledger: the oldest
+merge its blame starts from (`ledger_horizon_row`, the namespace's own branch and any
+branch) and the blame's ledger leg for the shared file from that merge to now
+(`pr_history_in_window`, the whole ledger, as `code.why` reads it for any line), each
+reported from `system.query_log` as for `run_state`.
+
 `--progress-rate N` sends `run.progress` to a server N times a second for `--seconds`,
 open loop (report i starts at start + i / N whatever the earlier ones did), spread over
 `--namespaces` namespaces with `--runs-per-namespace` runs begun in each first. Every
@@ -74,6 +84,8 @@ ClickHouse.
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_run_links \
         --runs 5000 --commits-per-run 50 --pending 2000 --namespaces 10 --days 365 \
         --point-reads 200
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_pr_history \
+        --prs 100000 --namespaces 5 --days 1095 --point-reads 200
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
 """
@@ -95,6 +107,7 @@ import httpx
 
 from server.code.domain.index.remote import repo_tag
 from server.code.store import run_links
+from server.code.store.index import CodeRepo
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
@@ -116,6 +129,10 @@ _CHECK_NAMES = ("pytest", "ruff", "mypy", "eslint", "go test")
 _CHECK_RESULTS = ("fail", "fail", "fail", "pass", "pass", "skipped", "error", "pass")
 # A prime step that scatters the runs over the whole window, a year included.
 _SPREAD = 104_729
+# The file one in `_LEDGER_SHARE` seeded pull requests changes, beside a few of the pool.
+_LEDGER_SHARED = "src/billing/rounding.py"
+_LEDGER_SHARE = 50
+_LEDGER_POOL = 2_000
 # The query tags of the overlap reads, with and without their live filter.
 _OVERLAP_TAG = "bench.run_intents_overlap"
 _UNFILTERED_TAG = "bench.run_intents_unfiltered"
@@ -339,6 +356,103 @@ async def _seed_code_run_links(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "org": args.org,
         "table": "code_run_links",
+        "rows_written": len(rows),
+        "seconds": round(time.perf_counter() - started, 2),
+        **{k: int(v) for k, v in (table or {}).items()},
+        "reads": out,
+    }
+
+
+def ledger_rows(
+    org: str, prs: int, namespaces: int, *, now: datetime, days: int = 1095
+) -> list[dict[str, Any]]:
+    """`prs` merged pull requests of one repository's ledger under `org`, over `namespaces`
+    namespaces (`ns-0` merges into `main`, `ns-<k>` into `release/<k>`), merged inside the
+    last `days` days, each changing three files of a pool and one in `_LEDGER_SHARE` the
+    shared file, as the PR-history worker writes them."""
+    span_s = max(days * 86_400 - 3600, 3600)
+    version = time.time_ns()
+    rows: list[dict[str, Any]] = []
+    for i in range(prs):
+        k = i % max(namespaces, 1)
+        merged = now - timedelta(seconds=(i * _SPREAD) % span_s + 3600)
+        files = [f"src/mod_{(i * 7 + j) % _LEDGER_POOL}.py" for j in range(3)]
+        if i % _LEDGER_SHARE == 0:
+            files.append(_LEDGER_SHARED)
+        rows.append(
+            {
+                "org": org,
+                "namespace": f"ns-{k}",
+                "pr_number": i + 1,
+                "title": f"Change {i + 1}",
+                "body_excerpt": "",
+                "author": f"dev-{i % 50}",
+                "labels": [],
+                "files": files,
+                "assignees": [],
+                "additions": 10,
+                "deletions": 2,
+                "merge_commit_sha": uuid.uuid5(uuid.NAMESPACE_OID, f"{org}/pr/{i}").hex
+                + f"{i:08x}",
+                "merged_at": merged.replace(microsecond=0),
+                "opened_at": (merged - timedelta(days=1)).replace(microsecond=0),
+                "tombstoned_at": None,
+                "created_at": merged.replace(microsecond=0),
+                "version": version,
+                "lexemes": "",
+                "linked_issues": [],
+                "target_branch": "main" if k == 0 else f"release/{k}",
+                "head_ref": f"feat/{i}",
+            }
+        )
+    return rows
+
+
+async def _seed_code_pr_history(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    now = naive_utc_now_ms()
+    rows = ledger_rows(args.org, args.prs, args.namespaces, now=now, days=args.days)
+    rows.sort(key=lambda r: r["merged_at"])
+    started = time.perf_counter()
+    for at in range(0, len(rows), _BATCH):
+        await ch.insert(
+            "loom.code_pr_history", rows[at : at + _BATCH], settings={"async_insert": 0}
+        )
+    await _merges_idle("code_pr_history")
+    table = await ch.query_one(
+        "SELECT count() AS rows, uniqExact(_part) AS parts FROM loom.code_pr_history "
+        "WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    repo = CodeRepo(ch)
+    branches = {f"ns-{k}": "main" if k == 0 else f"release/{k}" for k in range(args.namespaces)}
+    keys = sorted(branches)
+    reads = [keys[i % len(keys)] for i in range(args.point_reads)]
+    # code.why blames from the ledger's oldest merge, so its ledger leg spans the whole
+    # ledger whatever line it reads.
+    since = rows[0]["merged_at"] if rows else now
+    out: dict[str, Any] = {}
+    for tag, read in (
+        (
+            "bench.ledger_horizon",
+            lambda ns: repo.ledger_horizon_row(args.org, ns, branch=branches[ns]),
+        ),
+        ("bench.ledger_horizon_any", lambda ns: repo.ledger_horizon_row(args.org, ns, branch="")),
+        (
+            "bench.ledger_window",
+            lambda ns: repo.pr_history_in_window(
+                args.org, ns, _LEDGER_SHARED, since=since, until=now, branch=branches[ns]
+            ),
+        ),
+    ):
+        began = time.time()
+        with query_tag(tag):
+            for namespace in reads:
+                await read(namespace)
+        out[tag] = await _logged(tag, began, time.time())
+    return {
+        "org": args.org,
+        "table": "code_pr_history",
         "rows_written": len(rows),
         "seconds": round(time.perf_counter() - started, 2),
         **{k: int(v) for k, v in (table or {}).items()},
@@ -859,6 +973,8 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             return await _seed_run_intents(args)
         if args.table == "code_run_links":
             return await _seed_code_run_links(args)
+        if args.table == "code_pr_history":
+            return await _seed_code_pr_history(args)
         raise SystemExit(f"unknown table {args.table!r}")
     finally:
         await get_client().disconnect()
@@ -869,7 +985,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--table",
         default="run_state",
-        choices=["run_state", "run_checks", "run_intents", "code_run_links"],
+        choices=["run_state", "run_checks", "run_intents", "code_run_links", "code_pr_history"],
     )
     p.add_argument("--org", default="", help="the org the rows go under (run-coord-<run>)")
     p.add_argument("--runs", type=int, default=10_000, help="runs to write (--table)")
@@ -890,14 +1006,17 @@ def main(argv: list[str] | None = None) -> None:
         "--days",
         type=int,
         default=30,
-        help="days the checks ran or the links were recorded over (--table run_checks, "
-        "code_run_links)",
+        help="days the checks ran, the links were recorded or the pull requests merged over "
+        "(--table run_checks, code_run_links, code_pr_history)",
     )
     p.add_argument(
         "--commits-per-run", type=int, default=50, help="commits a run (--table code_run_links)"
     )
     p.add_argument(
         "--pending", type=int, default=0, help="commits left pending (--table code_run_links)"
+    )
+    p.add_argument(
+        "--prs", type=int, default=100_000, help="merged pull requests (--table code_pr_history)"
     )
     p.add_argument("--live", type=int, default=50, help="live runs (--table run_intents)")
     p.add_argument("--paths", type=int, default=200, help="path rows a live run holds")

@@ -40,6 +40,8 @@ from server.code.api.models_history import (
     CodeHistoryOutput,
     CodeSymbolHistoryInput,
     CodeSymbolHistoryOutput,
+    CodeWhyInput,
+    CodeWhyOutput,
 )
 from server.code.api.models_hooks import CodeChangedPathsInput, CodeChangedPathsOutput
 from server.code.api.models_ingest import (
@@ -203,6 +205,7 @@ from server.code.app.symbol import (
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
+from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
 
 OPERATIONS: list[Operation] = [
@@ -322,6 +325,20 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_blame_range,
         idempotent=True,
         required_role=Role.VIEWER,
+    ),
+    # The handler authorizes the repository's code namespace and each linked run's
+    # namespace: a call naming only `repo` has no namespace for the gate to check, and a
+    # refusal answers as an unknown repository.
+    Operation(
+        name="code.why",
+        maturity="experimental",
+        input_model=CodeWhyInput,
+        output_model=CodeWhyOutput,
+        handler=handle_code_why,
+        idempotent=True,
+        required_role=Role.VIEWER,
+        skip_namespace_authz=True,
+        row_scoped=True,
     ),
     Operation(
         name="code.setting_facts",

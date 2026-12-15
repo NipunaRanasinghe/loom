@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
+from server.tasks.api.models_run import LinkedRun
 
 
 class CodePrCheckInput(_CodeIdentity):
@@ -70,7 +71,8 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     selects sections (trivial: paths + symbols; standard: + tests, settings, history,
     risk, rationale; full: + blame, qa); `sections` narrows further; a positive
     `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
-    as steps in call order."""
+    as steps in call order. `runs` lists the runs linked to the PR that the caller reads,
+    with their checks, requirement coverage and decisions."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -98,7 +100,7 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # settings, history, risk, rationale) or full (+ blame, qa).
     tier: Literal["trivial", "standard", "full"] = "standard"
     # Estimated-token cap on served sections, the reading order's steps included; 0
-    # (default) is unlimited.
+    # (default) is unlimited. `runs` and the rationale's `run_rows` are outside it.
     token_budget: int = Field(default=0, ge=0)
     # Whether a brief this call builds on a miss is stored for the next reader (the
     # default), and whether a stored brief of an older payload version is rebuilt: a read
@@ -230,10 +232,21 @@ class CodeReviewBriefOutput(BaseModel):
     # `conventions_failed`, `conventions_unknown:<n>`, `decisions_unread`,
     # `decisions_paths_left:<n>`, `not_ordered:<n>`, `step_refs_cut:<n>`, `steps_cut:<n>`);
     # its `tokens` and `tokens_used` count the steps, which a positive `token_budget`
-    # covers.
+    # covers. `rationale` adds `run_rows`: the decisions of `runs`, newest first within a
+    # run, as [CodeDecisionRef] with `via: run`, leaving out a (namespace, key) its served
+    # `rows` (the trunk code namespace) or an earlier run row cite, at most
+    # `code_review_brief_rationale_rows`; its verdict does not read them, and neither its
+    # `tokens` nor a `token_budget` counts them.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
     # The order the symbols section was served in: `reading` when the request asked for it
     # and the section was served (its `steps`), else `stored`, which is left off the wire.
     order: Literal["stored", "reading"] = "stored"
+    # The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or
+    # its head) in namespaces the caller reads, ordered by start, at most 10: each with its
+    # summary, its requirements and whether checks cover them, its check results and its
+    # 10 newest decisions. Empty when no brief was found, for a token narrowed below the
+    # namespace, for a namespace with no repository configured, and when the read failed
+    # (`degraded` names `runs_unread`).
+    runs: list[LinkedRun] = Field(default_factory=list)

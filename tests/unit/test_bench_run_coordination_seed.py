@@ -3,14 +3,23 @@ table, each with its own version, spread over the namespaces and repositories as
 the check rows are whole rows too, with failing streaks and requirements, inside the
 window the server clamps `ran_at` to; the intent rows are whole rows inside the table's
 TTL; the link rows are whole rows of one repository, each commit resolved with its pending
-row moved, the pending ones recent."""
+row moved, the pending ones recent; the ledger rows are whole rows, each namespace's
+merging into its own branch, some changing the shared file."""
 
 from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from bench.run_coordination_seed import check_rows, intent_rows, link_rows, state_rows
+from bench.run_coordination_seed import (
+    _LEDGER_SHARED,
+    check_rows,
+    intent_rows,
+    ledger_rows,
+    link_rows,
+    state_rows,
+)
 from server.code.store.run_links import RUN_LINK_COLUMNS
 from server.tasks.store.run_checks import RUN_CHECK_COLUMNS
 from server.tasks.store.run_intents import RUN_INTENT_COLUMNS
@@ -91,3 +100,28 @@ def test_every_link_row_carries_every_column_and_each_commit_is_resolved() -> No
     assert len(pend) == 7 and all(r["pr_number"] == 0 for r in pend)
     assert all(NOW - r["recorded_at"] < timedelta(days=30) for r in pend)
     assert all(NOW - r["recorded_at"] < timedelta(days=365) for r in rows)
+
+
+def _ledger_columns() -> set[str]:
+    schema = (Path(__file__).resolve().parents[2] / "schemas/schema.sql").read_text()
+    body = re.search(
+        r"CREATE TABLE IF NOT EXISTS loom\.code_pr_history\s*\((.*?)\n\)\nENGINE", schema, re.S
+    )
+    assert body is not None
+    return set(re.findall(r"^\s+`([^`]+)` ", body.group(1), re.M))
+
+
+def test_every_ledger_row_carries_every_column_and_merges_into_its_namespaces_branch() -> None:
+    rows = ledger_rows("o", 200, 4, now=NOW, days=365)
+    assert len(rows) == 200
+    assert all(set(r) == _ledger_columns() for r in rows)
+    assert len({r["pr_number"] for r in rows}) == 200
+    assert all(len(r["merge_commit_sha"]) == 40 for r in rows)
+    assert {r["namespace"] for r in rows} == {"ns-0", "ns-1", "ns-2", "ns-3"}
+    assert all(
+        r["target_branch"]
+        == ("main" if r["namespace"] == "ns-0" else "release/" + r["namespace"][3:])
+        for r in rows
+    )
+    assert sum(_LEDGER_SHARED in r["files"] for r in rows) == 4
+    assert all(timedelta(0) < NOW - r["merged_at"] < timedelta(days=365) for r in rows)

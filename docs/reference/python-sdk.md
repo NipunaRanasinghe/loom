@@ -354,6 +354,13 @@ What an agent framework holds between turns:
   `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
   prints the block for a prompt on standard input. See
   [code pointers for a task prompt](../guides/issue-code-pointers.md).
+- `await bot.code.why(path, start_line, end_line, repo=..., at_commit=...)` asks
+  [`code.why`](operations/code.md#codewhy) why those lines exist: the merged pull requests
+  that last changed them, the runs you can read linked to each, and the decisions linked to
+  the file. `end_line` defaults to `start_line` and `limit_prs` to 3; `repo`, `at_commit`
+  and `namespace` are sent only when given, so the server reads the deployment's code
+  namespace by default. Read `verdict` and `causes`
+  ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`

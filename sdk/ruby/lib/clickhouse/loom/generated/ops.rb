@@ -88,6 +88,7 @@ module ClickHouse
         "code.trace" => OpSpec.new("code.trace", "code", "trace", true, true, "viewer", "stable", %w[org namespace agent user_id consumer trace max_frames token_budget].freeze, %w[trace].freeze),
         "code.verify" => OpSpec.new("code.verify", "code", "verify", true, true, "viewer", "stable", %w[org namespace agent user_id consumer kind subject object depth].freeze, %w[kind subject].freeze),
         "code.verify_citations" => OpSpec.new("code.verify_citations", "code", "verify_citations", true, true, "viewer", "experimental", %w[pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer text at_commit pr_number base_namespace limit].freeze, %w[text].freeze),
+        "code.why" => OpSpec.new("code.why", "code", "why", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer repo path start_line end_line at_commit limit_prs].freeze, %w[path start_line end_line].freeze),
         "collection.budget_set" => OpSpec.new("collection.budget_set", "collection", "budget_set", true, false, "admin", "experimental", %w[org namespace daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox].freeze, %w[org namespace].freeze),
         "collection.create" => OpSpec.new("collection.create", "collection", "create", true, false, "viewer", "experimental", %w[org namespace title derive_name parent description].freeze, %w[org].freeze),
         "collection.delete" => OpSpec.new("collection.delete", "collection", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
@@ -1082,6 +1083,13 @@ module ClickHouse
         # Required: text.
         def verify_citations(body = nil, request_options: nil, **fields)
           call_op("code.verify_citations", body, fields, request_options)
+        end
+
+        # `code.why` (viewer, read-only, experimental).
+        # Why these lines exist: the merged pull requests that last changed them, the runs that
+        # Required: path, start_line, end_line.
+        def why(body = nil, request_options: nil, **fields)
+          call_op("code.why", body, fields, request_options)
         end
       end
 

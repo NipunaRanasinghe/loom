@@ -238,6 +238,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
     "code.verify_citations": ("sdk_method",),
+    "code.why": ("sdk_method",),
     "collection.budget_set": (
         "sdk_method",
         "dashboard",

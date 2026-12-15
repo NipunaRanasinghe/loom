@@ -9,10 +9,10 @@
 
 // Cursor (Grok Build): its hook reference lists `permission` as the one
 // required preToolUse output and says output its schema rejects blocks the
-// call. `{}` names no permission; `{"permission":"allow"}` would grant one, and
-// a command the user's own rules ask about must not run unasked on this hook's
-// word. Unverified: no hook has run in Cursor, so whether Cursor accepts `{}`
-// as allow is not known.
+// call. A recorded Grok Build 3.34.14 session ran Shell, Grep and Read calls
+// whose preToolUse hook printed this output. `{}` names no permission, so it
+// grants none, while `{"permission":"allow"}` would grant one: a command the
+// user's own rules ask about must not run unasked on this hook's word.
 export const CURSOR_ALLOW = "{}";
 
 export const ALLOW_BY_CLIENT = Object.freeze({

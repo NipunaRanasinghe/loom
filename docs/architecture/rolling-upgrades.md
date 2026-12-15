@@ -5838,7 +5838,21 @@ full stop covers it.
      and the rest stay, unserved, until the document is written again or erased. A
      rollback leaves the table, which N-1 ignores.
 
-302. **Compiler-tier uploads are jobs under the Postgres authority**
+302. **Linked runs on history and briefs come from N only** (`code.history`,
+     `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`
+     and review briefs with no `runs` and no `run_rows` in the rationale section, which a
+     client reads as no linked run, whatever the links hold; the brief's verdict is the
+     same on both builds. Nothing is written, so a rollback leaves nothing behind and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
+303. **`code.why` is served by N only** (no migration): N-1 answers 404 to it, which a
+     client reads as a server that predates the op; `loom why` checks `ops.capabilities`
+     first and exits 2 naming the op. N's blame answer adds `unmapped_commits`, which an
+     N-1 replica leaves out. Nothing is written but the call's own code trace row (the
+     blame it runs in process writes none), so a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
+304. **Compiler-tier uploads are jobs under the Postgres authority**
      (`051_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
      keeps a `code.scip_ingest` batch as a `loom.jobs` row of kind `code_scip` with a hash
      row per part, and its `code_scip_apply` claims those jobs; N-1 keeps a batch in
@@ -5851,6 +5865,19 @@ full stop covers it.
      again. Under the ClickHouse authority the tables, the statements and the worker are
      N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
      uploaded again.
+
+305. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
+     Postgres migration `052_mode_step_passes.sql`): under the Postgres authority, before
+     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     passed, and N's CLI refuses a command that runs an erasure saga until every one has
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names no step yet. A
+     step may be added only by a release whose upgrade is a full stop: a process of the
+     build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
+     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -593,6 +593,7 @@ export interface CodeBlameRangeOutput {
   symbol?: Record<string, unknown>;
   latest_pr?: number;
   lines?: Record<string, unknown>;
+  unmapped_commits?: string[];
   legs?: Record<string, unknown>;
   first_release_basis?: string;
   tracker_namespace?: string;
@@ -2345,6 +2346,66 @@ export interface CodeReviewBriefInput {
   order?: "stored" | "reading";
 }
 
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client?: string;
+  started_by?: string;
+  started_at?: string;
+  outcome?: string;
+  presence_only?: boolean;
+  link_source?: string;
+  goal?: string | null;
+  summary?: RunSummary | null;
+  requirements?: LinkedRequirement[] | null;
+  checks?: CheckSummaryView[] | null;
+  decisions?: DecisionRow[] | null;
+}
+
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface DecisionRow {
+  memory_key: string;
+  namespace?: string;
+  category?: string;
+  scenario?: string;
+  reasoning?: string;
+  outcome?: string;
+  alternatives?: string[];
+  confidence?: number | null;
+  decision_maker?: string;
+  run_id?: string;
+  realized_outcome?: string;
+  success?: boolean | null;
+  made_at?: string;
+  stage?: "decided" | "proposed";
+  similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
+}
+
 export interface CodeReviewBriefOutput {
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
@@ -2369,6 +2430,7 @@ export interface CodeReviewBriefOutput {
   sections?: Record<string, Record<string, unknown>>;
   trace_run_id?: string;
   order?: "stored" | "reading";
+  runs?: LinkedRun[];
 }
 
 export interface CodeScipIngestInput {
@@ -2857,6 +2919,57 @@ export interface CodeVerifyCitationsOutput {
   took_ms?: number;
   as_of?: Record<string, unknown>;
   note?: string;
+  trace_run_id?: string;
+}
+
+export interface CodeWhyInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` */
+  repo?: string;
+  path: string;
+  start_line: number;
+  /** inclusive; a range over 400 lines is cut to 400 */
+  end_line: number;
+  /** the commit the line numbers were read at; '' = the indexed head */
+  at_commit?: string;
+  limit_prs?: number;
+}
+
+export interface WhyPr {
+  pr_number: number;
+  title?: string;
+  author?: string;
+  merged_at?: string;
+  url?: string;
+  lines_blamed?: number;
+  merge_sha?: string;
+}
+
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind?: "decision" | "constraint";
+  line?: string;
+  via?: "path" | "run";
+  run_id?: string;
+}
+
+export interface CodeWhyOutput {
+  verdict?: "found" | "no_readable_run" | "unknown";
+  causes?: string[];
+  repo?: string;
+  namespace?: string;
+  path?: string;
+  range?: Record<string, unknown>;
+  mapped?: Record<string, unknown>;
+  prs?: WhyPr[];
+  runs?: LinkedRun[];
+  related_decisions?: CodeDecisionRef[];
+  pr_history_from?: string;
   trace_run_id?: string;
 }
 
@@ -4187,28 +4300,6 @@ export interface DecisionChainInput {
   memory_key: string;
   direction?: "upstream" | "downstream" | "both";
   max_hops?: number;
-}
-
-export interface DecisionRow {
-  memory_key: string;
-  namespace?: string;
-  category?: string;
-  scenario?: string;
-  reasoning?: string;
-  outcome?: string;
-  alternatives?: string[];
-  confidence?: number | null;
-  decision_maker?: string;
-  run_id?: string;
-  realized_outcome?: string;
-  success?: boolean | null;
-  made_at?: string;
-  stage?: "decided" | "proposed";
-  similarity?: number;
-  answered_via?: string;
-  addressed_to?: string;
-  question_id?: string;
-  record_id?: string;
 }
 
 export interface ChainNodeRow {
@@ -16159,15 +16250,6 @@ export interface ActiveRun {
   pr_numbers?: number[] | null;
 }
 
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
-}
-
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
@@ -16327,11 +16409,6 @@ export interface RunReflection {
   confidence?: number;
   evidence?: string[];
   expires_in_days?: number;
-}
-
-export interface RunSummary {
-  done?: string;
-  dropped?: string[];
 }
 
 export interface CheckIn {
@@ -18525,6 +18602,7 @@ export type OpName =
   | "code.trace"
   | "code.verify"
   | "code.verify_citations"
+  | "code.why"
   | "collection.budget_set"
   | "collection.create"
   | "collection.delete"
@@ -19049,6 +19127,7 @@ export interface OpMap {
   "code.trace": { input: CodeTraceInput; output: CodeTraceOutput };
   "code.verify": { input: CodeVerifyInput; output: CodeVerifyOutput };
   "code.verify_citations": { input: CodeVerifyCitationsInput; output: CodeVerifyCitationsOutput };
+  "code.why": { input: CodeWhyInput; output: CodeWhyOutput };
   "collection.budget_set": { input: CollectionBudgetSetInput; output: CollectionBudgetSetOutput };
   "collection.create": { input: CollectionCreateInput; output: CollectionCreateOutput };
   "collection.delete": { input: CollectionDeleteInput; output: CollectionDeleteOutput };
@@ -19532,7 +19611,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.files", group: "code", method: "files", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.first_build", group: "code", method: "firstBuild", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.grep", group: "code", method: "grep", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true },
-  { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.hook_events", group: "code", method: "hookEvents", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "code.impact", group: "code", method: "impact", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.index_errors", group: "code", method: "indexErrors", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -19573,6 +19652,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.trace", group: "code", method: "trace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.verify", group: "code", method: "verify", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.verify_citations", group: "code", method: "verifyCitations", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "code.why", group: "code", method: "why", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 7000, audit: false, readOnly: true },
   { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },

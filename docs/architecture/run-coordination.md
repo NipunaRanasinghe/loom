@@ -15,9 +15,10 @@ history worker resolves; `run.active` lists the runs of one pull request from th
 page describes the tables, the version rule every live-state write follows, how a call
 names its run, how the state is computed, how checks are summed up and cover
 requirements, how one read lists the runs of several namespaces, how commits are linked
-to pull requests and a pull request's runs are found, how a decision records the way its
-answer came and whom it was for, how intents meet, the erasure of the rows and how two
-builds serve the tables side by side. What a caller sends and reads is in
+to pull requests and a pull request's runs are found, how `code.why` reads a line back
+to the runs behind it, how a decision records the way its answer came and whom it was
+for, how intents meet, the erasure of the rows and how two builds serve the tables side
+by side. What a caller sends and reads is in
 [live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
 [active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps) and
@@ -549,6 +550,21 @@ that list linked runs, which `views_for_links` in `server/tasks/app/linked_runs.
 into `LinkedRun` entries: a run in a namespace the caller reads is listed whole, any other is
 left out and counted in `hidden`.
 
+`code.history` and `code.review_brief` read linked runs through one helper,
+`linked_runs_in` in `server/code/app/run_links.py`. It checks `request_narrowed()` before
+any link read: a run's goal and decisions are not filtered by user, so a narrowed token
+reads no link and lists no run. It then requires the repository registry to have been
+read, takes the namespace's repository id and calls `linked_runs`; a failure, an unread
+registry included, is noted `<op>: runs_unread` and the answer serves without runs.
+`code.history` (`server/code/app/symbol/history.py`) reads the runs of a page's pull
+requests once, at most five a pull request, with no checks or decisions: beside the
+review read for a path or symbol lookup, and after the number reads for `numbers`.
+`code.review_brief` (`server/code/app/review_brief.py`) reads the briefed pull request's
+runs with their summaries, checks and ten newest decisions, at most ten runs, beside the
+rationale read and the reading order's reads. Once the token budget has served the
+sections, `_run_rows` turns those decisions into the rationale section's `run_rows`,
+which its verdict does not read.
+
 ### Runs of a pull request
 
 `run.active` with `pr_number` (`_linked_rows` in `server/tasks/app/run_active.py`) takes
@@ -579,6 +595,41 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
 From there the run rows, the check summaries, the state, the `states` filter, the closed
 window and the sort are the fleet read's. A closed window above a day needs `task_id` or
 `pr_number`. Each run carries `pr_numbers: [pr_number]`.
+
+## Why a line exists
+
+`code.why` (`handle_code_why` in `server/code/app/why.py`) reads a line range back to the
+runs that made it. It is gated in the handler (`skip_namespace_authz`, `row_scoped`):
+`readable_repository` in `server/code/app/repo_scope.py` resolves the repository and
+answers None for an unknown one, an unread registry and a code namespace the caller
+cannot read, verified or not, so each answers `repo_not_indexed` and the answer names no
+repository. A token narrowed below the namespace is refused at admission
+(`NARROW_REFUSED_OPS` in `server/identity/domain/read_scope.py`).
+
+1. `_place` maps an `at_commit` range to the indexed head with `names_at_head`
+   (`server/code/app/symbol/lines_at.py`), the placing `code.edit_context` uses.
+2. `ledger_horizon` reads the PR ledger's oldest live merge
+   (`PrHistoryMixin.ledger_horizon_row`), of the namespace and, for a release-branch
+   namespace, of the trunk the caller reads, and takes the merge's first parent from the
+   mirror as the blame window's start. It runs beside step 1. The answer is kept ten
+   minutes per org and set of ledgers read, each a `(namespace, branch)` (`TtlCache`
+   `code.why_horizon`), so a caller who cannot read the trunk never gets a horizon a
+   trunk reader left; a ledger with no merge and a parent the mirror cannot name are not
+   kept.
+3. `handle_code_blame_range` runs in process with `stage: "last_touched"`, no reviews and
+   `lines_only`, which reads no tracker facts and no release points and writes no trace
+   row of its own. A blame that failed or answered `unknown` ends the answer: no pull
+   request is named without its lines. Its `unmapped_commits` are the in-window commits
+   no pull request claims.
+4. `run_links.linked_runs` reads the runs linked to the pull requests and to those
+   commits (`direct_for_shas`) through `views_for_links`, and `decisions_for_paths`
+   (`server/memory/app/code_plane_reads.py`) reads the file's decisions from the trunk
+   code namespace; the two reads run at once and each may fail alone.
+
+A linked run in a namespace the caller cannot read is left out before it is counted, so
+the answer equals the answer for a pull request with no link; `hidden` reaches only the
+metric `loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The
+call's one trace row names the pull requests, never a run.
 
 ## Answer provenance
 
@@ -831,10 +882,12 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - [Checks are recorded by N only](rolling-upgrades.md#the-rules)
 - [The fleet read is served by N only](rolling-upgrades.md#the-rules)
 - [Commit and PR links are written and resolved by N only](rolling-upgrades.md#the-rules)
+- [Linked runs on history and briefs come from N only](rolling-upgrades.md#the-rules)
 - [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
   the previous build records rewrites the record without the provenance fields.
 - [Intents are recorded by N only, and the plugins call `run.intent` only when health advertises it](rolling-upgrades.md#the-rules)
 - [Runs by PR are served by N only; clients check `ignored_args`](rolling-upgrades.md#the-rules)
+- [`code.why` is served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -875,6 +928,9 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `run.active` with `pr_number` lists a linked run only from a namespace the caller
   reads, and of a repository whose code namespace the caller does not read only a run
   that named the pull request itself.
+- A code answer lists a linked run only to a reader of the run's namespace, and none to
+  a token narrowed below the namespace; a run's decisions never change a review brief's
+  verdict.
 
 ## Source entry points
 
@@ -901,9 +957,14 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `record_trailers`, `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
+  `mirror_trailers`, `resolve_pending`.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`.
+- `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
+- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `_place`;
+  `server/code/app/repo_scope.py` — `readable_repository`;
+  `server/code/store/index/pr_history.py` — `ledger_horizon_row`.
 - `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.

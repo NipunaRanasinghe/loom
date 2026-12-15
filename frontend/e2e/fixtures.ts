@@ -556,8 +556,8 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
       {
         code: "client_experimental",
         client: "cursor",
-        text: "Cursor (Grok Build) support is experimental; checked with version 3.32.10.",
-        detail: { checked_versions: "3.32.10" },
+        text: "Cursor (Grok Build) support is experimental; checked with version 3.34.14.",
+        detail: { checked_versions: "3.34.14" },
       },
       {
         code: "savings_not_measured",

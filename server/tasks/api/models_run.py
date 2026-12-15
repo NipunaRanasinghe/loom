@@ -258,8 +258,8 @@ class RunCode(BaseModel):
 
 
 class LinkedRequirement(BaseModel):
-    """A requirement of a linked run and whether it is covered. Keys that are null are
-    left off the wire."""
+    """A requirement of a linked run and whether it is covered.
+    Keys that are null are left off the wire."""
 
     @model_serializer(mode="wrap")
     def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -274,8 +274,8 @@ class LinkedRequirement(BaseModel):
 
 
 class LinkedRun(BaseModel):
-    """A run linked to a pull request or a direct push, as a code answer lists it. Keys
-    that are null are left off the wire."""
+    """A run linked to a pull request or a direct push, as a code answer lists it.
+    Keys that are null are left off the wire."""
 
     @model_serializer(mode="wrap")
     def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

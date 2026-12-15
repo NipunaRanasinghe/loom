@@ -1928,11 +1928,17 @@ names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MC
 and `--remove` deletes only an entry that carries it, since no other writer adds it.
 
 Cursor blocks a call whose hook output does not match its schema, so
-`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
-recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
-install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
-shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
-`CURSOR_ALLOW`.
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
+install writes none for a client whose allow output no recorded session has confirmed.
+For Cursor a recorded Grok Build 3.34.14 session did: Cursor ran `Shell`, `Grep` and `Read`
+calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads carried a
+`Grep`'s path as `file_path`. The session did not show a refusal reaching the model or a
+call of a Loom MCP tool, so Cursor's `refusal_verified` and `tool_follow_verified` are
+false. Before it writes `hooks.json`, install runs the installed hook on an allowed
+`Shell` payload with the recorded fields, and writes the file only when the hook exits 0
+printing exactly the bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the
+person's `user_email`, which the adapter never reads, so the hook neither records nor
+sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1958,7 +1964,8 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+  rules; in a recorded Grok Build 3.34.14 session Cursor ran `Shell`, `Grep` and `Read`
+  calls with it.
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -2004,7 +2011,9 @@ Mode program; a read, grep or shell call marked `codemode` would be only observe
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
-recorded from the clients' own sessions.
+recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields a recorded session sent, with the
+tests' own values.
 
 ### Hook events
 

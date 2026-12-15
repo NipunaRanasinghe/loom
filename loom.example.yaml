@@ -2862,7 +2862,9 @@ settings:
   # `rationale` say `unknown` (`paths_not_read`). [live]
   # code_review_brief_rationale_paths: 10
 
-  # Decision and constraint rows the `rationale` section serves. [live]
+  # Decision and constraint rows the `rationale` section serves in `rows`. It caps the
+  # linked runs' decisions in `run_rows` separately, so a section can cite twice as
+  # many. [live]
   # code_review_brief_rationale_rows: 8
 
   # The `rationale` section's own token budget; 0 means unlimited. [live]

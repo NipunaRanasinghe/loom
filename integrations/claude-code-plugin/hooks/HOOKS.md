@@ -1153,9 +1153,8 @@ in.
   which gives the policy a deadline 150 ms before the call stops waiting: an
   answer the policy has only after it lets the call run, is recorded as
   index_timeout and spends no denial budget.
-  `loom install --client copilot|gemini|opencode` installs those entries;
-  Cursor (Grok Build) gets them once a recorded Cursor session confirms the
-  output the hook prints for a call it lets run. A Cursor Read, a Cursor
+  `loom install --client cursor|copilot|gemini|opencode` installs those
+  entries. A Cursor Grep names its path as `file_path`. A Cursor Read, a Cursor
   Shell command that names no cwd, a Copilot view, grep or rg, and a Copilot
   bash command that names a shellId are never refused: one the rules would
   refuse is recorded as observed, refusal_unverified. Such a Shell

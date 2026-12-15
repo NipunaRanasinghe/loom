@@ -13776,6 +13776,11 @@ fn code_blame_range() {
         "code.blame_range:lines"
     );
     assert_eq!(
+        encoded["unmapped_commits"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.blame_range:unmapped_commits"
+    );
+    assert_eq!(
         encoded["legs"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.blame_range:legs"
@@ -13799,6 +13804,76 @@ fn code_blame_range() {
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.blame_range:trace_run_id"
+    );
+}
+#[test]
+fn code_why() {
+    let value: clickhouse_loom::CodeWhyInput =
+        serde_json::from_str("{\"path\":\"sample\",\"start_line\":1,\"end_line\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeWhyOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["verdict"],
+        serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
+        "code.why:verdict"
+    );
+    assert_eq!(
+        encoded["causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.why:causes"
+    );
+    assert_eq!(
+        encoded["repo"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.why:repo"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.why:namespace"
+    );
+    assert_eq!(
+        encoded["path"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.why:path"
+    );
+    assert_eq!(
+        encoded["range"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.why:range"
+    );
+    assert_eq!(
+        encoded["mapped"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.why:mapped"
+    );
+    assert_eq!(
+        encoded["prs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.why:prs"
+    );
+    assert_eq!(
+        encoded["runs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.why:runs"
+    );
+    assert_eq!(
+        encoded["related_decisions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.why:related_decisions"
+    );
+    assert_eq!(
+        encoded["pr_history_from"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.why:pr_history_from"
+    );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.why:trace_run_id"
     );
 }
 #[test]
@@ -14360,6 +14435,11 @@ fn code_review_brief() {
         encoded["order"],
         serde_json::from_str::<serde_json::Value>("\"stored\"").unwrap(),
         "code.review_brief:order"
+    );
+    assert_eq!(
+        encoded["runs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.review_brief:runs"
     );
 }
 #[test]
