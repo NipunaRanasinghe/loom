@@ -362,9 +362,7 @@ def _shipped_facet(commit: str, **changes: Any) -> fmt.FacetRecord:
 
 async def _write_facets(repo: Any, *args: Any, **kw: Any) -> None:
     *head, records, commit, _stats = args
-    await reconcile._reconcile_facets(
-        repo, *head, records, commit, table="code_test_facets", **kw
-    )
+    await reconcile._reconcile_facets(repo, *head, records, commit, table="code_test_facets", **kw)
 
 
 # table -> (the diff, a record of the path at a commit, a change of a column the

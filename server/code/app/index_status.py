@@ -872,10 +872,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.commit_coverage = CodeCommitCoverage(**cov)
     brief = input.brief if input.brief is not None else bool(input.commit)
     if brief:
-        # What a poller needs; the `state` map is most of a whole status.
-        st.state, st.workers, st.counts = {}, {}, {}
-        st.ops, st.request_fields = [], {}
-        st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
+        _strip_to_brief(st)
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
         # a lag no one can tell is no index caught up: stale, as the answer's block says
@@ -884,6 +881,13 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         consumer=input.consumer,
     )
     return st
+
+
+def _strip_to_brief(st: CodeIndexStatusOutput) -> None:
+    """What a poller needs; the `state` map is most of a whole status."""
+    st.state, st.workers, st.counts = {}, {}, {}
+    st.ops, st.request_fields = [], {}
+    st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
 
 
 def _set_fast_lag(st: CodeIndexStatusOutput, lag: int) -> None:

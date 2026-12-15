@@ -158,12 +158,8 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     from server.code.app.search import search as run_search
 
     plan = page_plan(input)
-    token_budget, bodies, annotate, reserve = (
-        plan.token_budget,
-        plan.bodies,
-        plan.annotate,
-        plan.reserve,
-    )
+    token_budget, bodies, reserve = plan.token_budget, plan.bodies, plan.reserve
+    annotate = plan.annotate
     # The annotation's path reads start inside the search, on the ranked pool's head; the
     # served units are annotated from them below
     prefetch = code_risk.RiskPrefetch(repo, org, ns, top_k=input.top_k) if annotate else None
