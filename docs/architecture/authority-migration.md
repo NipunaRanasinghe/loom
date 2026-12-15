@@ -238,21 +238,22 @@ a scope or an org's refusals, verified. One pass runs at a time: a pass holds a 
 advisory lock and a second one refuses, as does a first pass binding Postgres while another
 one binds it.
 
-**An erasure, a redaction or an org's deletion during the pre-copy.** The first pass draws a
-copy id, which the Postgres keeps in `loom.authority_mover_copy`, and sets a marker naming
-the deployment and that id, `loom.authority_copy` in ClickHouse, before the copy holds any
-memory. The marker is a quorum insert, so a sequentially consistent read on any replica sees
-it. A later pass refuses a Postgres that does not hold the marked id. This build has no
-command that removes the marker, and `--abort` will; an operator who abandons the pre-copy
-before then truncates `loom.authority_copy` and discards the copy's Postgres (a pass refuses
-a Postgres holding a copy with copied rows that no marker names), which erasures, redactions
-and org deletions stop reaching. While the marker is set, an erasure (a saga step after
-every step that removes memory content) and a redaction under the ClickHouse authority also
-delete the namespaces they touch from the copy's memory heads and revisions, document heads
-and catalog rows, and mark those namespaces to be copied again. Refusals stay, as an erasure
-under the Postgres authority keeps them. An org's deletion (the `org_delete` worker), once
-ClickHouse holds none of the org's rows, deletes all of them from the copy, its refusals
-first, then marks all its mover rows, in transactions of at most
+**An erasure, a redaction, a privacy purge or an org's deletion during the pre-copy.** The
+first pass draws a copy id, which the Postgres keeps in `loom.authority_mover_copy`, and
+sets a marker naming the deployment and that id, `loom.authority_copy` in ClickHouse, before
+the copy holds any memory. The marker is a quorum insert, so a sequentially consistent read
+on any replica sees it. A later pass refuses a Postgres that does not hold the marked id.
+This build has no command that removes the marker, and `--abort` will; an operator who
+abandons the pre-copy before then truncates `loom.authority_copy` and discards the copy's
+Postgres (a pass refuses a Postgres holding a copy with copied rows that no marker names),
+which erasures, redactions, privacy purges and org deletions stop reaching. While the marker
+is set, an erasure (a saga step after every step that removes memory content), a redaction
+and a privacy purge of documents (after its last ClickHouse delete) under the ClickHouse
+authority also delete the namespaces they touch from the copy's memory heads and revisions,
+document heads and catalog rows, and mark those namespaces to be copied again. Refusals
+stay, as an erasure under the Postgres authority keeps them. An org's deletion (the
+`org_delete` worker), once ClickHouse holds none of the org's rows, deletes all of them from
+the copy, its refusals first, then marks all its mover rows, in transactions of at most
 `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of the
 pass's time, never less than one Postgres statement's bound (`LOOM_PG_STATEMENT_TIMEOUT_MS`)
 while the pass has that much left. Its count step counts the copy's rows of the org too,
@@ -266,62 +267,64 @@ and is not closed. Each transaction of a removal:
   the Postgres holds the marker's copy id, so a `LOOM_PG_DSN` naming another database,
   or another copy of the deployment, loses nothing;
 - takes the per-org advisory lock a copy holds to its commit, so a copy that read ClickHouse
-  before the erasure or the org's deletion has committed, and a user's namespaces are looked
-  up after it;
-- deletes and marks, for an erasure or a redaction, or deletes or marks one batch, for an
-  org's deletion.
+  before the erasure, the purge or the org's deletion has committed, and a user's namespaces
+  are looked up after it;
+- deletes and marks, for an erasure, a redaction or a privacy purge, or deletes or marks one
+  batch, for an org's deletion.
 
 A process without `LOOM_PG_DSN`, or with one naming another database, fails the step, which
 the saga retries; the census counts the copy's rows too (`copy:loom.<table>`, under the same
-lock) and reopens the step while they remain. A removal from the copy waits for its org's
-copy in flight, a scope's or the org's refusals, so the largest namespace, or the org's
-refusals, bound that wait too. A build before this one has neither the marker nor the step:
-`--precopy` refuses while a live process of any deployment sharing the database runs one,
-every replica runs this build with `LOOM_PG_DSN` set to the mover's Postgres before the
-first pass, and no command of an earlier build (an erasure resumed from an older install,
-say) runs until the move ends.
+lock) and reopens the step while they remain. A privacy purge fails its batch the same way,
+whose records stay `removed` for the worker's next walk, and its residue counts the copy's
+rows of its addresses, so a record stays `removed` while the copy holds its document. A
+removal from the copy waits for its org's copy in flight, a scope's or the org's refusals,
+so the largest namespace, or the org's refusals, bound that wait too. A build before this
+one has neither the marker nor the step: `--precopy` refuses while a live process of any
+deployment sharing the database runs one, every replica runs this build with `LOOM_PG_DSN`
+set to the mover's Postgres before the first pass, and no command of an earlier build (an
+erasure resumed from an older install, say) runs until the move ends.
 
 Two first passes started at once, each on its own Postgres, both mark. Each reads the marker
 again after writing it: the one that reads both rows refuses, and the other may finish its
-current pass. While two rows stand, every later pass, erasure step, redaction and org
-deletion fails closed. The operator keeps one and deletes the other's row, so no moment
-passes with no marker. A changed scope whose org or namespace holds text Postgres cannot
-store refuses the pass before any copy, naming it; `--status` lists such scopes.
+current pass. While two rows stand, every later pass, erasure step, redaction, privacy purge
+and org deletion fails closed. The operator keeps one and deletes the other's row, so no
+moment passes with no marker. A changed scope whose org or namespace holds text Postgres
+cannot store refuses the pass before any copy, naming it; `--status` lists such scopes.
 
-An erasure, a redaction or an org's deletion on another replica waits for its own mutation,
-then removes the rows from the copy, so a copy after that must not read rows its server has
-not rewritten yet. Under the lock, a copy, a scope's or an org's refusals, checks that its
-server applies no mutation of a copied table or of `loom.chunks` (whose erased chunks name
-the document heads an erasure reached), the usage fold's counter update excepted (below),
-and that its replicas of them are neither read-only nor without their Keeper session (such a
-replica never loads a mutation another one applied); when one is applying or a replica is
-degraded, it leaves the unit for the next pass, and that pass records no part set, so the
-unit's partitions are read again. A pass first waits for both to clear, refusing after 10
-minutes and naming the mutation and its last failure or the degraded replica, so its copies
-rarely meet one. A writer's own delete (a dataset's retirement, the retired-chunk purge, a
-restore's undo) is a mutation too, and `system.mutations` does not say which statement
-issued one, so the copy waits on it as on an erasure's: a deployment that deletes steadily
-defers more copies and waits longer, and copies nothing wrong. The one mutation it tells
-apart, by its command text (`COUNTERS_ONLY`), is the usage fold's counter update where
-lightweight updates are off: it sets only the recall counters, which no fingerprint covers
-and no erasure removes content through, so the copy does not wait on it. On a healthy
-ReplicatedMergeTree replica, a mutation shows in `system.mutations` once the replica has
-fetched it from Keeper, within moments; a copy in that gap after an erasure's removal holds
-the erased rows until the next pass, whose fingerprint sees the mutation's new parts, or
-`--apply`'s delta. A refusal copy in that gap after an org deletion's removal adds the org's
-refusals back, which the deletion's count finds once the insert bound has passed, sending
-the org round again. The copy, verification and the read of the mover's rows each use a
-Postgres connection of their own, without the pool's statement timeout; the copy's
-transaction stays open across the ClickHouse reads, and a statement on it follows each read,
-so it is never idle across more than one, however many pages store nothing. Its
-idle-in-transaction timeout covers one read with its retries twice over: a mover that stops
-mid-copy releases the org's lock, which removals from the copy wait on, within that time.
-Promoting a unit's verified mover rows takes the org's lock too, as a removal from the copy
-marks the same rows. An org's refusal copy holds the same bound and the org's lock, which
-the org's deletion takes to remove its refusals: a copy that read them before the deletion
-commits before the removal. The pass's reads use `select_sequential_consistency`, and
-`FINAL` folds a key's rows across partitions (a delete and a later write of a key put its
-heads in two months).
+An erasure, a redaction, a privacy purge or an org's deletion on another replica waits for
+its own mutation, then removes the rows from the copy, so a copy after that must not read
+rows its server has not rewritten yet. Under the lock, a copy, a scope's or an org's
+refusals, checks that its server applies no mutation of a copied table or of `loom.chunks`
+(whose erased chunks name the document heads an erasure reached), the usage fold's counter
+update excepted (below), and that its replicas of them are neither read-only nor without
+their Keeper session (such a replica never loads a mutation another one applied); when one
+is applying or a replica is degraded, it leaves the unit for the next pass, and that pass
+records no part set, so the unit's partitions are read again. A pass first waits for both to
+clear, refusing after 10 minutes and naming the mutation and its last failure or the
+degraded replica, so its copies rarely meet one. A writer's own delete (a dataset's
+retirement, the retired-chunk purge, a restore's undo) is a mutation too, and
+`system.mutations` does not say which statement issued one, so the copy waits on it as on an
+erasure's: a deployment that deletes steadily defers more copies and waits longer, and
+copies nothing wrong. The one mutation it tells apart, by its command text
+(`COUNTERS_ONLY`), is the usage fold's counter update where lightweight updates are off: it
+sets only the recall counters, which no fingerprint covers and no erasure removes content
+through, so the copy does not wait on it. On a healthy ReplicatedMergeTree replica, a
+mutation shows in `system.mutations` once the replica has fetched it from Keeper, within
+moments; a copy in that gap after an erasure's removal holds the erased rows until the next
+pass, whose fingerprint sees the mutation's new parts, or `--apply`'s delta. A refusal copy
+in that gap after an org deletion's removal adds the org's refusals back, which the
+deletion's count finds once the insert bound has passed, sending the org round again. The
+copy, verification and the read of the mover's rows each use a Postgres connection of their
+own, without the pool's statement timeout; the copy's transaction stays open across the
+ClickHouse reads, and a statement on it follows each read, so it is never idle across more
+than one, however many pages store nothing. Its idle-in-transaction timeout covers one read
+with its retries twice over: a mover that stops mid-copy releases the org's lock, which
+removals from the copy wait on, within that time. Promoting a unit's verified mover rows
+takes the org's lock too, as a removal from the copy marks the same rows. An org's refusal
+copy holds the same bound and the org's lock, which the org's deletion takes to remove its
+refusals: a copy that read them before the deletion commits before the removal. The pass's
+reads use `select_sequential_consistency`, and `FINAL` folds a key's rows across partitions
+(a delete and a later write of a key put its heads in two months).
 
 **Verification** is the mover's alone. It hashes, with one canonical form, every row it
 stored from its ClickHouse read and every row it reads back from Postgres after the copy's
@@ -496,9 +499,9 @@ The runbook's order:
 1. backups;
 2. this build on every replica, with `LOOM_PG_DSN` set to the mover's Postgres: once the
    marker is set, a redaction on a replica without it answers an error after scrubbing
-   ClickHouse, an erasure's step fails until it has it, and an org deletion's removal from
-   the copy fails each pass and, after three, stays stuck until it is run again by
-   `loom org erase --org <org>`;
+   ClickHouse, an erasure's step fails until it has it, a privacy purge's batch fails and
+   its records stay `removed`, and an org deletion's removal from the copy fails each pass
+   and, after three, stays stuck until it is run again by `loom org erase --org <org>`;
 3. the second ClickHouse user, created before the first `--precopy`, which refuses
    without it;
 4. pre-copy passes;

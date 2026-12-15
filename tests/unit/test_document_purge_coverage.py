@@ -4,10 +4,11 @@ a removed document's text cannot outlive its purge in it."""
 
 from __future__ import annotations
 
+from server.core import authority_copy
 from server.knowledge.store import document_purge
 from tests.unit.schema_ddl import columns, tables
 
-_CH = {t for t in document_purge.PURGED_TABLES if not t.startswith("pg:")}
+_CH = {t for t in document_purge.PURGED_TABLES if not t.startswith(("pg:", "copy:"))}
 
 
 def test_every_table_with_an_address_is_purged_or_says_why_not() -> None:
@@ -49,5 +50,12 @@ def test_the_tables_with_no_revision_are_purged_whole_only() -> None:
 def test_the_authority_goes_first_and_the_documents_last() -> None:
     order = list(document_purge.PURGED_TABLES)
     assert all(t.startswith("pg:") for t in order[:4])
-    assert order[-1] == "loom.documents"
+    # `loom.documents` the last ClickHouse delete, then a pre-copy loses the namespace
+    after = order[order.index("loom.documents") + 1 :]
+    assert after == [t for t in order if t.startswith("copy:")]
     assert order.index("loom.chunks") < order.index("loom.chunk_supersessions")
+
+
+def test_every_copied_table_with_an_address_is_purged_from_a_pre_copy() -> None:
+    copied = [t for t in document_purge.PURGED_TABLES if t.startswith("copy:")]
+    assert copied == [f"copy:loom.{t}" for t in authority_copy.ADDRESS_TABLES]

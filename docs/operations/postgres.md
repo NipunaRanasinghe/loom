@@ -92,11 +92,11 @@ one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                                                                                                                                                       |
-| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions                           |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, an org deletion's removal from a pre-copy and its count, the boot migration and its copy of the regression suites, a pre-copy pass's lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                        |
+| Class | Cap                                   | Sessions                                                                                                                                                                                                                                                                                                                                         |
+| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions                                                                                             |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, a document purge's removal from a pre-copy and its residue count, an org deletion's removal from a pre-copy and its count, the boot migration and its copy of the regression suites, a pre-copy pass's lock |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                                                                                          |
 
 Work the pool's statement timeout would cut short takes the long class, except in a CLI
 process: nothing else in it competes for its short places, so the reads and copies of a
@@ -139,12 +139,13 @@ it. A repository's removal registers its erasure after it retired the repository
 so that erasure is never refused: its saga waits the statement timeout for its session,
 and when none frees up, the recovery worker resumes the recorded erasure.
 
-Under the ClickHouse authority, an erasure or a redaction also removes what it erases
-from a pre-copy ([authority migration](../architecture/authority-migration.md)) on a
-long place. Its own writes have committed by then, so it waits for that place up to the
-statement timeout, as background work does. Past that wait a redaction answers 503
-`OVERLOADED`, and an erasure's saga fails at its `authority_copy.forget` step, which the
-recovery worker resumes.
+Under the ClickHouse authority, an erasure, a redaction or a document purge also reaches a
+pre-copy ([authority migration](../architecture/authority-migration.md)) on a long place,
+and a document purge counts its residue there on one too. Its own writes have committed by
+then, so it waits for that place up to the statement timeout, as background work does. Past
+that wait a redaction answers 503 `OVERLOADED`, an erasure's saga fails at its
+`authority_copy.forget` step, which the recovery worker resumes, and a document purge fails
+its batch, whose records stay `removed` for the worker's next walk.
 
 Every session sends TCP keepalives (30 s idle, then three probes 10 s apart) and sets
 `client_connection_check_interval` to 10 s, so Postgres ends the backends of a pod that
