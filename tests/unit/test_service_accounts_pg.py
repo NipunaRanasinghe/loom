@@ -697,6 +697,11 @@ def test_every_function_on_a_moved_table_first_checks_its_copy(module: ModuleTyp
     assert guarded and all(guarded.values()), guarded
 
 
+def test_the_task_and_mentor_reads_wait_on_the_tokens_copy() -> None:
+    # A store package cannot import server.auth, so each names the copy itself.
+    assert tasks_accounts._COPY == insights_accounts._COPY == pg_service_accounts.COPY_NAME
+
+
 @pytest.fixture
 def pending(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The Postgres authority with every copy pending: the copies asked after, and any

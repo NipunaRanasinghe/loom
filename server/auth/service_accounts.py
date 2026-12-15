@@ -11,7 +11,7 @@ a new version of the row (`revoked_row`), for a token's own revoke and for the
 passes of `revoke_created_by`.
 
 Under the Postgres authority the rows are the Postgres table's
-(`server.auth.pg_service_accounts`, schemas/pg_migrations/054_service_accounts.sql),
+(`server.auth.pg_service_accounts`, schemas/pg_migrations/055_service_accounts.sql),
 updated in place, a revoke too, and copied from ClickHouse at the upgrade's boot
 (`COPY`); ClickHouse-only keeps the ClickHouse table.
 """
@@ -523,6 +523,7 @@ async def _copy_page(ch: _CHClient, after: list[str] | None, limit: int) -> list
 
 COPY = pg_copy.Copy(
     name=pg_service_accounts.COPY_NAME,
+    source="service_accounts",
     page=_copy_page,
     insert=pg_service_accounts.copy_rows,
     key=lambda r: [r["org"], r["name"]],

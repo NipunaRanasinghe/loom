@@ -650,11 +650,14 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
             },
         )
     if pg.enabled() and pg.unstorable(input.name):
-        # Its token row names it as given, and Postgres cannot store a NUL: refused
-        # before anything is written.
+        # Its token row names it as given, and Postgres cannot store a NUL or a lone
+        # surrogate: refused before anything is written.
         raise HTTPException(
             status_code=422,
-            detail={"code": "VALIDATION_FAILED", "message": "name cannot hold a NUL character"},
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "name cannot hold a NUL character or a lone surrogate",
+            },
         )
     org = signup_org(input.org)
     await _org_signup_gate(org)

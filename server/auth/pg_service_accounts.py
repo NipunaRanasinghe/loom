@@ -345,10 +345,6 @@ async def export_rows(orgs: list[str]) -> AsyncIterator[dict[str, Any]]:
 # -- the copy at the upgrade's boot (`server.core.pg_copy`) --------------------------------
 
 
-def _json_time(at: datetime | None) -> str | None:
-    return None if at is None else (at if at.tzinfo else at.replace(tzinfo=UTC)).isoformat()
-
-
 async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     """Insert a page of ClickHouse's rows; a name Postgres holds already was written by the
     new build, so it is newer. A row holding text Postgres cannot store is left out and
@@ -357,14 +353,14 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     kept = []
     for r in page:
         row = {c: r[c] for c in COLUMNS}
-        if pg.unstorable(list(row.values())):
+        if pg.unstorable(row):
             log.warning(
                 "service account %r of org %r holds text Postgres cannot store; not copied",
                 r["name"],
                 r["org"],
             )
             continue
-        kept.append({**row, **{t: _json_time(row[t]) for t in _TIMES}})
+        kept.append({**row, **{t: pg_copy.json_time(row[t]) for t in _TIMES}})
     if not kept:
         return 0
     status = await conn.execute(

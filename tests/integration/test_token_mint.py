@@ -404,6 +404,10 @@ async def _personal_token_row(
     }
 
 
+def _unversioned(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "version"}
+
+
 async def test_personal_agent_mint_preserves_its_real_row_and_revocation(
     control_plane_url: str, ch_client: Any
 ) -> None:
@@ -445,9 +449,9 @@ async def test_personal_agent_mint_preserves_its_real_row_and_revocation(
         row = await _personal_token_row(control_plane_url, ch_client, org, name)
         assert row is not None
         # ClickHouse's rows carry a version; Postgres updates its one row in place.
-        versioned = {"version": row["version"]} if "version" in row else {}
-        assert all(v > 0 for v in versioned.values())
-        assert row == {
+        if "version" in row:
+            assert row["version"] > 0
+        assert _unversioned(row) == {
             "org": org,
             "name": name,
             "sa_subject": body["sa_subject"],
@@ -460,7 +464,6 @@ async def test_personal_agent_mint_preserves_its_real_row_and_revocation(
             "expires_at": datetime.fromisoformat(body["expires_at"]),
             "revoked_at": None,
             "revoked_by": "",
-            **versioned,
             "kind": "personal_agent",
             "client": "",
             "inherit_creator_grants": True,
@@ -478,14 +481,12 @@ async def test_personal_agent_mint_preserves_its_real_row_and_revocation(
         assert removed.status_code == 200, removed.text
         after = await _personal_token_row(control_plane_url, ch_client, org, name)
         assert after is not None and after["revoked_at"] is not None
-        if versioned:
+        if "version" in row:
             assert after["version"] > row["version"]
-            versioned = {"version": after["version"]}
-        assert after == {
-            **row,
+        assert _unversioned(after) == {
+            **_unversioned(row),
             "revoked_at": after["revoked_at"],
             "revoked_by": person,
-            **versioned,
         }
 
         async def refused() -> bool:

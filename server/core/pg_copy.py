@@ -40,10 +40,12 @@ import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
 from server.core.ch import query_tag
+from server.core.datetimes import as_aware_utc
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +127,12 @@ async def ready(name: str) -> None:
     if name not in _done:
         await require_copied(name)
         _done.add(name)
+
+
+def json_time(at: datetime | None) -> str | None:
+    """A ClickHouse time (naive UTC) as the text a copy's `jsonb_populate_recordset` reads
+    into a timestamptz: with its offset, so the session's time zone does not shift it."""
+    return None if at is None else as_aware_utc(at).isoformat()
 
 
 async def copy_at_boot(ch: Any, copies: Sequence[Copy]) -> int:

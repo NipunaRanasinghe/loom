@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg, pg_copy
@@ -122,8 +121,8 @@ async def save(row: dict[str, Any]) -> None:
     """Write bot `row` in place under (org, name), after deleting the name's row in any
     other org: a replace that moves a bot leaves one row. Called under the name's claim."""
     await pg_copy.ready(COPY_NAME)
-    values = list(_stored(row).values())
-    if pg.unstorable(values):
+    stored = _stored(row)
+    if pg.unstorable(stored):
         raise ValidationError("the bot holds a NUL character or a lone surrogate")
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
     async with pg.transaction() as conn:
@@ -136,7 +135,7 @@ async def save(row: dict[str, Any]) -> None:
             f"INSERT INTO loom.machine_identities ({', '.join(COLUMNS)}) "
             f"VALUES ({', '.join(f'${i}' for i in range(1, len(COLUMNS) + 1))}) "
             f"ON CONFLICT (org, name) DO UPDATE SET {updates}",
-            *values,
+            *[stored[c] for c in COLUMNS],
         )
 
 
@@ -155,10 +154,6 @@ async def export_rows(orgs: list[str]) -> AsyncIterator[dict[str, Any]]:
 # -- the copy at the upgrade's boot (`server.core.pg_copy`) --------------------------------
 
 
-def _json_time(at: datetime) -> str:
-    return (at if at.tzinfo else at.replace(tzinfo=UTC)).isoformat()
-
-
 async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     """Insert a page of ClickHouse's rows; a name Postgres holds already was written by the
     new build, so it is newer. A row holding text Postgres cannot store is left out and
@@ -166,10 +161,10 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     kept = []
     for r in page:
         row = _stored(r)
-        if pg.unstorable(list(row.values())):
+        if pg.unstorable(row):
             log.warning("bot %r holds text Postgres cannot store; not copied", r["name"])
             continue
-        kept.append({**row, "updated_at": _json_time(row["updated_at"])})
+        kept.append({**row, "updated_at": pg_copy.json_time(row["updated_at"])})
     if not kept:
         return 0
     status = await conn.execute(
