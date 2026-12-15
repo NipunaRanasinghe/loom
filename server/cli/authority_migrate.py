@@ -133,6 +133,10 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     await mover.check_live_builds(ch)
     estimate = await mover.check_capacity(ch, args.pg_capacity_gb)
     try:
+        await mover.check_ingestions_drained(ch)
+    except mover.Refused as e:
+        print(f"warning: {e}", file=sys.stderr)
+    try:
         marked = await authority_copy.marker(ch)
     except authority_copy.TwoMarkers as e:
         raise mover.Refused(str(e)) from e

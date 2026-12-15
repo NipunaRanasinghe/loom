@@ -75,6 +75,10 @@ pre-copy only makes its scopes copy again.
 - No unfinished mutation on a copied table.
 - No erasure that is queued, in progress or failed. If one is, `--apply` lifts the fence
   and says to start the deployment and let it finish.
+- No document ingestion job that is pending or processing
+  (`authority_mover.check_ingestions_drained`): under the Postgres authority no worker runs
+  a job only ClickHouse holds, and its status reads as not found. If one is, `--apply`
+  refuses as for an erasure; `--precopy` warns while one is.
 
 ## Table classification
 

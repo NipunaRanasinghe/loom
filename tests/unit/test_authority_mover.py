@@ -752,6 +752,33 @@ async def test_the_capacity_estimate_keeps_its_headroom() -> None:
         await mover.check_capacity(ch, 10)
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_an_unfinished_ingestion_job_refuses_the_switch() -> None:
+    """Fails when a pending or processing job of any org passes, or when a job that ended,
+    one whose newest version ended or one past the table's TTL refuses: under the Postgres
+    authority no worker runs a job only ClickHouse holds."""
+
+    def job(n: int, org: str, state: str, updated: str = "now64(3)", version: int = 1) -> str:
+        return (
+            "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, state, "
+            f"updated_at, version) VALUES ('{org}', 'ns', "
+            f"'00000000-0000-0000-0000-00000000000{n}', '{state}', {updated}, {version})"
+        )
+
+    ended = (
+        ddl("knowledge_ingestions"),
+        job(1, "a", "ready"),
+        job(2, "a", "pending"),
+        job(2, "a", "failed", version=2),
+        job(3, "b", "processing", updated="now64(3) - INTERVAL 31 DAY"),
+    )
+    await mover.check_ingestions_drained(LocalCH(*ended))
+    for state in ("pending", "processing"):
+        with pytest.raises(mover.Refused, match="ingestion jobs unfinished: 1;"):
+            await mover.check_ingestions_drained(LocalCH(*ended, job(4, "c", state)))
+
+
 @pytest.mark.asyncio
 async def test_a_table_ttl_refuses_and_a_column_naming_ttl_does_not() -> None:
     """Fails when a TTL that deletes rows passes, or one that only moves parts (tiering,
@@ -1423,10 +1450,11 @@ async def test_a_copy_waits_for_its_servers_mutations(monkeypatch: pytest.Monkey
 @pytest.mark.authority_copy
 @pytest.mark.asyncio
 async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a step of `--precopy` is dropped or reordered: the marker before the
-    first copy, and every precondition before Postgres is bound or the marker set."""
+    first copy, and every precondition before Postgres is bound or the marker set. An
+    unfinished ingestion job only warns: the deployment still serves."""
     import argparse
 
     calls: list[str] = []
@@ -1452,6 +1480,7 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         "check_next_user": None,
         "check_live_builds": None,
         "check_capacity": 1,
+        "check_ingestions_drained": None,
         "bind_postgres": authority_copy.Marker("d", "c"),
         "precopy": mover.Report(),
         "record_pass": None,
@@ -1487,6 +1516,7 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         "check_next_user",
         "check_live_builds",
         "check_capacity",
+        "check_ingestions_drained",
         "marker",
         "bind_postgres",
         "mark",
@@ -1517,6 +1547,12 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         with pytest.raises(mover.Refused):
             await authority_migrate._precopy(None, args)
         assert "bind_postgres" not in calls and "mark" not in calls, refuse_at
+    refuse_at, marked[0] = "check_ingestions_drained", authority_copy.Marker("d", "c")
+    calls.clear()
+    capsys.readouterr()
+    assert await authority_migrate._precopy(None, args) == 0
+    assert calls[-2:] == ["precopy", "record_pass"]
+    assert "warning: check_ingestions_drained" in capsys.readouterr().err
 
 
 @pytest.mark.authority_copy
@@ -1538,7 +1574,7 @@ async def test_a_pass_refuses_two_markers_before_it_binds(
     monkeypatch.setattr(mover, "check_settings", lambda: None)
     for name in ("ch_record", "check_no_ttl", "check_fenceable", "check_next_user"):
         monkeypatch.setattr(mover, name, nothing)
-    for name in ("check_live_builds", "check_capacity"):
+    for name in ("check_live_builds", "check_capacity", "check_ingestions_drained"):
         monkeypatch.setattr(mover, name, nothing)
     monkeypatch.setattr(authority_copy, "marker", two)
     monkeypatch.setattr(mover, "bind_postgres", bind)

@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 from server.core import authority_copy, pg, usage_counters
 from server.core.ch import as_analyst, set_query_tag, statement_timeout
 from server.core.errors import ValidationError
+from server.knowledge.store import ingestions
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, parse_memory_value
 from server.settings import settings
@@ -259,6 +260,19 @@ async def check_live_builds(ch: Any) -> None:
         raise Refused(
             f"these live processes run a build before migration {COPY_MIGRATION}, whose "
             f"erasures do not reach the copy: {', '.join(old)}; roll this build out first"
+        )
+
+
+async def check_ingestions_drained(ch: Any) -> None:
+    """No document ingestion job is unfinished. Under the Postgres authority a job only
+    ClickHouse holds is never run, and its status reads as not found
+    (docs/architecture/rolling-upgrades.md, rule 313), so the switch refuses until the
+    deployment has ended every one. `--precopy` only warns: the deployment still serves."""
+    n = await ingestions.unfinished_count(ch=ch)
+    if n:
+        raise Refused(
+            f"document ingestion jobs unfinished: {n}; no worker runs them under the Postgres "
+            "authority, so --apply refuses until the deployment has ended every one"
         )
 
 

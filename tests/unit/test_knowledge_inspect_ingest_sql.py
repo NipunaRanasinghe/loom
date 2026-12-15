@@ -239,7 +239,7 @@ def _samples(row: dict[str, Any], code: str) -> dict[str, str]:
 
 
 def test_the_namespace_jobs_are_counted_by_state_under_final() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     assert int(h["sources"]) == 23
     # fixed, removed and reindexed: each document row was written or deleted after the job.
     assert int(h["replaced"]) == 3
@@ -256,7 +256,7 @@ def test_the_namespace_jobs_are_counted_by_state_under_final() -> None:
 
 
 def test_each_state_is_its_own_finding() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     # The open job is the oldest one: the stalled run, not the job queued behind it.
     # A running job that last failed on the extractor is the backlog's; a cancelled pending
     # one is not. A published transcript's job waiting to write its turn map is, with or
@@ -295,14 +295,16 @@ def test_each_state_is_its_own_finding() -> None:
 
 
 def test_an_empty_namespace_reads_zero() -> None:
-    h = _go(store.ingestion_health("o", "none", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "none", lease_s=LEASE_S, cancels=None, ch=_Local()))
     assert int(h["sources"]) == 0 and int(h["open_jobs"]) == 0
     assert all(int(h[c]) == 0 for c in store.INGEST_CHECKS)
 
 
 def test_a_listed_source_carries_its_newest_and_oldest_open_job() -> None:
     rows = _go(
-        store.source_jobs("o", "ns", [REPORT, "docs/a.md", "nope"], lease_s=LEASE_S, ch=_Local())
+        store.source_jobs(
+            "o", "ns", [REPORT, "docs/a.md", "nope"], lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
     )
     by = {r["source_uri"]: r for r in rows}
     assert set(by) == {REPORT, "docs/a.md"}
@@ -340,6 +342,7 @@ def test_the_failure_classes_read_the_code_and_the_message_class() -> None:
                 "files/invalid.sql",
             ],
             lease_s=LEASE_S,
+            cancels=None,
             ch=_Local(),
         )
     )
@@ -359,7 +362,11 @@ def test_the_failure_classes_read_the_code_and_the_message_class() -> None:
 
 
 def test_a_pending_job_with_a_cancel_reads_cancelled() -> None:
-    (r,) = _go(store.source_jobs("o", "ns", ["files/cancelled.md"], lease_s=LEASE_S, ch=_Local()))
+    (r,) = _go(
+        store.source_jobs(
+            "o", "ns", ["files/cancelled.md"], lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     assert (r["latest_state"], r["latest_error_code"], r["latest_failure_class"]) == (
         "cancelled",
         "cancelled",
@@ -375,14 +382,21 @@ def test_a_pending_job_with_a_cancel_reads_cancelled() -> None:
     )
     assert r["latest_updated_at"] < cancel["t"]
     # Another namespace's cancel row of an id leaves this namespace's job open.
-    (q,) = _go(store.source_jobs("o", "ns", ["docs/queued.md"], lease_s=LEASE_S, ch=_Local()))
+    (q,) = _go(
+        store.source_jobs("o", "ns", ["docs/queued.md"], lease_s=LEASE_S, cancels=None, ch=_Local())
+    )
     assert (q["latest_state"], int(q["open_jobs"])) == ("pending", 1)
 
 
 def test_a_published_transcript_waiting_for_its_turn_map_is_retrying_and_never_cancelled() -> None:
     rows = _go(
         store.source_jobs(
-            "o", "ns", ["files/call.vtt", "files/standup.vtt"], lease_s=LEASE_S, ch=_Local()
+            "o",
+            "ns",
+            ["files/call.vtt", "files/standup.vtt"],
+            lease_s=LEASE_S,
+            cancels=None,
+            ch=_Local(),
         )
     )
     got = {
@@ -398,14 +412,49 @@ def test_a_published_transcript_waiting_for_its_turn_map_is_retrying_and_never_c
     assert got == {"files/call.vtt": waiting, "files/standup.vtt": waiting}
 
 
+def test_bound_cancels_say_which_pending_job_reads_cancelled() -> None:
+    """Under the Postgres authority a cancel is the job's in Postgres: the bound ids say
+    which pending job reads cancelled, and loom.knowledge_ingest_cancels is not read."""
+    uris = ["files/cancelled.md", "docs/queued.md"]
+
+    def states(cancels: list[str]) -> dict[str, str]:
+        rows = _go(
+            store.source_jobs("o", "ns", uris, lease_s=LEASE_S, cancels=cancels, ch=_Local())
+        )
+        return {r["source_uri"]: r["latest_state"] for r in rows}
+
+    # The cancels table holds job 17's row; Postgres says job 1 is cancelled.
+    assert states([_id(1)]) == {"files/cancelled.md": "pending", "docs/queued.md": "cancelled"}
+    assert states([]) == {"files/cancelled.md": "pending", "docs/queued.md": "pending"}
+    # Job 26, a published transcript's waiting to write its turn map, takes no cancel.
+    h = _go(
+        store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=[_id(17), _id(26)], ch=_Local())
+    )
+    assert (int(h["pending"]), int(h["cancelled"])) == (6, 2)
+    listed = _go(
+        store.sources_without_document(
+            "o", "ns", limit=50, lease_s=LEASE_S, cancels=[_id(1)], ch=_Local()
+        )
+    )
+    assert {r["source_uri"]: r["latest_state"] for r in listed}["docs/queued.md"] == "cancelled"
+
+
 def test_sources_without_a_document_are_listed_newest_first() -> None:
-    rows = _go(store.sources_without_document("o", "ns", limit=3, lease_s=LEASE_S, ch=_Local()))
+    rows = _go(
+        store.sources_without_document(
+            "o", "ns", limit=3, lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     assert [r["source_uri"] for r in rows] == [
         "docs/queued.md",
         "files/down.sql",
         "files/retry.toml",
     ]
-    rows = _go(store.sources_without_document("o", "ns", limit=50, lease_s=LEASE_S, ch=_Local()))
+    rows = _go(
+        store.sources_without_document(
+            "o", "ns", limit=50, lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     uris = {r["source_uri"] for r in rows}
     assert REPORT not in uris and "files/removed.md" not in uris and len(rows) == 13
 
@@ -447,7 +496,7 @@ def test_the_listed_documents_carry_their_coverage_without_failed_unit_names() -
 
 
 def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     for code in store.INGEST_CHECKS:
         replaced = {"files/fixed.toml", "files/removed.md", "files/reindexed.md"}
         assert not replaced & set(_samples(h, code)), code
@@ -465,6 +514,7 @@ def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
                 "files/same.md",
             ],
             lease_s=LEASE_S,
+            cancels=None,
             ch=_Local(),
         )
     )
@@ -509,9 +559,9 @@ def test_the_job_reads_leave_out_a_row_past_the_tables_ttl() -> None:
             return await super().query_one(sql, params, **kw)
 
     ch = _Recording()
-    _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=ch))
-    _go(store.source_jobs("o", "ns", ["repo://queued.sql"], lease_s=LEASE_S, ch=ch))
-    _go(store.sources_without_document("o", "ns", limit=20, lease_s=LEASE_S, ch=ch))
-    _go(store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, ch=ch))
+    _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.source_jobs("o", "ns", ["repo://queued.sql"], lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.sources_without_document("o", "ns", limit=20, lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, cancels=None, ch=ch))
     reads = [sql for sql in sent if "knowledge_ingestions FINAL" in sql]
     assert len(reads) == 4 and all(UNEXPIRED in sql for sql in reads)
