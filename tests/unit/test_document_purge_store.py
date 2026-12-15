@@ -884,6 +884,18 @@ async def test_residue_without_a_pre_copy_counts_none(
     assert calls == [("marker", ch)]
 
 
+@pytest.mark.asyncio
+async def test_residue_of_no_address_reads_no_marker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the residue of a walk whose purge named no address reads the marker: a
+    failing read (two markers, ClickHouse down) would then fail a walk that touched nothing.
+    """
+    calls = _pre_copy(monkeypatch, world)
+    assert await document_purge.residue_by_uri(ORG, NS, [], ch=_residue_client({})) == {}
+    assert calls == []
+
+
 def _residue_client(
     left: Mapping[str, list[dict[str, Any]]], vfloors: Mapping[str, int] | None = None
 ) -> RecordingCH:

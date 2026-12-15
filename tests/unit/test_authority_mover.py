@@ -1666,12 +1666,11 @@ async def test_recording_part_sets_takes_each_org_s_lock_first(
     assert events[0] == ("pg", "orgs", kept)
     assert events[3] == ("pg", update, ("a", *kept, ["p1", "p3"]))
     events.clear()
-    await mover._settle_parts(passes, {("memory", "202601"), *_versions(passes)})
+    await mover._settle_parts(
+        passes,
+        {("memory", "202601"), ("memory_versions", "202601"), ("memory_versions", "202602")},
+    )
     assert events == []
-
-
-def _versions(passes: dict[str, mover.Pass]) -> set[tuple[str, str]]:
-    return {("memory_versions", p) for p in passes["memory_versions"].parts}
 
 
 @pytest.mark.asyncio
@@ -2273,10 +2272,10 @@ async def test_a_pass_leaves_a_deferred_scope_and_keeps_its_partitions_part_sets
 ) -> None:
     """Fails when a pass waits on mutations after it read the fingerprints, stops at a
     deferred scope, records the part set of a partition the deferred scope holds rows or a
-    mover row in (its older fingerprints would then be skipped at), records none of the
-    other partitions' (so steady deferrals would have every pass read every partition
-    again), takes its session lock on a pooled connection, or holds the only short session
-    place the pass's own reads need."""
+    mover row in (its rows there, not copied yet or under an older copy's fingerprints,
+    would then be skipped), records none of the other partitions' (so steady deferrals would
+    have every pass read every partition again), takes its session lock on a pooled
+    connection, or holds the only short session place the pass's own reads need."""
     import weakref
 
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
@@ -2344,6 +2343,18 @@ async def test_a_pass_leaves_a_deferred_scope_and_keeps_its_partitions_part_sets
     report = await mover.precopy(None, 1, 45.0)
     assert (report.scopes, report.deferred, report.rows) == (1, 1, 5)
     left = {("memory", "p1"), ("memory", "p2")}
+    assert calls == ["wait", "fingerprints 45", ("o", "a"), ("o", "b"), ("settle", left), "unlock"]
+    # Each deferred unit keeps its own partitions.
+    calls.clear()
+
+    async def both(ch: Any, scope: Any, *_: Any) -> mover.Copied:
+        calls.append(scope)
+        raise mover.Deferred("mutation 1 is applying")
+
+    monkeypatch.setattr(mover, "_copy_verified", both)
+    report = await mover.precopy(None, 1, 45.0)
+    assert (report.scopes, report.deferred) == (0, 2)
+    left = {("memory", "p1"), ("memory", "p2"), ("memory", "p3")}
     assert calls == ["wait", "fingerprints 45", ("o", "a"), ("o", "b"), ("settle", left), "unlock"]
     calls.clear()
     monkeypatch.setattr(mover, "_copy_verified", lambda *_: _copied())
