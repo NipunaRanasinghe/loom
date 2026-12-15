@@ -5,10 +5,10 @@ An upload is a `code_scip` job (`server/code/store/index/pg_scip_jobs.py`): the 
 deletes it as loom.code_scip_batches' TTL drops a batch, with its part hash rows by the
 cascade, in keyset batches bounded by rows from the cursor its last pass left
 (`server.workers.pg_sweep`); its outcome counts the jobs' rows with their hash rows. After
-each batch it deletes the bucket prefix each deleted job placed in the document bucket
-recorded, one listing a job (`scip_objects.delete_job_parts`). Uploads are taken while
-`code_scip_apply` is off, so the sweep does not ride on the applier. Runs only under the
-Postgres authority.
+each batch it deletes the recorded bucket prefix of each deleted job that kept its parts in
+the document bucket, one listing per job (`scip_objects.delete_job_parts`). Uploads are
+taken while `code_scip_apply` is off, so the sweep does not ride on the applier. Runs only
+under the Postgres authority.
 """
 
 from __future__ import annotations

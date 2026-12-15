@@ -767,23 +767,28 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
 
 
 # The namespaces' upload jobs whose parts sit under a bucket prefix (`parts_at`, drawn when
-# each was created) outside the configured bucket and parts root ($3).
+# each was created) other than `<org>/<namespace>/<placement>/` below the configured bucket
+# and parts root ($3): a former root may sit below the configured one.
 _PARTS_ELSEWHERE = """
 SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = ANY($2::text[])
-  AND payload->>'parts_in' = 'bucket' AND NOT starts_with(payload->>'parts_at', $3)
+  AND payload->>'parts_in' = 'bucket' AND NOT (
+    starts_with(payload->>'parts_at', $3::text)
+    AND substr(payload->>'parts_at', length($3::text) + 1) ~ '^[^/]+/[^/]+/[0-9a-f]{32}/$')
 """
 
 
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    names = [
-        n
-        for n in ([namespace] if isinstance(namespace, str) else namespace)
-        if not pg.unstorable(n)
-    ]
+    names = sorted(
+        {
+            n
+            for n in ([namespace] if isinstance(namespace, str) else namespace)
+            if not pg.unstorable(n)
+        }
+    )
     if pg.unstorable(org) or not names:
         return 0
-    await _refuse_parts_elsewhere(org, sorted(set(names)))
-    return await _erase_cell_jobs(org, sorted(set(names)), None)
+    await _refuse_parts_elsewhere(org, names)
+    return await _erase_cell_jobs(org, names, None)
 
 
 async def _refuse_parts_elsewhere(org: str, namespaces: list[str]) -> None:

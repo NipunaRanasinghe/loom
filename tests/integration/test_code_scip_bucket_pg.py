@@ -307,8 +307,9 @@ async def test_a_job_placed_under_former_settings_keeps_its_parts_there(
 ) -> None:
     """A job keeps the bucket prefix it recorded: after a change of the prefix setting its
     apply reads there and the sweep deletes there, and a namespace erasure, whose purge
-    lists only the configured root, refuses while such a job exists and keeps it."""
-    applied, swept = _batch(), _batch()
+    lists only the configured root, refuses while such a job exists and keeps it, also
+    when the former root sits below the configured one."""
+    applied, swept, nested = _batch(), _batch(), _batch()
     await _upload(applied, 0, total=1, payload=DELTA)
     await _upload(swept, 0, total=2)
     swept_prefix = await _prefix(swept)
@@ -322,6 +323,14 @@ async def test_a_job_placed_under_former_settings_keeps_its_parts_there(
     await pg_scip_jobs.sweep(500, None)
     assert bucket.parts(swept_prefix) == [] and bucket.parts() == []
     assert await steps_pg.delete_pg_cell_jobs_by_namespace(ORG, NS) == 0
+
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals-scip/old")
+    await _upload(nested, 0, total=2)
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
+    assert (await _prefix(nested)).startswith(f"{ROOT}old-scip/{ORG}/{NS}/")
+    with pytest.raises(RuntimeError, match="outside LOOM_DOCUMENT_S3_BUCKET"):
+        await steps_pg.delete_pg_cell_jobs_by_namespace(ORG, NS)
+    assert await _job(nested) is not None
 
 
 async def _age_jobs() -> None:
