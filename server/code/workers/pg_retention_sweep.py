@@ -4,9 +4,11 @@ after their enqueue, whatever their state.
 An upload is a `code_scip` job (`server/code/store/index/pg_scip_jobs.py`): the sweep
 deletes it as loom.code_scip_batches' TTL drops a batch, with its part hash rows by the
 cascade, in keyset batches bounded by rows from the cursor its last pass left
-(`server.workers.pg_sweep`); its outcome counts the jobs' rows with their hash rows.
-Uploads are taken while `code_scip_apply` is off, so the sweep does not ride on the
-applier. Runs only under the Postgres authority.
+(`server.workers.pg_sweep`); its outcome counts the jobs' rows with their hash rows. After
+each batch it deletes the bucket prefix each deleted job placed in the document bucket
+recorded, one listing a job (`scip_objects.delete_job_parts`). Uploads are taken while
+`code_scip_apply` is off, so the sweep does not ride on the applier. Runs only under the
+Postgres authority.
 """
 
 from __future__ import annotations

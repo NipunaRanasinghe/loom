@@ -108,11 +108,9 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
-    from server.core import pg
-
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
-    if pg.enabled():  # the parts of its compiler-tier uploads kept in the bucket
-        await memory_steps.delete_scip_parts_by_namespace(org, namespace)
+    # The parts of its compiler-tier uploads kept in the bucket, under the Postgres authority.
+    await memory_steps.delete_scip_parts_by_namespace(org, namespace)
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,

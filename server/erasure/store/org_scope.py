@@ -348,24 +348,18 @@ def _owned(org: str) -> Any:
     return owned
 
 
-def _owns_part(org: str) -> Any:
-    def owned(key: str) -> bool:
-        scope = object_store.scip_scope_of(key)
-        return scope is not None and scope[0] == org
-
-    return owned
-
-
 async def delete_objects(org: str) -> None:
     """Every original of `org` in the document bucket and, under the Postgres authority,
     every part of its compiler-tier uploads there; none with no bucket."""
-    bucket = settings.document_s3_bucket
-    if not bucket:
-        return
-    await object_store.delete_under(bucket, [bucket_prefix(org)], _owned(org))
-    if pg.enabled():
+    if settings.document_s3_bucket:
         await object_store.delete_under(
-            bucket, [object_store.scip_org_prefix(org)], _owns_part(org)
+            settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
+        )
+    if bucket := object_store.scip_bucket():
+        await object_store.delete_under(
+            bucket,
+            [object_store.scip_org_prefix(org)],
+            lambda key: object_store.in_scip_scope(key, org),
         )
 
 
@@ -381,11 +375,11 @@ async def object_residue(org: str) -> int:
 async def part_residue(org: str) -> int:
     """The compiler-tier upload parts of `org` on the first listing page under its prefix;
     none outside the Postgres authority, which keeps them in ClickHouse."""
-    bucket = settings.document_s3_bucket
-    if not bucket or not pg.enabled():
+    bucket = object_store.scip_bucket()
+    if not bucket:
         return 0
     page = await object_store.list_page(bucket, object_store.scip_org_prefix(org))
-    return sum(1 for o in page.objects if _owns_part(org)(o.key))
+    return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
 
 
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:

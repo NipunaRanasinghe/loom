@@ -2969,7 +2969,7 @@
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix."
+          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix or the compiler-tier parts' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,

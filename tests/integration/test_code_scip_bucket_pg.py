@@ -1,14 +1,16 @@
 """Compiler-tier uploads whose parts are kept in the document bucket, under the Postgres
 authority with `document_object_store=s3`, on a database of the test's own (LOOM_PG_DSN),
 an in-memory bucket (FakeS3 of tests/unit/test_document_object_store.py) and the
-ClickHouse side in memory: each part an object of its job's prefix named by its put, the
-put that lands past its bound and deletes its own object, the apply's reads, the
-retention sweep, the namespace erasure with its census, and the org deletion
-(server/code/store/index/scip_objects.py, server/core/object_store.py)."""
+ClickHouse side in memory: each part an object of the prefix its job recorded, named by
+its put, the put sent too late or landing past its bound, the apply's reads, the
+retention sweep, the namespace erasure with its census, a job placed under former
+settings, and the org deletion (server/code/store/index/scip_objects.py,
+server/core/object_store.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -20,7 +22,7 @@ import pytest
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store.index import pg_scip_jobs
 from server.core import object_store, pg
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import saga_steps
 from server.erasure.store import census, org_scope, steps_pg
 from server.settings import settings
@@ -80,8 +82,10 @@ def bucket(ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch) -> _Bucket:  # noqa
     return fake
 
 
-def _prefix(batch: str, ns: str = NS) -> str:
-    return object_store.scip_job_prefix(ORG, ns, job_id(KIND, batch, ns))
+async def _prefix(batch: str, ns: str = NS) -> str:
+    """The bucket prefix the batch's job recorded when it was created."""
+    job = await _job(batch, ns)
+    return object_store.Location.parse(job["payload"]["parts_at"]).key
 
 
 async def _puts(batch: str, ns: str = NS) -> dict[int, UUID | None]:
@@ -125,9 +129,9 @@ async def test_a_part_is_an_object_of_its_jobs_prefix_and_the_apply_reads_it(
     await _upload(batch, 0)
     job = await _job(batch)
     assert job["payload"]["parts_in"] == "bucket"
+    assert job["payload"]["parts_at"].startswith(f"s3://{BUCKET}/{ROOT}{ORG}/{NS}/")
     puts = await _puts(batch)
-    assert bucket.parts() == [f"{_prefix(batch)}0-{puts[0].hex}"]
-    assert bucket.parts()[0].startswith(f"{ROOT}{ORG}/{NS}/{job['id']}/")
+    assert bucket.parts() == [f"{await _prefix(batch)}0-{puts[0].hex}"]
     assert bucket.ch.parts == [] and bucket.ch.sent_by == []  # no code_scip_parts row
     assert (await _hashes(batch))[0] == (_sha(_parts(2)[0]), len(_parts(2)[0]))
 
@@ -147,6 +151,46 @@ async def test_a_put_the_lease_no_longer_covers_is_not_sent(
     assert bucket.puts == []
 
 
+async def test_a_put_whose_slot_comes_after_the_lease_is_not_sent(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lease holds when the upload asks for a transfer slot; a slot that frees only
+    after the lease ended sends nothing, and the upload answers 503."""
+    _short_lease(monkeypatch, bound_s=30.0)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10_000)
+    asked = asyncio.Event()
+    transfer = object_store.transfer
+
+    @contextlib.asynccontextmanager
+    async def asking() -> Any:
+        asked.set()
+        async with transfer() as lease:
+            yield lease
+
+    monkeypatch.setattr(object_store, "transfer", asking)
+    slots = object_store.loop_semaphore(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+    for _ in range(object_store._TRANSFER_SLOTS):
+        await slots.acquire()
+    upload = asyncio.create_task(_upload(_batch(), 0))
+    await asyncio.wait_for(asked.wait(), 10)
+    await asyncio.sleep(1.2)  # past the 1 s lease, the upload still waiting for a slot
+    for _ in range(object_store._TRANSFER_SLOTS):
+        slots.release()
+    with pytest.raises(OverloadedError, match="not stored within its upload lease"):
+        await upload
+    assert bucket.puts == []
+
+
+async def test_names_too_long_for_a_parts_key_are_refused_before_the_job_exists(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "document_s3_prefix", "p" * 1000)
+    batch = _batch()
+    with pytest.raises(ValidationError, match="too long for an object key"):
+        await _upload(batch, 0)
+    assert await _job(batch) is None and bucket.puts == []
+
+
 async def test_a_reupload_adds_an_object_and_the_apply_reads_the_recorded_one(
     bucket: _Bucket,
 ) -> None:
@@ -154,7 +198,7 @@ async def test_a_reupload_adds_an_object_and_the_apply_reads_the_recorded_one(
     for payload in ("{}", "{}", DELTA):  # the same content twice, then the recorded one
         await _upload(batch, 0, total=1, payload=payload)
     assert len(bucket.parts()) == 3
-    recorded = f"{_prefix(batch)}0-{(await _puts(batch))[0].hex}"
+    recorded = f"{await _prefix(batch)}0-{(await _puts(batch))[0].hex}"
     assert recorded == bucket.puts[-1]
     result = await _apply_pass()
     assert (result.batches_applied, result.batches_failed) == (1, 0)
@@ -196,7 +240,7 @@ async def test_a_put_landing_inside_its_bound_is_recorded(
     assert bucket.hold is not None
     bucket.hold.set()
     assert (await upload).parts_received == 1
-    assert bucket.parts() == [f"{_prefix(batch)}0-{(await _puts(batch))[0].hex}"]
+    assert bucket.parts() == [f"{await _prefix(batch)}0-{(await _puts(batch))[0].hex}"]
 
 
 async def test_a_missing_object_fails_the_batch_naming_the_part(bucket: _Bucket) -> None:
@@ -217,31 +261,76 @@ async def test_a_carried_batch_keeps_its_parts_in_clickhouse(bucket: _Bucket) ->
     assert (await _apply_pass()).batches_applied == 1
 
 
-async def test_the_retention_sweep_deletes_a_jobs_objects_before_its_row(bucket: _Bucket) -> None:
-    """With no lifecycle rule: an old job's objects go before its row, a refused part's
-    among them; a job an upload holds keeps both; an upload after the sweep starts a new
-    job under the same id, which keeps its object."""
+async def test_the_retention_sweep_deletes_a_jobs_row_then_its_recorded_prefix(
+    bucket: _Bucket,
+) -> None:
+    """With no lifecycle rule: an old job's row goes, then every object of its recorded
+    prefix, a refused part's among them; a job an upload holds keeps both; an upload after
+    the sweep makes a new job under the same id, with a prefix of its own."""
     old, leased = _batch(), _batch()
     for batch in (old, leased):
         await _upload(batch, 0, total=2)
-    refused = f"{_prefix(old)}1-{uuid.uuid4().hex}"  # a part whose record was refused
+    old_prefix, leased_prefix = await _prefix(old), await _prefix(leased)
+    refused = f"{old_prefix}1-{uuid.uuid4().hex}"  # a part whose record was refused
     bucket.objects[(BUCKET, refused)] = (b"x", datetime.now(UTC))
-    await pg.execute(
-        "UPDATE loom.jobs SET created_at = now() - interval '31 days', "
-        "fenced_until = now() - interval '1 hour'"
-    )
+    await _age_jobs()
     await pg.execute(
         "UPDATE loom.jobs SET fenced_until = now() + interval '60 seconds' WHERE id = $1",
         job_id(KIND, leased, NS),
     )
-    await pg_scip_jobs.sweep(500, None)
-    assert await _job(old) is None and bucket.parts(_prefix(old)) == []
-    assert await _job(leased) is not None and len(bucket.parts(_prefix(leased))) == 1
+    assert (await pg_scip_jobs.sweep(500, None))[0] == 2  # the job and its hash row
+    assert await _job(old) is None and bucket.parts(old_prefix) == []
+    assert await _job(leased) is not None and len(bucket.parts(leased_prefix)) == 1
 
     await _upload(old, 0, total=2)
-    assert await _job(old) is not None and len(bucket.parts(_prefix(old))) == 1
+    assert await _prefix(old) != old_prefix
+    assert len(bucket.parts(await _prefix(old))) == 1
+
+
+async def test_a_bucket_that_fails_the_sweeps_delete_leaves_the_rows_gone(
+    bucket: _Bucket,
+) -> None:
+    """The rows go first: a bucket that fails raises, and the objects it kept are left to
+    the bucket's lifecycle rule."""
+    batch = _batch()
+    await _upload(batch, 0, total=2)
+    prefix = await _prefix(batch)
+    await _age_jobs()
+    bucket.fail = "list"
+    with pytest.raises(object_store.ObjectStoreError):
+        await pg_scip_jobs.sweep(500, None)
+    assert await _job(batch) is None and len(bucket.parts(prefix)) == 1
+
+
+async def test_a_job_placed_under_former_settings_keeps_its_parts_there(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job keeps the bucket prefix it recorded: after a change of the prefix setting its
+    apply reads there and the sweep deletes there, and a namespace erasure, whose purge
+    lists only the configured root, refuses while such a job exists and keeps it."""
+    applied, swept = _batch(), _batch()
+    await _upload(applied, 0, total=1, payload=DELTA)
+    await _upload(swept, 0, total=2)
+    swept_prefix = await _prefix(swept)
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/docs")
+    assert (await _apply_pass()).batches_applied == 1
+    with pytest.raises(RuntimeError, match="outside LOOM_DOCUMENT_S3_BUCKET"):
+        await steps_pg.delete_pg_cell_jobs_by_namespace(ORG, NS)
+    assert await _job(applied) is not None and await _job(swept) is not None
+
+    await _age_jobs()
     await pg_scip_jobs.sweep(500, None)
-    assert len(bucket.parts(_prefix(old))) == 1  # a new job, inside its retention
+    assert bucket.parts(swept_prefix) == [] and bucket.parts() == []
+    assert await steps_pg.delete_pg_cell_jobs_by_namespace(ORG, NS) == 0
+
+
+async def _age_jobs() -> None:
+    """Every job past its retention, with no lease of an upload or a run left on it."""
+    await pg.execute(
+        "UPDATE loom.jobs SET created_at = now() - interval '31 days', "
+        "fenced_until = now() - interval '1 hour', "
+        "lease_until = LEAST(lease_until, now() - interval '1 hour')"
+    )
 
 
 async def test_a_namespace_erasure_deletes_its_parts_and_the_census_counts_any_left(
@@ -260,7 +349,7 @@ async def test_a_namespace_erasure_deletes_its_parts_and_the_census_counts_any_l
     assert await steps_pg.delete_pg_cell_jobs_by_namespace(ORG, NS) == 1
     await _purge(monkeypatch)
     assert await census.part_residue(ORG, [NS]) == 0
-    assert bucket.parts() == bucket.parts(_prefix(other, "code-y"))  # another namespace's
+    assert bucket.parts() == bucket.parts(await _prefix(other, "code-y"))  # another namespace's
 
 
 async def test_a_put_past_the_erasures_wait_lands_after_its_census_and_deletes_itself(
@@ -299,7 +388,7 @@ async def _purge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_an_orgs_deletion_deletes_its_parts(bucket: _Bucket) -> None:
     await _upload(_batch(), 0)
-    another = f"{object_store.scip_job_prefix('p', NS, uuid.uuid4())}0-{uuid.uuid4().hex}"
+    another = f"{object_store.new_scip_placement('p', NS, 0).key}0-{uuid.uuid4().hex}"
     bucket.objects[(BUCKET, another)] = (b"x", datetime.now(UTC))
     assert await org_scope.part_residue(ORG) == 1
     await org_scope.delete_objects(ORG)

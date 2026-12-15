@@ -1,9 +1,10 @@
 """The parts of compiler-tier uploads in the document bucket: their keys beside the
 originals' root, a put bounded by when it must land (one that lands later deletes its own
-object, also once its caller is gone), the census key that re-opens `code_index.purge`, and
-under ClickHouse-only, which keeps the parts in ClickHouse, no listing of their root
-(server/core/object_store.py, server/code/store/index/scip_objects.py,
-server/erasure/store/census.py, server/erasure/store/org_scope.py)."""
+object, also once its caller is gone), the census key that re-opens `code_index.purge`, a
+cell's parts root counted in the router's bucket check, and under ClickHouse-only, which
+keeps the parts in ClickHouse, no listing of their root (server/core/object_store.py,
+server/code/store/index/scip_objects.py, server/erasure/store/census.py,
+server/erasure/store/org_scope.py, server/router/directory.py)."""
 
 from __future__ import annotations
 
@@ -17,14 +18,13 @@ from typing import Any
 
 import pytest
 
-from server.code.domain.index.scip_jobs import KIND, job_id
 from server.core import object_store
 from server.core.errors import ValidationError
 from server.erasure.app import saga_steps
 from server.erasure.store import census, org_scope
+from server.router import directory
 from tests.unit.test_document_object_store import BUCKET, FakeS3
 
-JOB = job_id(KIND, str(uuid.UUID(int=7)), "n")
 DATA = b'{"part": 0}'
 SHA = hashlib.sha256(DATA).hexdigest()
 
@@ -65,25 +65,42 @@ def s3(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> _Bucket:
 
 
 def _location(org: str = "o", ns: str = "n") -> object_store.Location:
-    return object_store.scip_part_location(org, ns, JOB, 3, uuid.uuid4())
+    placement = object_store.new_scip_placement(org, ns, 511)
+    return object_store.scip_part_location(placement, 3, uuid.uuid4())
 
 
 def test_a_parts_key_sits_beside_the_originals_root_and_names_its_scope(s3: _Bucket) -> None:
     loc = _location("o/x", "a b")
     assert loc.bucket == BUCKET
-    assert loc.key.startswith(f"loom/originals-scip/o%2Fx/a%20b/{JOB}/3-")
+    assert loc.key.startswith("loom/originals-scip/o%2Fx/a%20b/")
     assert not loc.key.startswith(object_store.root_prefix())
-    assert object_store.scip_scope_of(loc.key) == ("o/x", "a b")
+    assert object_store.in_scip_scope(loc.key, "o/x")
+    assert object_store.in_scip_scope(loc.key, "o/x", {"a b"})
+    assert not object_store.in_scip_scope(loc.key, "o/x", {"a"})
+    assert not object_store.in_scip_scope(loc.key, "o")
+    assert object_store.is_scip_part(loc.key)
+    placement = loc.key.rsplit("/", 1)[0]
     original = object_store.new_location("o", "n", "0" * 64).key
     for key in (
         original,  # an original's, under its own root
         "loom/originals-scip/" + original[len(object_store.root_prefix()) :],
-        f"loom/originals-scip/o/n/{JOB}/3",  # no put id
-        f"loom/originals-scip/o/n/not-a-job/3-{uuid.uuid4().hex}",
+        f"{placement}/3",  # no put id
+        f"loom/originals-scip/o/n/not-a-placement/3-{uuid.uuid4().hex}",
     ):
-        assert object_store.scip_scope_of(key) is None, key
+        assert not object_store.in_scip_scope(key, "o"), key
+        assert not object_store.is_scip_part(key), key
+    # Two jobs made under one id draw prefixes of their own.
+    assert _location().key.rsplit("/", 1)[0] != _location().key.rsplit("/", 1)[0]
+
+
+def test_names_too_long_for_a_parts_key_are_refused_with_its_last_seq(s3: _Bucket) -> None:
+    """The check counts the longest seq the batch may have, so no part of a placed job
+    passes the key limit."""
+    room = 1024 - len(object_store.new_scip_placement("o", "", 0).key) - len("-") - 32
+    fits = "n" * (room - len("511"))
+    assert object_store.new_scip_placement("o", fits, 511).key.endswith("/")
     with pytest.raises(ValidationError, match="too long"):
-        _location(ns="n" * 1000)
+        object_store.new_scip_placement("o", fits, 5111)
 
 
 async def _put(loc: object_store.Location, landed_by: float) -> bool:
@@ -131,6 +148,17 @@ def test_a_failed_put_past_its_bound_deletes_what_it_may_have_left(s3: _Bucket) 
     with pytest.raises(object_store.ObjectStoreError):
         asyncio.run(_put(loc, time.monotonic() - 1))
     assert s3.keys() == []
+
+
+def test_a_cells_parts_root_shares_objects_with_a_prefix_that_names_it() -> None:
+    """Cell A's parts sit under `loom/originals-scip/`: a cell B with that prefix would
+    have its originals expired by A's lifecycle rule for the parts."""
+    assert directory._overlaps("loom/originals", "loom/originals-scip")
+    assert directory._overlaps("loom/originals-scip/x", "loom/originals")
+    assert directory._overlaps("loom/originals-scip", "loom/originals-scip")
+    assert not directory._overlaps("loom/originals", "loom/originals-scipper")
+    assert not directory._overlaps("loom/a", "loom/b")
+    assert directory._overlaps("", "loom/b")
 
 
 def test_parts_left_reopen_the_code_index_purge() -> None:

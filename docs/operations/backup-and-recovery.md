@@ -374,17 +374,24 @@ stderr; a step that fails still prints the times of the steps before it.
 
 ### Compiler-tier upload parts
 
-With `LOOM_DOCUMENT_OBJECT_STORE=s3`, the parts of a compiler-tier upload
-(`code.scip_ingest`) are objects in the document bucket under
+Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, the parts of a
+compiler-tier upload (`code.scip_ingest`) are objects in the document bucket under
 `<LOOM_DOCUMENT_S3_PREFIX>-scip/`, beside the originals' prefix and outside it. Give that
 prefix a lifecycle rule that expires an object 7 days after it is written, as
 `code_scip_parts`' TTL drops a part kept in ClickHouse. Loom deletes a part with its batch
 30 days after the batch's upload, and when an erasure or an org deletion reaches it. A put
-that lands after its upload's lease has ended deletes its own object; when the process
-stops before that delete, or the bucket refuses it (logged at ERROR with the key), only
-the rule removes the object, and without the rule it stays. A backup need not keep the
-parts: a batch whose part is gone fails at its apply, naming the part, and its producer
-uploads it again.
+that lands later than its upload's lease's end plus the insert bound, which an erasure
+waits out, deletes its own object. Only the rule removes an object when the process stops
+before that delete, the bucket refuses it (logged at ERROR with the key), or the bucket
+fails the retention sweep's delete after the sweep has deleted the batch; without the rule
+such an object stays. A backup need not keep the parts: a batch whose part is gone fails at
+its apply, naming the part, and its producer uploads it again.
+
+Each upload records the bucket and prefix it placed its parts under, and its apply and
+retention go there. A change of `LOOM_DOCUMENT_S3_BUCKET` or `LOOM_DOCUMENT_S3_PREFIX`
+while uploads keep parts under the old ones fails the erasure of their namespaces, as an
+original under the old ones does, until the uploads pass their 30 days or the settings
+are set back.
 
 ### Restoring one store
 

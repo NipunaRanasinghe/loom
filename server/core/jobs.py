@@ -200,14 +200,13 @@ SELECT count(*) FROM gone
 # quiet, from the cursor $4 (`>=`: a batch cut short can leave a job of the cursor's own
 # time), with the hash rows of each (`received`), so the caller bounds a statement by rows.
 _ENQUEUED_CANDIDATES = f"""
-SELECT j.org, j.id, j.created_at, coalesce((j.payload->>'received')::bigint, 0) AS received,
-    j.namespace, coalesce(j.payload->>'parts_in', '') AS parts_in
+SELECT j.org, j.id, j.created_at, coalesce((j.payload->>'received')::bigint, 0) AS received
 FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs => $3)
   AND j.created_at >= coalesce($4::timestamptz, '-infinity') AND {_QUIET}
 ORDER BY j.created_at, j.id LIMIT $5
 """
-# The candidates still of the kind, past the retention and quiet: an upload or a run that
-# began since the read keeps its job for a later pass.
+# The candidates still of the kind, past the retention and quiet, with their payloads: an
+# upload or a run that began since the read keeps its job for a later pass.
 _DELETE_QUIET = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
@@ -215,8 +214,8 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
       AND j.created_at < now() - make_interval(secs => $3) AND {_QUIET}
     FOR UPDATE SKIP LOCKED)
     RETURNING org, id, created_at, coalesce((payload->>'received')::bigint, 0) AS received,
-        namespace, coalesce(payload->>'parts_in', '') AS parts_in)
-SELECT org, id, created_at, received, namespace, parts_in FROM gone
+        payload)
+SELECT org, id, created_at, received, payload FROM gone
 """
 _ENQUEUED_AGE = (
     "SELECT extract(epoch FROM now() - j.created_at - make_interval(secs => $2)) "
@@ -657,15 +656,23 @@ async def sweep_enqueued(kind: str, keep_s: float, *, limit: int) -> int:
 
 
 class Candidate(NamedTuple):
-    """A job a keyset sweep may delete, with the hash rows it holds (`received`), its
-    namespace, and where an upload job keeps its parts (`parts_in`; '' for none)."""
+    """A job a keyset sweep may delete, with the hash rows it holds (`received`)."""
 
     org: str
     id: UUID
     created_at: datetime
     received: int
-    namespace: str
-    parts_in: str
+
+
+class Swept(NamedTuple):
+    """A job a keyset sweep deleted, with the hash rows it held and its payload, for what
+    the kind keeps outside the database."""
+
+    org: str
+    id: UUID
+    created_at: datetime
+    received: int
+    payload: dict[str, Any]
 
 
 async def enqueued_candidates(
@@ -676,23 +683,20 @@ async def enqueued_candidates(
     `delete_quiet` deletes those still quiet."""
     args = (kind, pg.insert_bound_s(), float(keep_s), after, int(limit))
     rows = await pg.fetch(_ENQUEUED_CANDIDATES, *args)
-    return [_candidate(r) for r in rows]
+    return [Candidate(r["org"], r["id"], r["created_at"], int(r["received"])) for r in rows]
 
 
-def _candidate(r: Any) -> Candidate:
-    return Candidate(
-        r["org"], r["id"], r["created_at"], int(r["received"]), r["namespace"], r["parts_in"]
-    )
-
-
-async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Candidate]:
+async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Swept]:
     """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, in
     one statement; returns those it deleted."""
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])
     rows = await pg.fetch(_DELETE_QUIET, *args)
-    return [_candidate(r) for r in rows]
+    return [
+        Swept(r["org"], r["id"], r["created_at"], int(r["received"]), dict(r["payload"]))
+        for r in rows
+    ]
 
 
 async def enqueued_due_age(kind: str, keep_s: float, after: datetime | None) -> float:

@@ -1537,8 +1537,9 @@ async def object_residue(org: str, scope_value: str | Sequence[str]) -> int:
 
 async def part_residue(org: str, scope_value: str | Sequence[str]) -> int:
     """The compiler-tier upload parts left under the erased namespaces' prefixes, each
-    counted as `object_residue` counts originals; none with no bucket configured."""
-    bucket = settings.document_s3_bucket
+    counted as `object_residue` counts originals; none with no bucket configured, and
+    none under ClickHouse-only."""
+    bucket = object_store.scip_bucket()
     if not bucket:
         return 0
     left = 0
@@ -1553,7 +1554,7 @@ def _originals_of(org: str, namespace: str) -> Callable[[str], bool]:
 
 
 def _parts_of(org: str, namespace: str) -> Callable[[str], bool]:
-    return lambda key: object_store.scip_scope_of(key) == (org, namespace)
+    return lambda key: object_store.in_scip_scope(key, org, {namespace})
 
 
 async def _owned_on_first_page(bucket: str, prefix: str, owned: Callable[[str], bool]) -> int:

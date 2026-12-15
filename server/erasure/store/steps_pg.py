@@ -45,7 +45,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, org_quota, pg, usage_counts
+from server.core import jobs, object_store, org_quota, pg, usage_counts
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
@@ -766,6 +766,14 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     return removed
 
 
+# The namespaces' upload jobs whose parts sit under a bucket prefix (`parts_at`, drawn when
+# each was created) outside the configured bucket and parts root ($3).
+_PARTS_ELSEWHERE = """
+SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = ANY($2::text[])
+  AND payload->>'parts_in' = 'bucket' AND NOT starts_with(payload->>'parts_at', $3)
+"""
+
+
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     names = [
         n
@@ -774,7 +782,22 @@ async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[s
     ]
     if pg.unstorable(org) or not names:
         return 0
+    await _refuse_parts_elsewhere(org, sorted(set(names)))
     return await _erase_cell_jobs(org, sorted(set(names)), None)
+
+
+async def _refuse_parts_elsewhere(org: str, namespaces: list[str]) -> None:
+    """Fail the step closed, as the originals' step does, while a job of the scope keeps
+    upload parts outside the configured bucket and prefix: its row is the only record of
+    where they are, and `code_index.purge` lists only the configured root. A job made after
+    this read stores no part, since its upload asks the erasure ledger again first."""
+    root = object_store.Location(settings.document_s3_bucket, object_store.scip_root()).uri()
+    elsewhere = await pg.fetchval(_PARTS_ELSEWHERE, org, namespaces, root)
+    if elsewhere:
+        raise RuntimeError(
+            f"{elsewhere} compiler-tier upload job(s) of this scope keep parts outside "
+            "LOOM_DOCUMENT_S3_BUCKET and LOOM_DOCUMENT_S3_PREFIX"
+        )
 
 
 async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
@@ -1068,8 +1091,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "user's erasure that scrubs them (`pg_cell_jobs.delete`)."
     ),
     "loom.job_part_hashes": (
-        "the hash and size of each part an upload job recorded; no content, the bytes stay "
-        "in loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
+        "the hash and size of each part an upload job recorded, and the put that stored it "
+        "in the document bucket; no content, the bytes are objects in the bucket or rows of "
+        "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
 }

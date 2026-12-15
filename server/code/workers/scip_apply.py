@@ -384,13 +384,14 @@ async def _stored_parts(
     repo: CodeRepo, job: jobs.Job, recorded: dict[int, pg_scip_jobs.Recorded]
 ) -> dict[int, ScipPart]:
     """The recorded part of each seq that its store still holds: the object of the put it
-    names in the bucket, or the `code_scip_parts` row of its hash."""
+    names under the job's recorded bucket prefix, or the `code_scip_parts` row of its
+    hash."""
     from server.code.store.index import scip_objects
 
     org, ns = job.org, job.namespace
     if job.payload.get("parts_in") == "bucket":
         puts = {seq: p.put_id for seq, p in recorded.items() if p.put_id is not None}
-        found = await scip_objects.read(org, ns, job.id, puts)
+        found = await scip_objects.read(str(job.payload["parts_at"]), puts)
         return {
             seq: {"seq": seq, "payload": payload, "payload_hash": recorded[seq].payload_hash}
             for seq, payload in found.items()

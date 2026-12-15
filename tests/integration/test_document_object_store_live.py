@@ -178,32 +178,38 @@ async def test_namespace_erasure_leaves_no_object_and_the_census_proves_it(
 
 
 @pytest.mark.asyncio
-async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(s3: Any) -> None:
-    """A part an upload job keeps in the bucket: each put its own checked object under the
-    job's prefix, beside the originals' root, read back by its put; a put that lands past
-    its bound deletes its object; the job's prefix, then the namespace's, go whole."""
-    org, ns, job = unique_org("objstore-scip"), "code", uuid.uuid4()
+async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
+    s3: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part an upload job keeps in the bucket, under the Postgres authority: each put its
+    own checked object under the job's prefix, beside the originals' root, read back by its
+    put; a put that lands past its bound deletes its object; the job's prefix, then the
+    namespace's, go whole."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    org, ns = unique_org("objstore-scip"), "code"
+    parts_at = scip_objects.new_placement(org, ns)
     payload = '{"part": 0}'
     digest = hashlib.sha256(payload.encode()).hexdigest()
     puts = [
-        await scip_objects.put(org, ns, job, 0, payload, digest, ends_at=time.monotonic() + 60)
+        await scip_objects.put(parts_at, 0, payload, digest, ends_at=time.monotonic() + 60)
         for _ in range(2)
     ]
     assert None not in puts and puts[0] != puts[1]
-    prefix = object_store.scip_job_prefix(org, ns, job)
-    assert prefix == f"it/originals-scip/{org}/{ns}/{job}/"
+    placement = object_store.Location.parse(parts_at)
+    prefix = placement.key
+    assert prefix.startswith(f"it/originals-scip/{org}/{ns}/")
     assert _keys(s3, prefix) == sorted(f"{prefix}0-{p.hex}" for p in puts if p)
     assert puts[1] is not None
-    assert await scip_objects.read(org, ns, job, {0: puts[1]}) == {0: payload}
-    late = object_store.scip_part_location(org, ns, job, 1, uuid.uuid4())
+    assert await scip_objects.read(parts_at, {0: puts[1]}) == {0: payload}
+    late = object_store.scip_part_location(placement, 1, uuid.uuid4())
     async with object_store.transfer() as lease:
         landed_by = time.monotonic() - 1
         assert not await object_store.put_by(late, payload.encode(), digest, lease, landed_by)
     assert len(_keys(s3, prefix)) == 2
 
-    other = uuid.uuid4()
-    await scip_objects.put(org, ns, other, 0, payload, digest, ends_at=time.monotonic() + 60)
-    await scip_objects.delete_jobs([(org, ns, job)])
+    other = scip_objects.new_placement(org, ns)
+    await scip_objects.put(other, 0, payload, digest, ends_at=time.monotonic() + 60)
+    await scip_objects.delete_job_parts([parts_at])
     assert _keys(s3, prefix) == []
     assert await erasure_census.part_residue(org, [ns]) == 1
     await steps_memory.delete_scip_parts_by_namespace(org, ns)

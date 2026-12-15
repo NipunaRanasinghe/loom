@@ -6430,7 +6430,9 @@ class StorageSettings(BaseModel):
     # the Postgres authority it also places a new compiler-tier upload's parts.
     document_object_store: Literal["clickhouse", "s3"] = "clickhouse"
     # The S3-compatible bucket originals are written to, read from and erased from;
-    # required with document_object_store=s3 and while any object is left under the prefix.
+    # required with document_object_store=s3 and while any object is left under the prefix
+    # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
+    # lie elsewhere fails.
     document_s3_bucket: str = ""
     # Key prefix inside document_s3_bucket; each object is
     # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
