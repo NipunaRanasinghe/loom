@@ -207,7 +207,7 @@ async def test_copy_carries_rows_at_their_state_and_times_and_replaces_none(dsn:
     hook = [
         jobs.NewJob("o", uuid4(), WEBHOOK, {"n": n}, fair_key="h", serial_key="h") for n in range(3)
     ]
-    errors = {"dead": "dead", "bad\x00": "bad?", "lone \ud800": "lone ?"}
+    errors = [("dead", "dead"), ("bad\x00", "bad?"), ("lone \ud800", "lone ?")]
     dead = [
         jobs.NewJob("o", uuid4(), WEBHOOK, {"n": n}, summary={"delivery": {"attempts": 60}})
         for n in (3, 4, 5)
@@ -217,7 +217,7 @@ async def test_copy_carries_rows_at_their_state_and_times_and_replaces_none(dsn:
         for n, job in enumerate(hook)
     ] + [
         jobs.Carried(job, "failed", created_at=now - timedelta(days=1), last_error=error)
-        for job, error in zip(dead, errors, strict=True)
+        for job, (error, _) in zip(dead, errors, strict=True)
     ]
     unstorable = jobs.NewJob("o", uuid4(), WEBHOOK, {}, user_id="u\x00", fair_key="x")
     async with pg.transaction() as conn:
@@ -227,7 +227,7 @@ async def test_copy_carries_rows_at_their_state_and_times_and_replaces_none(dsn:
         row = await _row("o", job.id)
         assert (row["state"], row["attempts"], row["finished_at"]) == ("ready", 0, None)
         assert row["created_at"] == now - timedelta(minutes=10 - n)
-    for job, stored in zip(dead, errors.values(), strict=True):
+    for job, (_, stored) in zip(dead, errors, strict=True):
         row = await _row("o", job.id)
         assert (row["state"], row["last_error"]) == ("failed", stored)
         assert row["summary"] == {"delivery": {"attempts": 60}} and row["finished_at"]
