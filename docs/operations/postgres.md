@@ -92,16 +92,19 @@ one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                                                                                                                             |
-| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
+| Class | Cap                                   | Sessions                                                                                                                                                                                                                                                                       |
+| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions                           |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, an org deletion's removal from a pre-copy and its count, the boot migration and its copy of the regression suites, a pre-copy pass's lock |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                        |
 
-Work with no statement timeout takes the long class, except in a CLI process: nothing
-else in it competes for its short places, so the reads and copies of a `loom authority
-migrate` pre-copy take short ones. The pass holds its lock on a long place, so they
-still open under a short cap of 1.
+Work the pool's statement timeout would cut short takes the long class, except in a CLI
+process: nothing else in it competes for its short places, so the reads and copies of a
+`loom authority migrate` pre-copy take short ones. The pass holds its lock on a long place,
+so they still open under a short cap of 1. An org deletion's removal from a pre-copy and its
+count there take long places too, one per transaction, so an erasure's removal can take one
+between two. The removal's statement timeout comes from the time left in the org's share of
+the pass, the count's from the time left in the pass.
 
 A regression suite write holds its short place for its namespace lock's wait (2 s at
 most) and its Postgres reads and insert. A publish that changes a suite's requirement
