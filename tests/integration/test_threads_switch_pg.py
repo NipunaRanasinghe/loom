@@ -274,7 +274,7 @@ async def _walk_from(org: str) -> None:
         "INSERT INTO loom.threads_backfill AS b (id, walk_started, walk_org) "
         "VALUES (true, now(), $1) ON CONFLICT (id) DO UPDATE SET copied_through = NULL, "
         "walk_started = now(), walk_org = $1, walk_namespace = '', walk_thread = ''",
-        org,
+        json.dumps(org),
     )
 
 
@@ -287,12 +287,13 @@ async def test_the_copy_takes_each_live_row_once_and_leaves_what_postgres_cannot
         _ch_row(org, "t1", title="a title"),
         _ch_row(org, "t2", run_id="r"),
         _ch_row(org, "t3"),
+        # A key Postgres cannot store, then one past the btree entry limit, each the last
+        # row of its page: no row of the page is lost and the walk goes past it.
+        _ch_row(org, "t3\x00"),
         _ch_row(org, "t4", tombstoned_at=at),
         _ch_row(org, "t5", metadata='{"k": "a\x00b"}'),
+        _ch_row(org, "t5" + secrets.token_urlsafe(2880)),
         _ch_row(org, "t6", user_id="u\x00"),
-        # A key past the btree entry limit, the last row of its page: no row of the page
-        # is lost and the walk goes past it.
-        _ch_row(org, "t6" + secrets.token_urlsafe(2880)),
         # Created again: the newer version sits in another month's partition.
         _ch_row(org, "t7", title="old"),
         _ch_row(
@@ -306,7 +307,7 @@ async def test_the_copy_takes_each_live_row_once_and_leaves_what_postgres_cannot
     monkeypatch.setattr(threads_boot, "PAGE_ROWS", 2)
     await _walk_from(org)
     copied = await threads_boot.copy_at_boot(ch.get_client())
-    assert copied.skipped >= 3 and await pg_threads.copy_ended()
+    assert copied.skipped >= 4 and await pg_threads.copy_ended()
     heads = await _heads(org)
     aware = at.replace(tzinfo=UTC)
     assert heads["t1"] == ("a", "a title", "{}", "-", "u", aware, aware, True)

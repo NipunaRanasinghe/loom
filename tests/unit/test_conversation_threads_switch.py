@@ -153,6 +153,34 @@ async def test_text_postgres_cannot_store_answers_422_before_any_statement(
     assert "\x00" not in str(caught.value)
 
 
+@pytest.mark.parametrize("op", ["create", "update"])
+async def test_metadata_clickhouse_cannot_read_answers_422_before_any_statement(
+    postgres: None, no_postgres: None, threads_ch: RecordingCH, op: str
+) -> None:
+    """Fails while the head is written first: the projection could not read the metadata,
+    nor the titler its refusal mark."""
+    from server.knowledge.api.models_conversations import (
+        ConversationCreateInput,
+        ConversationUpdateInput,
+    )
+    from server.knowledge.app.conversations import (
+        handle_conversation_create,
+        handle_conversation_update,
+    )
+
+    ident = {"org": "o", "namespace": "n", "agent": "a", "thread_id": "t"}
+    with pytest.raises(ValidationError) as caught:
+        if op == "create":
+            await handle_conversation_create(
+                ConversationCreateInput(**ident, metadata={"score": float("nan")})
+            )
+        else:
+            await handle_conversation_update(
+                ConversationUpdateInput(**ident, metadata={"score": float("nan")})
+            )
+    assert caught.value.extra["field"] == "metadata"
+
+
 def test_a_key_past_the_bound_cannot_be_stored() -> None:
     """The bound counts the org's bytes and the dedup key's JSON, which escapes text that
     is not ASCII."""
@@ -327,6 +355,18 @@ async def test_a_thread_whose_key_postgres_cannot_index_asks_no_model(
     head_titler["turns"] = _turns("u1")
     row = {**_CANDIDATE, "thread_id": "t" * pg_threads._KEY_MAX_BYTES}
     assert await titler._make_head_title(row, None, None) is None
+    assert head_titler["asked"] == [] and head_titler["stored"] == []
+
+
+async def test_a_head_whose_metadata_clickhouse_cannot_read_is_left_untitled(
+    head_titler: dict[str, Any],
+) -> None:
+    """Fails without the skip: the head's refusal mark is written every pass, since
+    `title_refused` cannot read it back, and a model call made each time."""
+    head = _HEAD._replace(title="", metadata='{"score": NaN}')
+    result = titler.ConversationTitlerResult()
+    assert await titler._title_head(dict(_CANDIDATE), None, ("o", "n", "t"), head, result) is None
+    assert result.skipped_unreadable == 1
     assert head_titler["asked"] == [] and head_titler["stored"] == []
 
 

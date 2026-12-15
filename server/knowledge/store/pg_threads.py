@@ -120,6 +120,7 @@ def refuse_unstorable(**columns: object) -> None:
 # kind and `_dedup_key`. Postgres refuses an entry over 2,704 bytes, so the org and the
 # dedup key together stay within this bound, which leaves room for the kind and the
 # entry's headers.
+# not a setting: Postgres's btree entry limit fixes it
 _KEY_MAX_BYTES = 2560
 
 
@@ -534,6 +535,11 @@ def holds_unstorable(row: dict[str, Any]) -> bool:
     return key_too_long(row["org"], row["namespace"], row["thread_id"], row["user_id"])
 
 
+# The walk's key, each part saved as JSON: JSON escapes the NUL or lone surrogate a
+# ClickHouse key may hold, which Postgres text cannot store. '' is the walk's start.
+_WALK_COLUMNS = ("walk_org", "walk_namespace", "walk_thread")
+
+
 async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
     """In `conn`'s transaction, the copy's walk row locked FOR NO KEY UPDATE, so the pages
     of processes booting together queue behind each other and each reads past the key
@@ -548,7 +554,8 @@ async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
     )
     if row["copied_through"] is not None:
         return None
-    return row["walk_org"], row["walk_namespace"], row["walk_thread"]
+    org, namespace, thread_id = (json.loads(row[c]) if row[c] else "" for c in _WALK_COLUMNS)
+    return org, namespace, thread_id
 
 
 async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
@@ -571,11 +578,11 @@ async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> tuple[int, int
 
 
 async def advance_walk(conn: Any, key: tuple[str, str, str]) -> None:
-    """Save `key`, the last row a page read, as the walk's position."""
+    """Save `key`, the last row a page read, as the walk's position, stored or not."""
     await conn.execute(
         "UPDATE loom.threads_backfill SET walk_org = $1, walk_namespace = $2, walk_thread = $3, "
         "walk_started = coalesce(walk_started, now()) WHERE id",
-        *key,
+        *(json.dumps(part) for part in key),
     )
 
 

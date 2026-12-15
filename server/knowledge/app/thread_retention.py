@@ -79,11 +79,12 @@ def _entry(position: _Walk) -> dict[str, Any] | None:
     """The walk's entry of the cursor, within `ROOM`. One that does not fit leaves out the
     last head's thread id, then its place in the namespace: the next pass reads that
     second's heads again, or the namespace's. None when even the namespace does not fit."""
-    after = None
+    places: list[list[Any] | None] = [None]
     if position.after is not None:
         at, thread_id = position.after
-        after = [(at - _EPOCH) // timedelta(microseconds=1), thread_id]
-    for place in (after, after and [after[0], ""], None):
+        micros = (at - _EPOCH) // timedelta(microseconds=1)
+        places = [[micros, thread_id], [micros, ""], None]
+    for place in places:
         entry = {"ns": position.ns, "after": place, "began": position.began}
         if len(json.dumps({KEY: entry}, separators=(",", ":"))) <= ROOM:
             return entry
