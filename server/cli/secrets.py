@@ -425,9 +425,9 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
 
         try:
             await keyring.require_copied()
-        except pg_copy.CopyPending as e:
+        except pg_copy.CopyPending:
             # A publish hook runs `--dry-run` before any process of the new build copied.
-            print(f"✗ {e}; {PUBLISH_LATER}", file=sys.stderr)
+            print(f"✗ {PUBLISH_LATER}", file=sys.stderr)
             return 1
         except Exception as e:  # noqa: BLE001 — reported with a failing exit
             print(f"✗ reseal failed: {e}", file=sys.stderr)

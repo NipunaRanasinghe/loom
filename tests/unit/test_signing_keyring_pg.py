@@ -320,8 +320,11 @@ def test_the_keyring_commands_refuse_while_the_copy_is_pending(
     )
     assert main(["signing-key", *command]) == 1
     err = capsys.readouterr().err
-    assert "has not finished" in err and "loom migrate" in err
-    assert ("publish a root change with a later upgrade" in err) == (command == ["record-root"])
+    if command == ["record-root"]:
+        # The publish hook runs it while the old build serves: no `loom migrate` advice.
+        assert "loom migrate" not in err and "publish a root change with a later upgrade" in err
+    else:
+        assert "has not finished" in err and "loom migrate" in err
     assert postgres.calls == []
 
 
@@ -351,7 +354,8 @@ def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert secrets_cli._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
     err = capsys.readouterr().err
-    assert "loom.signing_keys" in err and "publish a root change with a later upgrade" in err
+    assert "not yet copied into Postgres" in err and "loom migrate" not in err
+    assert "publish a root change with a later upgrade" in err
     assert postgres.calls == []
 
 
@@ -377,7 +381,8 @@ def test_a_postgres_not_yet_migrated_refuses_as_a_pending_copy(
         monkeypatch.setattr(module, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert main(command) == 1
     err = capsys.readouterr().err
-    assert "has not finished" in err and "publish a root change with a later upgrade" in err
+    assert "not yet copied into Postgres" in err and "loom migrate" not in err
+    assert "publish a root change with a later upgrade" in err
     assert postgres.calls == []
 
 
