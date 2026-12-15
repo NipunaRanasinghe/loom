@@ -287,6 +287,17 @@ async def _every_server(ch: Any, cluster: str, sql: str, params: dict[str, str])
     return list(await ch.query_all(f"{sql} SETTINGS {WHOLE_SETTINGS}", params))
 
 
+def _check_host_names(rows: Sequence[Mapping[str, Any]], cluster: str) -> None:
+    """Refuse `_every_server`'s rows when two servers answer under one host name: the rows
+    of one would stand for both."""
+    servers = sorted(str(r["h"]) for r in rows)
+    if len(set(servers)) != len(servers):
+        raise Refused(
+            f"two servers of cluster {cluster} answer under one host name ({', '.join(servers)}):"
+            " give each server its own"
+        )
+
+
 async def check_fenceable(ch: Any, loom_user: str) -> None:
     """Loom's ClickHouse user can be locked (`ALTER USER … HOST NONE`) on every server: a
     user ALTER USER can change, which may write memory and holds no privilege that changes a
@@ -315,7 +326,9 @@ async def check_fenceable(ch: Any, loom_user: str) -> None:
         params = {"u": loom_user, "d": ch_names.database()}
         servers: dict[str, dict[str, Any]] = {}
         for sql in _FENCEABLE:
-            for r in await _every_server(ch, cluster, sql, params):
+            rows = await _every_server(ch, cluster, sql, params)
+            _check_host_names(rows, cluster)
+            for r in rows:
                 servers.setdefault(str(r["h"]), {}).update(r)
     for host, row in sorted(servers.items()):
         on = f" on {host}"
@@ -2144,10 +2157,11 @@ async def mark(ch: Any, copy: authority_copy.Marker) -> None:
     the insert waits for its quorum, every try of it included, without Postgres ending the
     transaction and freeing the record first."""
     async with pg.dedicated() as conn, conn.transaction():
-        # Before the insert, the client reads the schema guard's ledger and the table's
-        # columns (`DESCRIBE TABLE`), each read with its own tries; an insert that fails
-        # after that read runs once more, the driver describing the table inside it.
-        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=2, writes=2)))
+        # Before the insert, the mover reads how many replicas the table has
+        # (`quorum_insert_settings`) and the client reads the schema guard's ledger and the
+        # table's columns (`DESCRIBE TABLE`), each read with its own tries; an insert that
+        # fails after those reads runs once more, the driver describing the table inside it.
+        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=3, writes=2)))
         await _check_held(conn, copy)
         await authority_copy.mark(ch, copy)
 
@@ -2362,10 +2376,11 @@ async def freeze(ch: Any, copy: authority_copy.Marker) -> dict[str, Any]:
     on the ClickHouse authority. The epoch goes on the copy's row first, so `--abort` thaws
     only a freeze of this copy, and the write runs while the record is held `FOR SHARE`, as
     `mark`'s does: an `--abort` that took it first leaves no copy to freeze for, and one
-    that waits for it refuses, as its first read saw no freeze, and thaws when run again. A
-    record of `migrating` at the copy's epoch is kept, so a run after a stop freezes once.
-    The fence's grants are checked first, so a mover that could not lock Loom's user freezes
-    nothing. Answers the record."""
+    that waits for it thaws after it if its first read saw the epoch, and otherwise refuses
+    and thaws when run again. A record of `migrating` at the copy's epoch is kept, so a run
+    after a stop freezes once. The fence's grants and `INSERT` on `loom.storage_authority`
+    are checked first, so a mover that could not lock Loom's user, or write the record back,
+    freezes nothing. Answers the record."""
     from server.core import pg_profile
 
     deployment = copy.deployment_id
@@ -2396,8 +2411,8 @@ async def freeze(ch: Any, copy: authority_copy.Marker) -> dict[str, Any]:
             epoch,
         )
     async with pg.dedicated() as conn, conn.transaction():
-        # The insert's two reads first and its one retry, as for the marker (`mark`).
-        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=2, writes=2)))
+        # The insert's three reads first and its one retry, as for the marker (`mark`).
+        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=3, writes=2)))
         await _check_held(conn, copy)
         with _answered("the write of `migrating`"):
             await pg_profile.write_ch_record(ch, "migrating", epoch, deployment, quorum=True)
@@ -2445,12 +2460,7 @@ async def _host_lists(ch: Any, cluster: str, user: str) -> dict[str, Hosts | Non
     own host name, else on the connected server."""
     with _answered(f"where {user} may connect from"):
         rows = await _every_server(ch, cluster, _USERS, {"u": user})
-    servers = sorted(str(r["h"]) for r in rows)
-    if len(set(servers)) != len(servers):
-        raise Refused(
-            f"two servers of cluster {cluster} answer under one host name ({', '.join(servers)}):"
-            " give each server its own"
-        )
+    _check_host_names(rows, cluster)
     return {
         str(r["h"]): {c: tuple(sorted(r[c])) for c in HOST_LISTS} if int(r["n"]) else None
         for r in rows
@@ -2536,8 +2546,9 @@ async def fence(ch: Any, copy: authority_copy.Marker, loom_user: str) -> Fence:
     async with pg.dedicated() as conn, conn.transaction():
         # The record held `FOR SHARE` until the lock is set, as `mark` holds it for the
         # marker: an `--abort` that took it first leaves no copy to fence, and one that
-        # waits for it refuses, as its first read saw no fence, and lifts it when run again.
-        # The client reads the schema guard's ledger before the statement.
+        # waits for it lifts the lock after it if its first read saw the record, and
+        # otherwise refuses and lifts it when run again. The client reads the schema guard's
+        # ledger before the statement.
         await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=1, ddls=1)))
         await _check_held(conn, copy)
         await _set_hosts(ch, cluster, loom_user, NO_HOSTS)
@@ -2866,11 +2877,12 @@ def _user_grants(cluster: str) -> list[str]:
 
 async def _check_mover_grants(ch: Any, grants: list[str], command: str) -> None:
     """Refuse a mover user that lacks one of `grants`, before `command` changes anything:
-    `--abort` would otherwise empty the copy and stop with the marker left or the user
-    locked, and every erasure, redaction, privacy purge and org deletion would fail until
-    the grant and a run again; `--apply` would freeze the deployment, then fail to lock
-    Loom's user or lock one it could not give its hosts back; `--precopy` would fail on its
-    first read of another replica."""
+    `--abort` would otherwise empty the copy and stop with the marker left, the user locked
+    or the deployment frozen, and every erasure, redaction, privacy purge and org deletion
+    would fail until the grant and a run again; `--apply` would record on the copy's row a
+    freeze it could not write (`INSERT` on `loom.storage_authority`), or freeze the
+    deployment, then fail to lock Loom's user or lock one it could not give its hosts back;
+    `--precopy` would fail on its first read of another replica."""
     missing = []
     for grant in grants:
         # Its one result column has no name, so it is read as text.

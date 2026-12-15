@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -980,10 +981,10 @@ _LOCKABLE_USER = {
 
 class _GrantsCH:
     """The answers to the fence's checks and the next user's: `servers` maps each host to
-    what differs there from a user the fence can lock, `cluster` is the one the mover reads
-    every replica through, `login` whether that cluster logs in as Loom's user, and
-    `configured` the cluster LOOM_CH_CLUSTER names, which `system.clusters` lists as the
-    servers `listed`."""
+    what differs there from a user the fence can lock ("h1#2": a second server answering
+    under the host name "h1"), `cluster` is the one the mover reads every replica through,
+    `login` whether that cluster logs in as Loom's user, and `configured` the cluster
+    LOOM_CH_CLUSTER names, which `system.clusters` lists as the servers `listed`."""
 
     def __init__(
         self,
@@ -1028,7 +1029,8 @@ class _GrantsCH:
         assert ("clusterAllReplicas" in sql) == bool(self.cluster), sql
         columns = re.findall(r" AS (\w+)", sql)
         return [
-            {"h": host} | {c: ({**_LOCKABLE_USER, **diff})[c] for c in columns if c != "h"}
+            {"h": host.split("#")[0]}
+            | {c: ({**_LOCKABLE_USER, **diff})[c] for c in columns if c != "h"}
             for host, diff in self.servers.items()
         ]
 
@@ -1052,14 +1054,17 @@ class _GrantsCH:
         ),
         # One whose configured cluster lists one server: the connected server is every one.
         _GrantsCH({"h1": {"storage": "replicated"}}, engine="Shared", configured="default"),
+        # On one server the mover reads no other replica, so it needs no READ ON REMOTE.
+        _GrantsCH(granted=b"0\n"),
     ],
 )
 async def test_a_user_that_cannot_change_users_can_be_locked(
     monkeypatch: pytest.MonkeyPatch, ch: _GrantsCH
 ) -> None:
-    """Fails when the fence's check refuses a user it can lock: on one server, on a `Shared`
-    database whose configured cluster lists every replica, or on one whose cluster lists one
-    server, which a configured cluster cannot list more of."""
+    """Fails when the fence's check refuses a user it can lock: on one server, also with a
+    mover that may not read other replicas, on a `Shared` database whose configured cluster
+    lists every replica, or on one whose configured cluster lists one server, which is then
+    every replica."""
     monkeypatch.setattr(settings, "ch_cluster", ch.configured)
     await mover.check_fenceable(ch, "loom_app")
 
@@ -1096,6 +1101,12 @@ async def test_a_user_that_cannot_change_users_can_be_locked(
         (_GrantsCH({"h1": {}, "h2": {"users": 0}}, cluster="loom"), "no user loom_app on h2"),
         (_GrantsCH({"h1": {}, "h2": {"changes": 1}}, cluster="loom"), "change users on h2"),
         (_GrantsCH({"h1": {}, "h2": {"storage": "ldap"}}, cluster="loom"), "ldap on h2"),
+        # Two servers under one host name: the second's answers would stand for the first's.
+        (
+            _GrantsCH({"h1#2": {"changes": 1}, "h1": {}}, cluster="loom"),
+            r"^two servers of cluster loom answer under one host name \(h1, h1\): give each "
+            "server its own$",
+        ),
         # The reads of every replica need READ ON REMOTE, checked before them.
         (
             _GrantsCH({"h1": {}, "h2": {}}, cluster="loom", granted=b"0\n"),
@@ -1110,7 +1121,8 @@ async def test_a_user_the_lock_cannot_hold_is_refused(
     hosts back (a privilege that changes users, or a role that could carry one), one ALTER
     USER cannot lock (not stored in SQL-managed storage), one that is not the deployment's
     writer, one the mover checks on the connected server alone where the others cannot be
-    read, the mover's own user, or the one the cluster logs in as."""
+    read, the mover's own user, or the one the cluster logs in as; or checks it on servers
+    that answer under one host name, as one."""
     monkeypatch.setattr(settings, "ch_cluster", ch.configured)
     with pytest.raises(mover.Refused, match=reason):
         await mover.check_fenceable(ch, "loom_app")
@@ -1175,6 +1187,100 @@ async def test_the_fence_checks_read_clickhouses_own_grants(
     else:
         with pytest.raises(mover.Refused, match=reason):
             await mover.check_fenceable(ch, "u")
+
+
+# `system.grants`'s columns the fence's read filters on, for rows clickhouse-local does not
+# write: it lists `ALL` and `ACCESS MANAGEMENT` as the privileges they hold, which a server
+# may list as one row each.
+_GRANTS = (
+    "CREATE TABLE loom.grants (user_name Nullable(String), access_type String, "
+    "database Nullable(String), table Nullable(String), is_partial_revoke UInt8) "
+    "ENGINE = Memory"
+)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("rows", "counts"),
+    [
+        ("('u', 'ALL', NULL, NULL, 0)", (1, 0, 1)),
+        ("('u', 'INSERT', 'loom', NULL, 0), ('u', 'ACCESS MANAGEMENT', NULL, NULL, 0)", (1, 0, 1)),
+        ("('u', 'INSERT', NULL, NULL, 0), ('u', 'ALL', 'loom', 'memory', 1)", (1, 1, 0)),
+        # Another user's grants, and a partial revoke in another database.
+        ("('v', 'ALL', NULL, NULL, 0), ('u', 'ALL', 'other', 't', 1)", (0, 0, 0)),
+    ],
+    ids=["all", "access management", "partial revoke of all", "others"],
+)
+def test_the_grants_read_counts_all_and_access_management_rows(
+    rows: str, counts: tuple[int, int, int]
+) -> None:
+    """Fails when the fence's read of a user's grants, run on a table shaped like
+    `system.grants`, misses `ALL` or `ACCESS MANAGEMENT` held on every database as a
+    privilege that changes users, or a partial revoke of `ALL` on Loom's database as one
+    that takes back its writes."""
+    sql = mover._FENCEABLE[1].replace("FROM system.grants ", "FROM loom.grants ")
+    [row] = run([_GRANTS, f"INSERT INTO loom.grants VALUES {rows}"], sql, {"u": "u", "d": "loom"})
+    assert (int(row["writes"]), int(row["revoked"]), int(row["changes"])) == counts
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("databases", "shared"),
+    [
+        ("('other', 'Shared'), ('default', 'Atomic')", False),
+        ("('other', 'Atomic'), ('default', 'Shared')", True),
+    ],
+)
+async def test_the_shared_database_check_reads_the_current_database(
+    databases: str, shared: bool
+) -> None:
+    """Fails when the check for a `Shared` database, run on a table shaped like
+    `system.databases`, reads another database's engine than the current one's
+    (clickhouse-local's is `default`): the fence's check would refuse a deployment it can
+    check, or check one on the connected server alone."""
+
+    class _Databases(LocalCH):
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return await super().query_one(sql.replace(" system.databases ", " loom.databases "))
+
+    table = "CREATE TABLE loom.databases (name String, engine String) ENGINE = Memory"
+    ch = _Databases(table, f"INSERT INTO loom.databases VALUES {databases}")
+    assert await mover._shared(ch) is shared
+
+
+# Two clusters, each of one server, which log in as `loom_app` and `reader`.
+_CLUSTERS = """<clickhouse><remote_servers>
+  <loom><shard><replica>
+    <host>h1</host><port>9000</port><user>loom_app</user>
+  </replica></shard></loom>
+  <other><shard><replica>
+    <host>h2</host><port>9000</port><user>reader</user>
+  </replica></shard></other>
+</remote_servers></clickhouse>"""
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cluster", "user", "refused"),
+    [("loom", "loom_app", True), ("loom", "reader", False), ("other", "loom_app", False)],
+)
+async def test_the_cluster_login_check_reads_the_named_cluster_and_user(
+    tmp_path: Path, cluster: str, user: str, refused: bool
+) -> None:
+    """Fails when the check of the user a cluster logs in as, on a ClickHouse whose
+    configuration lists two clusters, reads another cluster's servers or another user than
+    the ones it names: it would refuse a user the cluster does not log in as, or admit one
+    it does."""
+    config = tmp_path / "clusters.xml"
+    config.write_text(_CLUSTERS)
+    ch = LocalCH(config=config)
+    if not refused:
+        await mover._check_cluster_login(ch, cluster, user)
+        return
+    with pytest.raises(mover.Refused, match=f"^the cluster {cluster} logs in to its servers as"):
+        await mover._check_cluster_login(ch, cluster, user)
 
 
 @pytest.mark.asyncio
@@ -1335,7 +1441,7 @@ async def test_the_pre_copy_needs_a_clickhouse_record(
         await mover.ch_record(None)
     if record and record["authority"] == "migrating":
         assert "--abort" in str(refused.value)  # which undoes the freeze
-        # `--apply` and `--abort` read past it.
+        # `--abort` reads past it.
         assert await mover.ch_record(None, migrating=True) == record
     else:
         with pytest.raises(mover.Refused, match=reason):
@@ -2480,9 +2586,9 @@ async def test_a_pass_marks_its_copy_while_postgres_holds_the_record_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the marker is written once the transaction that checked the record has
-    ended, or with the session's default idle bound or one that leaves out the insert's two
-    reads or its retry, which an insert waiting for its quorum outlasts, so Postgres ends
-    the transaction under it: an `--abort` that empties the copy and deletes the marker
+    ended, or with the session's default idle bound or one that leaves out the insert's
+    three reads or its retry, which an insert waiting for its quorum outlasts, so Postgres
+    ends the transaction under it: an `--abort` that empties the copy and deletes the marker
     could run in between, and the marker written after it would name a copy no Postgres
     holds."""
     events: list[Any] = []
@@ -2493,6 +2599,11 @@ async def test_a_pass_marks_its_copy_while_postgres_holds_the_record_for_it(
         yield conn
 
     class _MarkCH(_EmptyCH):
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            assert "FROM system.replicas" in sql and conn.open, sql
+            self.events.append(("ch", "count replicas"))
+            return {"total_replicas": 1}
+
         async def insert(self, table: str, rows: list[Any], settings: Any = None) -> None:
             assert conn.open, "the record is no longer held"
             await super().insert(table, rows, settings)
@@ -2504,10 +2615,11 @@ async def test_a_pass_marks_its_copy_while_postgres_holds_the_record_for_it(
     await mover.mark(_MarkCH(events), _COPY)
     assert events == [
         # Idle past the session's default while the insert, and its one retry after a
-        # failure, waits for its quorum, and the client's two reads before the first: the
-        # ledger and the table's columns.
-        ("pg", "SET LOCAL idle_in_transaction_session_timeout = 2020", ()),
+        # failure, waits for its quorum, and the three reads before the first: the count of
+        # the table's replicas, then the client's of the ledger and the table's columns.
+        ("pg", "SET LOCAL idle_in_transaction_session_timeout = 2030", ()),
         ("pg", "held", ("d",)),
+        ("ch", "count replicas"),
         ("ch", authority_copy.MARKER, [{"deployment_id": "d", "copy_id": "c"}]),
     ]
     assert mover._STILL_HELD.endswith(

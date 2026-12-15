@@ -184,7 +184,7 @@ class _CH:
             if self.unprobed:
                 raise self.unprobed
             return
-        if sql == _LIFT:
+        if sql in (_LIFT, _LIFT_ON_CLUSTER):
             self.hosts = dict(_HOSTS)
             return
         if sql == _UNMARK and self.undeleted:
@@ -273,6 +273,7 @@ _DROP_RECORD = "DELETE FROM loom.authority WHERE authority = 'aborting'"
 _NO_HOSTS = {c: [] for c in mover.HOST_LISTS}
 _HOSTS = {**_NO_HOSTS, "host_ip": ["10.0.0.0/8"], "host_names": ["a.example"]}
 _LIFT = "ALTER USER `u` HOST IP '10.0.0.0/8', NAME 'a.example'"
+_LIFT_ON_CLUSTER = _LIFT.replace(" HOST ", " ON CLUSTER `c` HOST ", 1)
 _FROZEN = {"authority": "migrating", "epoch": 5, "deployment_id": "d1"}
 _TWO_SERVERS = (("a", 9000), ("b", 9000))
 _ONE_SERVER = (
@@ -1107,7 +1108,7 @@ async def test_an_abort_of_a_fence_refuses_a_mover_that_could_not_lift_it(
     """Fails when an abort of a copy `--apply` fenced empties it with a mover user that may
     not give Loom's user its hosts back (`ALTER USER`, and on a cluster `CLUSTER` for
     `ON CLUSTER`): the abort would stop at the lift with the copy gone, and every Loom
-    process locked out."""
+    process locked out. Fails too when the run again, once granted, does not finish."""
     events: list[Any] = []
     store = _PG(events, "c1", dict(_MIGRATING))
     _fenced(store)
@@ -1121,9 +1122,11 @@ async def test_an_abort_of_a_fence_refuses_a_mover_that_could_not_lift_it(
     ):
         await mover.abort(ch, _RECORD)
     assert "BEGIN" not in _steps(events) and store.copy == "c1"
-    if not entries:  # granted, the run again finishes
-        ch.denied = set()
-        assert await mover.abort(ch, _RECORD) == mover.Aborted("c1", "u", None)
+    # Granted, the run again finishes.
+    ch.denied = set()
+    assert await mover.abort(ch, _RECORD) == mover.Aborted("c1", "u", None)
+    assert ch.hosts == _HOSTS and store.copy is None
+    assert ("ch", _LIFT_ON_CLUSTER if entries else _LIFT) in events
 
 
 @pytest.mark.asyncio

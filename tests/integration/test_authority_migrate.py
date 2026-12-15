@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from server.cli import authority_mover as mover
-from server.core import authority_copy, pg, pg_profile
+from server.core import authority_copy, ch_writes, pg, pg_profile
 from server.core import ch as ch_core
 from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeDeleteInput
 from server.knowledge.app.writes import handle_knowledge_add, handle_knowledge_delete
@@ -1505,6 +1505,41 @@ async def test_an_abort_after_the_freeze_and_the_fence_gives_everything_back(
 
 
 @pytest.mark.asyncio
+async def test_a_quorum_insert_lands_on_a_table_with_one_replica() -> None:
+    """Fails when the quorum insert of the marker, the freeze and the thaw
+    (`quorum_insert_settings`) asks a ReplicatedMergeTree table with one replica for
+    `insert_quorum = 'auto'`: ClickHouse waits out `insert_quorum_timeout` there, refuses
+    the insert, and a sequentially consistent read then misses later parts. In a database of
+    its own, which it drops."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    database = f"loom_it_quorum_{uuid.uuid4().hex[:12]}"
+    admin = ch_client_from_env(database="")
+    ch = ch_core.CHClient()
+    await ch.connect()
+    try:
+        admin.command(f"CREATE DATABASE {database}")
+        admin.command(
+            f"CREATE TABLE {database}.t (k UInt64) ENGINE = "
+            f"ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k"
+        )
+        written = await ch_writes.quorum_insert_settings(ch, f"{database}.t")
+        assert written["insert_quorum"] == 1
+        # Past 5 s, a quorum the table's one replica cannot meet fails with code 319.
+        await ch.insert(
+            f"{database}.t", [{"k": 1}], settings={**written, "insert_quorum_timeout": 5000}
+        )
+        read = await ch.query_one(
+            f"SELECT groupArray(k) AS ks FROM {database}.t "
+            "SETTINGS select_sequential_consistency = 1"
+        )
+        assert read == {"ks": [1]}
+    finally:
+        await ch.disconnect()
+        admin.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        admin.close()
+
+
+@pytest.mark.asyncio
 async def test_a_pass_that_lost_its_lock_writes_nothing_after_an_abort(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1638,18 +1673,22 @@ async def test_a_loom_user_the_lock_cannot_hold_is_refused(
     stores: Any, clickhouse_databases: tuple[str, str]
 ) -> None:
     """Fails when the fence check, over real ClickHouse grants, admits a user that could
-    give itself its hosts back (a privilege that changes users, or a role that could carry
-    one) or one that may not write memory (a reader, or a writer with a partial revoke on
-    Loom's database), or refuses the grant `loom ch-setup` gives; or when the next user's
-    check reads another user's grants than the next user's."""
+    give itself its hosts back (a privilege that changes users, every privilege the test's
+    user may grant or `ACCESS MANAGEMENT` on every database among them, or a role that could
+    carry one) or one that may not write memory (a reader, or a writer with a partial revoke
+    of `INSERT` or `ALL` on Loom's database), or refuses the grant `loom ch-setup` gives; or
+    when the next user's check reads another user's grants than the next user's."""
     db, suffix = clickhouse_databases[0], uuid.uuid4().hex[:12]
     direct, roled, admin = (f"loom_it_{k}_{suffix}" for k in ("direct", "roled", "admin"))
     alterer, partial = f"loom_it_alterer_{suffix}", f"loom_it_partial_{suffix}"
     role, reader = f"loom_it_role_{suffix}", f"loom_it_reader_{suffix}"
+    everything, manager = f"loom_it_all_{suffix}", f"loom_it_manager_{suffix}"
+    revoked = f"loom_it_revoked_{suffix}"
+    users = (direct, roled, admin, alterer, partial, reader, everything, manager, revoked)
     try:
         await stores.execute(f"CREATE ROLE {role}")
         await stores.execute(f"GRANT INSERT ON {db}.* TO {role}")
-        for user in (direct, roled, admin, alterer, partial, reader):
+        for user in users:
             await stores.execute(f"CREATE USER {user} IDENTIFIED BY '{suffix}'")
         await stores.execute(f"GRANT CURRENT GRANTS ON {db}.* TO {direct}")
         await stores.execute(f"GRANT SELECT ON {db}.* TO {roled}")
@@ -1661,13 +1700,19 @@ async def test_a_loom_user_the_lock_cannot_hold_is_refused(
         await stores.execute(f"GRANT INSERT ON {db}.* TO {partial}")
         await stores.execute(f"REVOKE INSERT ON {db}.memory FROM {partial}")
         await stores.execute(f"GRANT SELECT ON {db}.* TO {reader}")
+        # All the test's user may grant: `GRANT ALL ON *.*` also needs the right to show
+        # named collections' secrets, which that user may lack.
+        await stores.execute(f"GRANT CURRENT GRANTS ON *.* TO {everything}")
+        await stores.execute(f"GRANT INSERT ON {db}.*, ACCESS MANAGEMENT ON *.* TO {manager}")
+        await stores.execute(f"GRANT ALL ON {db}.* TO {revoked}")
+        await stores.execute(f"REVOKE ALL ON {db}.memory FROM {revoked}")
         await mover.check_fenceable(stores, direct)
-        for user in (reader, partial):
+        for user in (reader, partial, revoked):
             with pytest.raises(mover.Refused, match=f"{user} may not insert into {db}"):
                 await mover.check_fenceable(stores, user)
         with pytest.raises(mover.Refused, match="holds roles"):
             await mover.check_fenceable(stores, roled)
-        for user in (admin, alterer):
+        for user in (admin, alterer, everything, manager):
             with pytest.raises(mover.Refused, match="can change users"):
                 await mover.check_fenceable(stores, user)
         # The next user's check connects as it: the mover's own user holds INSERT.
@@ -1677,7 +1722,7 @@ async def test_a_loom_user_the_lock_cannot_hold_is_refused(
         with pytest.raises(mover.Refused, match=f"cannot connect as {admin}"):
             await mover.check_next_user(stores, direct, admin, "not-its-password")
     finally:
-        for user in (direct, roled, admin, alterer, partial, reader):
+        for user in users:
             await stores.execute(f"DROP USER IF EXISTS {user}")
         await stores.execute(f"DROP ROLE IF EXISTS {role}")
 

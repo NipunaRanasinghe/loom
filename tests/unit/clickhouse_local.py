@@ -51,12 +51,14 @@ def run(
     params: dict[str, Any] | None = None,
     *,
     path: Path | None = None,
+    config: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `sql` returns after the `setup` statements, in a fresh `loom` database, or
-    in the one kept under `path` so a later call sees what this one wrote. Its
-    `{name:Type}` parameters are bound by type, as the server binds them, so a parameter
-    whose type does not fit its column fails or matches what it would in production."""
-    return _output(setup, sql, params, path=path, fmt="JSONEachRow")
+    in the one kept under `path` so a later call sees what this one wrote, and with the
+    server configuration file `config`, if given. Its `{name:Type}` parameters are bound by
+    type, as the server binds them, so a parameter whose type does not fit its column fails
+    or matches what it would in production."""
+    return _output(setup, sql, params, path=path, fmt="JSONEachRow", config=config)
 
 
 def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
@@ -87,6 +89,7 @@ def _output(
     path: Path | None,
     fmt: str,
     settings: dict[str, Any] | None = None,
+    config: Path | None = None,
 ) -> list[Any]:
     """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`),
     under `settings`."""
@@ -112,6 +115,7 @@ def _output(
                 "--session_timezone=UTC",
                 "--path",
                 data_path,
+                *(["--config-file", str(config)] if config else []),
                 *binds,
             ],
             input=f"{script} FORMAT {fmt}",
@@ -132,16 +136,17 @@ SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 
 class LocalCH:
     """A ClickHouse client over clickhouse-local that runs the `setup` statements before
-    each read, so a test's rows are the whole database."""
+    each read, so a test's rows are the whole database, with the server configuration file
+    `config`, if given."""
 
-    def __init__(self, *setup: str) -> None:
-        self.setup = list(setup)
+    def __init__(self, *setup: str, config: Path | None = None) -> None:
+        self.setup, self.config = list(setup), config
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(self.setup, sql, params)
+        return run(self.setup, sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        rows = run(self.setup, sql, params)
+        rows = run(self.setup, sql, params, config=self.config)
         return rows[0] if rows else None
 
 

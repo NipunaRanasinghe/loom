@@ -1,14 +1,14 @@
-"""The deduplication settings `CHClient.insert` adds to every write
-(`dedup_settings`, `insert_dedup_token`), and the settings a call site passes
-for a batched insert (`batched_insert_settings`), a waited async insert
-(`async_insert_settings`), one nobody waits for (`unawaited_insert_settings`), a committed
-one (`committed_insert_settings`) or a committed one into a table whose views fill other
-tables (`mirrored_insert_settings`), the blocks an insert spanning many partitions is
-split into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer
-sends (`encodable_row`). Each returns a new dict the caller may change. A committed
-insert uses `committed_insert_settings` in a module that also batches, or where
-`tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere the
-literal dict is the same.
+"""The deduplication settings `CHClient.insert` adds to every write (`dedup_settings`,
+`insert_dedup_token`), and the settings a call site passes for a batched insert
+(`batched_insert_settings`), a waited async insert (`async_insert_settings`), one nobody
+waits for (`unawaited_insert_settings`), a committed one (`committed_insert_settings`), a
+committed one into a table whose views fill other tables (`mirrored_insert_settings`) or a
+committed one that lands on a majority of the table's replicas (`quorum_insert_settings`),
+the blocks an insert spanning many partitions is split into (`partition_blocks`, by a
+table's `partition_of`), and the row a ledger writer sends (`encodable_row`). Each returns a
+new dict the caller may change. A committed insert uses `committed_insert_settings` in a
+module that also batches, or where `tests/unit/test_read_your_write_inserts.py` pins its
+table committed; elsewhere the literal dict is the same.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Hashable, Mapping
 from typing import Any
 
+from server.core import ch_names
 from server.core.hashing import as_valid_unicode
 from server.settings import settings
 
@@ -87,6 +88,25 @@ def mirrored_insert_settings() -> dict[str, Any]:
     that sets it or of a `compatibility` level that predates the default of 1, the
     targets do not deduplicate and every retry adds a row to each."""
     return {**committed_insert_settings(), "deduplicate_blocks_in_dependent_materialized_views": 1}
+
+
+async def quorum_insert_settings(ch: Any, table: str) -> dict[str, Any]:
+    """`committed_insert_settings` for an insert into `table` (qualified, such as
+    `loom.storage_authority`) that lands on a majority of its replicas before it returns, so
+    a sequentially consistent read on any replica sees it. The quorum is 1 on a table with
+    one replica in `system.replicas`, else `'auto'`: `'auto'` on one replica waits out
+    `insert_quorum_timeout` and fails, and the failed quorum hides later parts from
+    sequentially consistent reads."""
+    from server.core.cell_ch import WHOLE_SETTINGS  # cell_ch imports ch, which imports this
+
+    database, name = ch_names.split_table(table)
+    row = await ch.query_one(
+        "SELECT total_replicas FROM system.replicas WHERE database = {d:String} "
+        f"AND table = {{t:String}} SETTINGS {WHOLE_SETTINGS}",
+        {"d": database, "t": name},
+    )
+    quorum = 1 if row is not None and int(row["total_replicas"]) == 1 else "auto"
+    return {**committed_insert_settings(), "insert_quorum": quorum, "insert_quorum_parallel": 0}
 
 
 def batched_insert_settings() -> dict[str, Any]:
@@ -220,4 +240,5 @@ __all__ = [
     "encodable_row",
     "insert_dedup_token",
     "mirrored_insert_settings",
+    "quorum_insert_settings",
 ]

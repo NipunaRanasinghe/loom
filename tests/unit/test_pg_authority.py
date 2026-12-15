@@ -975,15 +975,19 @@ class _AuthorityCH:
 
     def __init__(self, record: dict[str, object] | None, holds_memory: bool = False) -> None:
         self.record, self.holds_memory, self.inserted = record, holds_memory, []
+        self.sent: list[object] = []  # the settings of each insert
 
     async def query_one(self, sql: str, params: object = None) -> dict[str, object] | None:
         if "storage_authority" in sql:
             return self.record
         return {"n": int(self.holds_memory)}
 
-    async def insert(self, table: str, rows: list[dict[str, object]], **_: object) -> None:
+    async def insert(
+        self, table: str, rows: list[dict[str, object]], settings: object = None
+    ) -> None:
         assert table == "loom.storage_authority"
         self.inserted += rows
+        self.sent.append(settings)
 
 
 @pytest.mark.parametrize(
@@ -1204,6 +1208,23 @@ async def test_a_clickhouse_replica_records_its_authority_once(
     ch = _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
     await _require_authority(ch)
     assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["clickhouse", "postgres"])
+async def test_a_first_boot_records_its_authority_with_no_quorum(
+    monkeypatch: pytest.MonkeyPatch, authority: dict[str, object], configured: str
+) -> None:
+    """Fails when the record a first boot writes asks for a quorum: only the mover's freeze
+    and thaw do (`write_ch_record`'s `quorum`)."""
+    from server.core.ch_writes import committed_insert_settings
+    from server.core.pg_profile import _require_authority
+
+    _configure(monkeypatch, configured)
+    ch = _AuthorityCH(None)
+    await _require_authority(ch)
+    assert [r["authority"] for r in ch.inserted] == [configured]
+    assert ch.sent == [committed_insert_settings()]
 
 
 @pytest.mark.asyncio

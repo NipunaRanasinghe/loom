@@ -69,8 +69,9 @@ rewrite `source_class` and `actor`, and they admit through `memory.bulk_set`.
   user: a user that can alter users could give itself its hosts back. The cluster the mover
   reads every replica through does not log in to its servers as that user
   (`system.clusters`): it uses an interserver secret or another user, as the lock would
-  otherwise refuse the reads that check and undo it. A `Shared` database needs
-  `LOOM_CH_CLUSTER`: with no cluster the mover would reach the connected server alone.
+  otherwise refuse the reads that check and undo it. Each server answers under a host name
+  of its own, as the answers of one would otherwise stand for another's. A `Shared` database
+  needs `LOOM_CH_CLUSTER`: with no cluster the mover would reach the connected server alone.
 - **One Postgres primary holds everything the copy fills.** The mover estimates the bytes
   from ClickHouse's uncompressed bytes of each copied table (`loom.memory`,
   `loom.memory_versions`, `loom.documents`, `loom.datasets`, `loom.memory_refusals`), each
@@ -471,15 +472,17 @@ written since the last pass.
 
 ## `--apply`
 
-1. **Freeze.** Check that the mover may run the fence's `ALTER USER`, and on a cluster
-   `CLUSTER` for `ON CLUSTER`. Record the next epoch on the copy's row, then, holding
-   `loom.authority` `FOR SHARE` (an `--abort` that took it first leaves no copy to freeze
-   for), write ClickHouse's record as `migrating` at that epoch on a majority of the
-   replicas (`insert_quorum = 'auto'`), and read it back. A run after a stop keeps a
-   `migrating` record at the copy's epoch, and refuses one at another epoch, which another
-   Postgres's `--apply` wrote. Both builds of a rolling upgrade already refuse to boot on an
-   authority other than the configured one, and a CLI command that connects to the stores
-   for the org it writes refuses to run, so no new memory writer starts.
+1. **Freeze.** Check that the mover may run the fence's `ALTER USER`, on a cluster `CLUSTER`
+   for `ON CLUSTER`, and `INSERT` on `loom.storage_authority` for the record. Record the
+   next epoch on the copy's row, then, holding `loom.authority` `FOR SHARE` (an `--abort`
+   that took it first leaves no copy to freeze for), write ClickHouse's record as
+   `migrating` at that epoch on a majority of the replicas (`insert_quorum = 'auto'`, or 1
+   on a table with one replica, where `'auto'` waits out its timeout and fails), and read it
+   back. A run after a stop keeps a `migrating` record at the copy's epoch, and refuses one
+   at another epoch, which another Postgres's `--apply` wrote. Both builds of a rolling
+   upgrade already refuse to boot on an authority other than the configured one, and a CLI
+   command that connects to the stores for the org it writes refuses to run, so no new
+   memory writer starts.
 2. **Fence.** Record on the copy's row, in a transaction of its own, Loom's user and the
    host lists it can connect from, read on every server and the same on each, once the mover
    gave the user those lists again and read them back unchanged: ClickHouse lists some
@@ -493,11 +496,12 @@ written since the last pass.
    authenticates every HTTP request, so from then on no new statement of the old user
    starts, whatever is granted to it later: an admin who runs `loom ch-setup --print-sql`'s
    grants during the move changes nothing, and `loom ch-setup` itself refuses while
-   ClickHouse records `migrating`, as it would change users and grants under the lock; a pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup` still runs during one. The mover checks on
-   every replica, through `system.users`, that the user has no host left, then records
-   ClickHouse's time on the copy's row (`fenced_at`). A statement that was running at the
-   lock, or a native-protocol session opened before it, is what the wait and the switch's
-   checks cover. Then:
+   ClickHouse records `migrating`, as it would change users and grants under the lock; a
+   pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup` still runs during
+   one. The mover checks on every replica, through `system.users`, that the user has no host
+   left, then records ClickHouse's time on the copy's row (`fenced_at`). A statement that
+   was running at the lock, or a native-protocol session opened before it, is what the wait
+   and the switch's checks cover. Then:
    - wait out a write lease, then until no statement of the old user runs on any replica
      (`system.processes`, by `user` or `initial_user`); past a bound it refuses, naming the
      replica and the query id, and never kills one;
@@ -537,12 +541,13 @@ undo. It checks only the settings it needs (the ClickHouse authority configured 
 `LOOM_PG_DSN`), and holds the pass lock, so no `--precopy` or `--apply` runs beside it on
 this Postgres. Before it changes anything, it reads which replicas step 2 waits for, checks
 the mover's grants, with `ALTER USER` and on a cluster `CLUSTER` when the copy's row records
-a fence, and runs step 2's read once, so a replica down or a login the replicas refuse stops
-it there, and runs step 2's delete once for a copy id no row holds, so a profile or a
-replica that would refuse it (read-only, or without its Keeper session, which still answers
-reads) stops it there too; a missing grant, or a statement that ClickHouse refuses or does
-not answer, refuses with nothing changed. It applies no Postgres migration, which could
-build an index on a full copy, or fail on a full disk, before the copy empties. Then:
+a fence, and `INSERT` on `loom.storage_authority` when it records a freeze, then runs step
+2's read once, so a replica down or a login the replicas refuse stops it there, and runs
+step 2's delete once for a copy id no row holds, so a profile or a replica that would refuse
+it (read-only, or without its Keeper session, which still answers reads) stops it there too;
+a missing grant, or a statement that ClickHouse refuses or does not answer, refuses with
+nothing changed. It applies no Postgres migration, which could build an index on a full
+copy, or fail on a full disk, before the copy empties. Then:
 
 1. in one Postgres transaction, it truncates every copied table, the derived ones, the
    mover's scope rows and `memory_deliveries` (empty before the switch, its rows reference
@@ -577,11 +582,11 @@ build an index on a full copy, or fail on a full disk, before the copy empties. 
    on every server, and checks them on every replica through `system.users`, refusing while
    one differs;
 4. if the copy's row records a freeze, it writes `clickhouse` at the epoch after it on a
-   majority of the replicas (`insert_quorum = 'auto'`) and reads it back, so the deployment
-   boots on the ClickHouse authority again. It writes also while ClickHouse still reads the
-   record from before the freeze, as a freeze whose write did not answer can land later and
-   the later epoch outranks it; a record above the freeze is a run before's thaw, and
-   `migrating` at another epoch refuses;
+   majority of the replicas (`insert_quorum` as the freeze writes it) and reads it back, so
+   the deployment boots on the ClickHouse authority again. It writes also while ClickHouse
+   still reads the record from before the freeze, as a freeze whose write did not answer can
+   land later and the later epoch outranks it; a record above the freeze is a run before's
+   thaw, and `migrating` at another epoch refuses;
 5. it deletes the copy's row, its id and the fence with it, and `loom.authority`, leaving
    the Postgres empty.
 

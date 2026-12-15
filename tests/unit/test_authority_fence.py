@@ -43,6 +43,8 @@ class _RecordCH:
         self.lost = False  # a write it acknowledges and does not read back
         self.denied: set[str] = set()  # the grants the mover's user lacks
         self.reread: Exception | None = None  # what a read raises once a write landed
+        self.replicas = 1  # the replicas `system.replicas` counts for the record's table
+        self.overtaken: dict[str, Any] | None = None  # the record after a write, if set
 
     async def raw_bytes(self, sql: str) -> bytes:
         self.events.append(("ch", sql))
@@ -52,6 +54,10 @@ class _RecordCH:
     async def query_one(self, sql: str, params: Any = None) -> Any:
         if "system.databases" in sql:
             return None  # not a Replicated database
+        if "FROM system.replicas" in sql:
+            assert params == {"d": "loom", "t": "storage_authority"}, params
+            self.events.append(("ch", "count replicas"))
+            return {"total_replicas": self.replicas}
         assert "FROM loom.storage_authority FINAL" in sql, sql
         if self.unread:
             raise self.unread
@@ -62,14 +68,22 @@ class _RecordCH:
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         assert table == "loom.storage_authority"
         # On a majority of the replicas before it answers, as the marker is: a read on
-        # another replica finds it.
-        assert settings["insert_quorum"] == "auto" and settings["insert_quorum_parallel"] == 0
+        # another replica finds it. On the one replica of a table with one, as `'auto'`
+        # there fails once `insert_quorum_timeout` passes.
+        assert settings == {
+            "async_insert": 0,
+            "wait_for_async_insert": 1,
+            "insert_quorum": 1 if self.replicas == 1 else "auto",
+            "insert_quorum_parallel": 0,
+        }
         self.events.append(("ch", "write record"))
         if self.unwritten:
             raise self.unwritten
         self.writes.append(rows[0])
         if not self.lost:
             self.record = dict(rows[0])
+        if self.overtaken is not None:
+            self.record = dict(self.overtaken)
 
 
 _CLICKHOUSE = {"authority": "clickhouse", "epoch": 4, "deployment_id": "d1"}
@@ -84,7 +98,8 @@ async def test_the_freeze_records_migrating_at_the_next_epoch_once(
     later step counts from; when it writes before the copy's row records the epoch (an
     `--abort` could not tell its own freeze), or outside a transaction holding the record
     `FOR SHARE` (an `--abort` beside it could empty the copy and leave the freeze), with an
-    idle bound short of the insert's reads and its retry."""
+    idle bound short of the insert's reads, the count of the record's replicas among them,
+    and its retry."""
     events: list[Any] = []
     store = _FencePG(events)
     _deployment(monkeypatch, store)
@@ -100,8 +115,9 @@ async def test_the_freeze_records_migrating_at_the_next_epoch_once(
         ("pg", "frozen at 5"),
         ("pg", "COMMIT"),
         ("pg", "BEGIN"),
-        ("pg", "SET LOCAL idle_in_transaction_session_timeout = 220"),
+        ("pg", "SET LOCAL idle_in_transaction_session_timeout = 230"),
         ("pg", "held"),
+        ("ch", "count replicas"),
         ("ch", "write record"),
         ("pg", "COMMIT"),
     ]
@@ -258,6 +274,29 @@ async def test_the_freeze_refuses_a_record_it_does_not_read_back(
     assert (await mover.freeze(ch, _COPY))["epoch"] == 5
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [1, 2])
+async def test_the_thaw_writes_the_record_as_the_freeze_does_and_reads_back_its_own(
+    replicas: int,
+) -> None:
+    """Fails when `--abort`'s thaw writes `clickhouse` without the quorum of the record's
+    replicas, so a replica's sequentially consistent read can miss it, or answers once its
+    read back finds another authority at its epoch: a `migrating` record another `--apply`
+    wrote there wins, and the deployment would stay frozen."""
+    ch = _RecordCH({"authority": "migrating", "epoch": 5, "deployment_id": "d1"})
+    ch.replicas = replicas
+    assert await mover._thaw(ch, "d1", 5) == 6
+    assert ch.writes == [{"authority": "clickhouse", "epoch": 6, "deployment_id": "d1"}]
+    ch = _RecordCH({"authority": "migrating", "epoch": 5, "deployment_id": "d1"})
+    ch.overtaken = {"authority": "migrating", "epoch": 6, "deployment_id": "d1"}
+    with pytest.raises(
+        mover.Refused,
+        match="^ClickHouse does not read back the `clickhouse` record just written: run "
+        "--abort again$",
+    ):
+        await mover._thaw(ch, "d1", 5)
+
+
 # ---- the fence and the lift ------------------------------------------------------------
 
 
@@ -280,7 +319,7 @@ class _UserCH:
         self.timeless: Exception | None = None  # what the read of ClickHouse's time raises
         self.replicated = ""  # the Replicated database's name, if the database is one
         self.logins = 0  # the cluster's entries that log in as `u`
-        self.landed = False  # an `ALTER USER` that changes the servers, then raises `refuse`
+        self.landed = False  # an `ALTER USER` changes the servers, then raises `refuse`
         # What a server lists after an `ALTER USER` that sets lists, when it lists them
         # otherwise than they were set.
         self.misread: dict[str, tuple[str, ...]] = {}
@@ -517,7 +556,9 @@ async def test_the_fence_refuses_when_a_replica_still_lets_the_user_connect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a fence the lock did not reach on every replica goes on, or records the
-    lock's time: a statement of the old user could still land there."""
+    lock's time: a statement of the old user could still land there. Fails too when a run
+    again goes on past a replica that has no such user since the first run recorded it,
+    where the check cannot see a lock."""
     events: list[Any] = []
     store = _FencePG(events)
     _deployment(monkeypatch, store, entries=_TWO_SERVERS)
@@ -526,6 +567,13 @@ async def test_the_fence_refuses_when_a_replica_still_lets_the_user_connect(
     with pytest.raises(mover.Refused, match=r"fence on u does not hold: b still let it connect"):
         await mover.fence(ch, _COPY, "u")
     assert "fenced_at" not in store.row and store.row["fenced_user"] == "u"
+    ch.stuck, ch.servers["b"] = set(), None
+    with pytest.raises(
+        mover.Refused,
+        match="^the fence on u does not hold: b still let it connect, or have no such user$",
+    ):
+        await mover.fence(ch, _COPY, "u")
+    assert "fenced_at" not in store.row
 
 
 @pytest.mark.asyncio
@@ -763,13 +811,16 @@ async def test_a_lift_gives_back_the_host_lists_on_every_replica_and_a_rerun_fin
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a lift gives the user back other host lists than the fence recorded,
-    reaches one replica only, ends well while a replica has not taken it, or cannot run
-    again after that."""
+    reaches one replica only, ends well while a replica has not taken it or has no such
+    user, or cannot run again after that."""
     events: list[Any] = []
     _deployment(monkeypatch, _FencePG(events), entries=_TWO_SERVERS)
-    ch = _UserCH(events, {"a": dict(_NONE), "b": dict(_NONE)}, "c")
-    ch.stuck = {"b"}
+    ch = _UserCH(events, {"a": dict(_NONE), "b": None}, "c")
     fenced = mover.Fence("u", _HOSTS)
+    with pytest.raises(mover.Refused, match="host list on b is not the one the fence recorded"):
+        await mover.lift(ch, fenced, "c")
+    ch.servers["b"] = dict(_NONE)
+    ch.stuck = {"b"}
     with pytest.raises(mover.Refused, match="host list on b is not the one the fence recorded"):
         await mover.lift(ch, fenced, "c")
     ch.stuck = set()
@@ -827,6 +878,19 @@ def test_the_lock_and_the_lift_on_clickhouse(hosts: str) -> None:
     assert _host_lists(create, mover.hosts_statement("u", _NONE, "")) == _NONE
     lifted = [create, mover.hosts_statement("u", _NONE, ""), mover.hosts_statement("u", before, "")]
     assert _host_lists(*lifted) == before
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_the_read_of_the_host_lists_tells_a_server_without_the_user_on_clickhouse() -> None:
+    """Fails when the read of where a user may connect from answers, for a server without
+    the user, the lists of one that may connect from no host: the check after the fence's
+    lock would take a server that has no such user for one where the lock holds."""
+    ch = clickhouse_local.LocalCH("CREATE USER u HOST IP '10.0.0.0/8'")
+    assert list((await mover._host_lists(ch, "", "u")).values()) == [
+        {**_NONE, "host_ip": ("10.0.0.0/8",)}
+    ]
+    assert list((await mover._host_lists(ch, "", "v")).values()) == [None]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")

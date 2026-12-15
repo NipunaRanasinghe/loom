@@ -13,8 +13,10 @@ import pytest
 
 import server.core.ch as ch_mod
 from server.core import ch_writes
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.memory.store import refusals
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
 
 async def test_query_all_keeps_its_statement_settings_through_the_driver(monkeypatch):
@@ -214,3 +216,55 @@ async def test_memory_insert_sends_the_view_setting(monkeypatch: pytest.MonkeyPa
     await M.insert_embedding_rows([vector], ch=ch)
     assert ch.sent == [("loom.memory_embeddings", ch_writes.committed_insert_settings())]
     assert VIEW_SETTING not in ch_writes.committed_insert_settings()
+
+
+class _Replicas:
+    """A ClickHouse whose `system.replicas` row for the table asked about counts `total`
+    replicas; None: it holds no row, as for a table that is not replicated."""
+
+    def __init__(self, total: int | None) -> None:
+        self.total = total
+        self.asked: list[tuple[str, Any]] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self.asked.append((sql, params))
+        return None if self.total is None else {"total_replicas": self.total}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("total", "quorum"),
+    [(1, 1), (2, "auto"), (3, "auto"), (None, "auto")],
+    ids=["one replica", "two", "three", "no row"],
+)
+async def test_a_quorum_insert_waits_for_the_one_replica_of_a_table_that_has_one(
+    monkeypatch: pytest.MonkeyPatch, total: int | None, quorum: Any
+) -> None:
+    """Fails when an insert into a table with one replica asks for `insert_quorum = 'auto'`,
+    which waits out `insert_quorum_timeout` there and fails, one into a table with several
+    asks for less than a majority, or the count is read for another table than the one
+    named, outside the configured database or under a profile's read limits."""
+    monkeypatch.setattr(settings, "ch_database", "prod")
+    ch = _Replicas(total)
+    assert await ch_writes.quorum_insert_settings(ch, "loom.storage_authority") == {
+        **ch_writes.committed_insert_settings(),
+        "insert_quorum": quorum,
+        "insert_quorum_parallel": 0,
+    }
+    assert ch.asked == [
+        (
+            "SELECT total_replicas FROM system.replicas WHERE database = {d:String} "
+            f"AND table = {{t:String}} SETTINGS {WHOLE_SETTINGS}",
+            {"d": "prod", "t": "storage_authority"},
+        )
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_the_replica_count_runs_on_clickhouse() -> None:
+    """Fails when ClickHouse refuses the count's statement or its parameters: every quorum
+    insert would fail before it is sent. clickhouse-local replicates no table, so it holds
+    no row and the quorum is `'auto'`."""
+    written = await ch_writes.quorum_insert_settings(LocalCH(), "loom.storage_authority")
+    assert written["insert_quorum"] == "auto"

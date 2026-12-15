@@ -767,12 +767,18 @@ async def test_a_process_without_the_copys_postgres_fails_the_step(
 
 
 class _MarkerCH:
-    def __init__(self, n: int) -> None:
-        self.n = n
+    """A ClickHouse marking `n` copies, whose marker table has `replicas` replicas."""
+
+    def __init__(self, n: int, replicas: int = 2) -> None:
+        self.n, self.replicas = n, replicas
         self.asked = 0
         self.inserted: list[Any] = []
+        self.counted: list[Any] = []  # the parameters of each count of the replicas
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        if "FROM system.replicas" in sql:
+            self.counted.append(params)
+            return {"total_replicas": self.replicas}
         self.asked += 1
         # Every copy it names, however many first passes raced.
         assert sql.startswith(
@@ -819,15 +825,23 @@ async def test_the_marker_counts_only_under_the_clickhouse_authority(
 
 
 @pytest.mark.asyncio
-async def test_the_marker_is_written_with_a_quorum() -> None:
-    """Fails when the marker is written so that a sequentially consistent read on
-    another replica can miss it."""
-    ch = _MarkerCH(0)
+@pytest.mark.parametrize(("replicas", "quorum"), [(1, 1), (2, "auto")])
+async def test_the_marker_is_written_with_a_quorum(replicas: int, quorum: Any) -> None:
+    """Fails when the marker is written so that a sequentially consistent read on another
+    replica can miss it, or with `insert_quorum = 'auto'` on a table with one replica, which
+    fails once `insert_quorum_timeout` passes (`quorum_insert_settings`)."""
+    ch = _MarkerCH(0, replicas)
     await authority_copy.mark(ch, COPY)
     [(table, rows, written)] = ch.inserted
     assert table == authority_copy.MARKER
     assert rows == [{"deployment_id": DEPLOYMENT, "copy_id": COPY.copy_id}]
-    assert written == {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+    assert written == {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_quorum": quorum,
+        "insert_quorum_parallel": 0,
+    }
+    assert ch.counted == [{"d": "loom", "t": "authority_copy"}]
 
 
 def _no_marker(monkeypatch: pytest.MonkeyPatch) -> None:

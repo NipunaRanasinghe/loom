@@ -21,7 +21,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.core import pg
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code
-from server.core.ch_writes import committed_insert_settings
+from server.core.ch_writes import committed_insert_settings, quorum_insert_settings
 from server.core.error_summary import error_summary
 from server.core.pg import AuthorityMismatch
 from server.settings import settings
@@ -217,10 +217,12 @@ async def write_ch_record(
 ) -> None:
     """Record `authority` in ClickHouse at `epoch`: the highest epoch is the record.
     `quorum`: the insert lands on a majority of the replicas before it returns, so a
-    sequentially consistent read on any replica sees it (the mover's freeze and thaw)."""
-    write = committed_insert_settings()
+    sequentially consistent read on any replica sees it (the mover's freeze and thaw,
+    `quorum_insert_settings`)."""
     if quorum:
-        write |= {"insert_quorum": "auto", "insert_quorum_parallel": 0}
+        write = await quorum_insert_settings(ch, "loom.storage_authority")
+    else:
+        write = committed_insert_settings()
     await ch.insert(
         "loom.storage_authority",
         [{"authority": authority, "epoch": epoch, "deployment_id": deployment_id}],
