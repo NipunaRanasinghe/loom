@@ -1838,11 +1838,11 @@ def _changed_counts(passes: Mapping[str, Pass], unstorable: set[Scope]) -> dict[
 async def _settle_parts(passes: Mapping[str, Pass], left: Set[tuple[str, str]]) -> None:
     """Record the part set each recomputed partition was read at, so the next pass skips the
     partitions nothing changed in since, but those in `left`, where a unit the pass left for
-    the next one holds rows or a mover row: its rows there may be recorded by no mover row,
-    by a pending or forgotten one, or by an older copy's fingerprint, and the next pass must
-    read them again. One org at a time, under its lock, as a removal from the copy (an
-    erasure's, a redaction's, a privacy purge's or an org deletion's) marks the same rows:
-    without it the two can deadlock."""
+    the next one holds rows or a mover row: its rows there may be held by no mover row or
+    under an older copy's verified fingerprint, which a recorded part set would let the next
+    pass skip. One org at a time, under its lock, as a removal from the copy (an erasure's,
+    a redaction's, a privacy purge's or an org deletion's) marks the same rows: without it
+    the two can deadlock."""
     read = [
         (t, partition, parts)
         for t, p in passes.items()
@@ -2008,7 +2008,8 @@ async def precopy(
                 changed=_changed_counts(passes, unstorable), unstorable_orgs=len(unstorable)
             )
             copying = time.monotonic()
-            # The partitions of the units left for the next pass, whose part sets it keeps.
+            # The partitions of the units left for the next pass, whose part sets it does not
+            # record.
             left: set[tuple[str, str]] = set()
             for scope in sorted(scopes):
                 try:

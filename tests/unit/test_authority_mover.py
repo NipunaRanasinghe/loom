@@ -1660,11 +1660,11 @@ async def test_recording_part_sets_takes_each_org_s_lock_first(
     events.clear()
     await mover._settle_parts({"memory": mover.Pass()}, set())
     assert events == []
-    # A partition a unit left for the next pass holds rows in keeps its part set.
+    # A partition a unit left for the next pass holds rows in gets no part set recorded.
     await mover._settle_parts(passes, {("memory_versions", "202601")})
-    kept = (["memory", "memory_versions"], ["202601", "202602"])
-    assert events[0] == ("pg", "orgs", kept)
-    assert events[3] == ("pg", update, ("a", *kept, ["p1", "p3"]))
+    recorded = (["memory", "memory_versions"], ["202601", "202602"])
+    assert events[0] == ("pg", "orgs", recorded)
+    assert events[3] == ("pg", update, ("a", *recorded, ["p1", "p3"]))
     events.clear()
     await mover._settle_parts(
         passes,
@@ -2267,7 +2267,7 @@ def test_a_pass_refuses_scopes_postgres_cannot_store_before_any_copy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_pass_leaves_a_deferred_scope_and_keeps_its_partitions_part_sets(
+async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set_of_its_partitions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass waits on mutations after it read the fingerprints, stops at a

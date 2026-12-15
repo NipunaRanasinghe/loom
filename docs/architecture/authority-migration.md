@@ -235,10 +235,10 @@ pending fingerprints; a scope that verifies promotes them. A pass that stops at 
 leaves the scope's rows pending, which no fingerprint matches, so the next pass copies the
 scope again. A pass records each recomputed partition's part set at its end, except where a
 unit it left for the next pass, a scope or an org's refusals, holds rows or a mover row: its
-rows there may be recorded by no mover row, by a pending or forgotten one, or by an older
-copy's fingerprint, and the next pass must read those partitions again. One pass runs at a
-time: a pass holds a Postgres advisory lock and a second one refuses, as does a first pass
-binding Postgres while another one binds it.
+rows there may be held by no mover row or under an older copy's verified fingerprint, which
+a recorded part set would let the next pass skip. One pass runs at a time: a pass holds a
+Postgres advisory lock and a second one refuses, as does a first pass binding Postgres while
+another one binds it.
 
 **An erasure, a redaction, a privacy purge or an org's deletion during the pre-copy.** The
 first pass draws a copy id, which the Postgres keeps in `loom.authority_mover_copy`, and

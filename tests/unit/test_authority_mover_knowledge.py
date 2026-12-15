@@ -759,7 +759,7 @@ async def test_a_refusal_copy_meeting_a_mutation_under_its_lock_is_deferred_havi
 
 
 @pytest.mark.asyncio
-async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_keeps_its_part_sets(
+async def test_a_pass_leaves_an_org_whose_refusal_copy_is_deferred_and_records_none_of_its_part_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass stops at an org whose refusal copy was deferred, records the part

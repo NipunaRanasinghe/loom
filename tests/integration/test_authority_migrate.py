@@ -1109,7 +1109,7 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
     monkeypatch.setattr(mover, "verify_scope", removal_first)
     report = await _pass(stores)
     assert removed[0] > 0 and report.deferred == 1
-    # The pass keeps the part sets of the scope's partitions, which the next pass reads
+    # The pass records no part set of the scope's partitions, which the next pass reads
     # again.
     mover_rows = await pg.fetch(
         "SELECT fingerprint, parts FROM loom.authority_mover_scopes "

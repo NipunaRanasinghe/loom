@@ -884,7 +884,6 @@ async def test_residue_without_a_pre_copy_counts_none(
     assert calls == [("marker", ch)]
 
 
-@pytest.mark.asyncio
 async def test_residue_of_no_address_reads_no_marker(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
