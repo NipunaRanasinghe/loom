@@ -902,9 +902,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    again, so a copy longer than the budget still ends, after a restart. To copy with no
    probe and no restart, run the new build's `loom migrate` with the new build's settings
    before the start: it applies the migrations and makes the copy, and leaves the boot
-   nothing to copy. Until the service-account tokens, bots and token revocations are copied,
-   a command that reads or writes them refuses and names `loom migrate`, rather than miss a
-   row not yet copied.
+   nothing to copy. Until the service-account tokens, bots, token revocations and SCIM users
+   are copied, a command that reads or writes them refuses and names `loom migrate`, rather
+   than miss a row not yet copied.
 
    The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
    them on ClickHouse before the stop to size the startup budget:
@@ -917,7 +917,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
    seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
    several times that on disks under load. Once Postgres holds them the boot drops their
-   ClickHouse partition, so they are not left there.
+   ClickHouse partition, so they are not left there. The SCIM users are copied whole,
+   deactivated and deleted ones too: 200,000 took 8 seconds on the same stores.
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
