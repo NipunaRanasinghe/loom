@@ -125,6 +125,7 @@ _WAIT_S = 60.0  # not a setting: the pass a ClickHouse-only batch waits
 _STOPPED = (
     f"the apply stopped {_ATTEMPTS} times before it ended (its lease lost or its process stopped)"
 )
+_NO_WORK = "the org takes no work on this cell"
 
 
 @dataclass
@@ -167,9 +168,11 @@ async def _run(result: CodePathsApplyResult) -> None:
     repo = CodeRepo()
     seen: set[tuple[str, str]] = set()
     refused = await org_registry.work_refused()
-    if refused is not None and pg.enabled():
+    if refused is None:
+        pass  # the cell gate is shut: nothing is taken
+    elif pg.enabled():
         await _run_jobs(result, refused, stop_after)
-    elif refused is not None:  # None: the cell gate is shut, and nothing is taken
+    else:
         async with contextlib.aclosing(_listed(repo, refused)) as listed:
             async for pair in listed:
                 if time.monotonic() >= stop_after:
@@ -465,6 +468,9 @@ async def _run_job(
     pass_context.set_namespace(job.namespace)
     set_worker_identity("code_paths_apply", org=job.org, namespace=job.namespace)
     if job.attempts - int(job.payload.get("handed_back") or 0) > _ATTEMPTS:
+        if not org_registry.takes_work(job.org, refused):
+            await _end(job, _End("back", _NO_WORK))  # failed once its org takes work again
+            return
         result.batches_failed += 1
         await _end(job, _End("failed", caller_text(ValidationError(_STOPPED))))
         return
@@ -497,28 +503,35 @@ async def _settle(
     entry that cannot be read, held model calls, a fleet that does not take shipments
     (for a batch not taken yet) and an org that takes no work hand the job back; a
     namespace with no externally indexed entry and a batch a later one has overtaken
-    fail it. An error outside the apply hands the job back, as a visit's leaves its
-    namespace's batches as they are."""
+    fail it. Whether the org takes work is asked first, and again right before the job
+    is failed or applied, as a visit asks it once a batch is read: an org suspended
+    meanwhile has its job handed back, not failed. An error outside the apply hands the
+    job back, as a visit's leaves its namespace's batches as they are."""
     job = held.job
     org, ns = job.org, job.namespace
     try:
+        if not org_registry.takes_work(org, refused):
+            return _End("back", _NO_WORK)
         if await erasing.being_erased(org, ns):
             return _End("back", "the namespace is being erased")
         cfg, known = await _entry_now(org, ns)
         if cfg is None:
-            if known and await _fleet_takes(result):
-                result.batches_failed += 1
-                return _End("failed", _UNOWNED)
-            return _End("back", "the entry was not read, or the fleet takes no shipment yet")
+            if not known or not await _fleet_takes(result):
+                return _End("back", "the entry was not read, or the fleet takes no shipment yet")
+            if not org_registry.takes_work(org, refused):
+                return _End("back", _NO_WORK)
+            result.batches_failed += 1
+            return _End("failed", _UNOWNED)
         if await customer.switched_off(org):
             return _End("back", "the org's model calls are switched off")
         if "cursor" not in job.payload and not await _fleet_takes(result):
             return _End("back", "not every replica takes a shipped index yet")
-        if await pg_paths_jobs.overtaken(job):
+        overtaken = await pg_paths_jobs.overtaken(job)
+        if not org_registry.takes_work(org, refused):
+            return _End("back", _NO_WORK)
+        if overtaken:
             result.batches_failed += 1
             return _End("failed", _OVERTAKEN)
-        if not org_registry.takes_work(org, refused):
-            return _End("back", "the org takes no work on this cell")
         await ensure_registered(cfg)
         store = pg_paths_jobs.JobBatches(held, _LEASE_S)
         counters: dict[str, int] = {}

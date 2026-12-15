@@ -424,18 +424,18 @@ them:
   so it never meets a `code_scip` job of the same batch id, with the namespace as its serial
   and fairness keys. Its payload holds the batch's fields, its counts and, once a run has
   taken the batch, the apply's cursor, at a fixed size; its header, up to a few hundred KB,
-  is a row of `job_headers (org, job_id)` written once by the start, and each recorded part a
-  `job_part_hashes` row; both cascade with the job. A start holds the namespace's
+  is a row of `job_headers (org, job_id)` written once by the start, and each recorded part
+  a `job_part_hashes` row; both cascade with the job. A start holds the namespace's
   transaction-scoped advisory lock in the transaction that creates the job at
   `clock_timestamp()`, so a namespace's jobs are ordered as they were started, with no
-  lease. A part is taken as a compiler-tier part is: the upload lease (`fenced_until`)
-  under the job's row lock, the erasure ledger asked again under it, the part stored in the
-  bucket under the job's own prefix or in ClickHouse `code_paths_parts`, then recorded under
-  the row lock, where a part of a batch the apply has taken, or started more than six days
-  ago, is refused. The claim takes a namespace's oldest created due job; the run writes each
-  ClickHouse insert under its lease renewed for it, saves the cursor in the payload under its
-  token after each round, and hands the job back at its cursor at the pass's budget or at a
-  wait, raising `handed_back`, so only runs that stop without ending count toward the
+  lease. A part is taken as a compiler-tier part is: the upload lease (`fenced_until`) under
+  the job's row lock, the erasure ledger asked again under it, the part stored in the bucket
+  under the job's own prefix or in ClickHouse `code_paths_parts`, then recorded under the
+  row lock, where a part of a batch the apply has taken, or started more than six days ago,
+  is refused. The claim takes a namespace's oldest created due job; the run writes each
+  ClickHouse insert under its lease renewed for it, saves the cursor in the payload under
+  its token after each round, and hands the job back at its cursor at the pass's budget or
+  at a wait, raising `handed_back`, so only runs that stop without ending count toward the
   three that fail it. `code_pg_retention_sweep` deletes the jobs 30 days after their
   enqueue, a job counting its header row and hash rows toward the statement's bound, and
   then the prefix each deleted bucket job recorded. Under the ClickHouse authority the

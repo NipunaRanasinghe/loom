@@ -498,6 +498,69 @@ async def test_a_job_whose_runs_stopped_three_times_is_failed(env: SimpleNamespa
     assert status.error == f"VALIDATION_FAILED: {worker._STOPPED}"
 
 
+@pytest.mark.parametrize("call", ["renew", "save"])
+async def test_a_run_postgres_does_not_answer_hands_the_job_back(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    # A failover or a busy pool during a renewal before a write, or a round's save, is not
+    # the batch's fault: the job is handed back at its cursor, and applies on its next run.
+    batch = _id(45)
+    await _ship(batch, _records(2))
+    real = getattr(jobs, call)
+    failed: list[str] = []
+
+    async def once_unanswered(*args: Any, **kwargs: Any) -> Any:
+        if not failed:
+            failed.append(call)
+            raise pg.PostgresUnavailableError("probe: failover")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, call, once_unanswered)
+    result = await _pass(env)
+    assert failed == [call] and result.batches_failed == 0
+    job = await _job(batch)
+    assert (job["state"], job["payload"]["handed_back"]) == ("ready", 1)
+    assert (await _status(batch)).status == "pending"
+    await _due_now(batch)
+    assert (await _pass(env)).batches_applied == 1
+
+
+@pytest.mark.parametrize("case", ["unowned", "overtaken", "stopped"])
+async def test_an_org_suspended_after_the_claim_has_its_job_handed_back_not_failed(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    batch, later = _id(46), _id(47)
+    if case == "overtaken":
+        head, payloads = _shipment(_records(30), part_chars=256)
+        await _upload(batch, 0, head, payloads)  # a part short
+        await _ship(later, _records(2))
+        assert (await _pass(env)).batches_applied == 1
+        for seq in range(1, len(payloads)):
+            await _upload(batch, seq, head, payloads)
+    else:
+        await _ship(batch, _records(2))
+    if case == "unowned":  # the entry is indexed here now
+        local = [{"org": ORG, "namespace": NS, "repo": "acme/x"}]
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps(local))
+    if case == "stopped":
+        await pg.execute("UPDATE loom.jobs SET attempts = 3 WHERE id = $1", _job_id(batch))
+    # the org takes work when the run starts (not at all for "stopped") and is suspended
+    # once the run has read what it would fail the job for
+    asked: list[bool] = []
+
+    def takes_work(org: str, refused: Any) -> bool:
+        asked.append(len(asked) < (0 if case == "stopped" else 1))
+        return asked[-1]
+
+    monkeypatch.setattr(org_registry, "takes_work", takes_work)
+    result = await _pass(env)
+    expected = [False] if case == "stopped" else [True, False]
+    assert result.batches_failed == 0 and asked[: len(expected)] == expected
+    job = await _job(batch)
+    assert job["state"] == "ready" and job["last_error"] == worker._NO_WORK
+    assert (await _status(batch)).status == "pending"
+
+
 async def test_an_overtaken_batch_is_failed(env: SimpleNamespace) -> None:
     older, younger = _id(25), _id(26)
     head, payloads = _shipment(_records(30), part_chars=256)

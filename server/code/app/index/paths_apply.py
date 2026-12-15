@@ -73,7 +73,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index import CodeRepo, build_row
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
-from server.core import jobs, leases
+from server.core import jobs, leases, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_errors import is_transient_network_error
@@ -94,9 +94,10 @@ _PARTS_PER_READ = 4
 # A round of paths when `code_ingest_round_files` is 0 (the batched reads off).
 _DEFAULT_ROUND = 25
 # States of the backend that clear on their own (down, past a statement's deadline, out
-# of connections) and a lost lease: the batch stays pending and the next pass continues
-# at its cursor.
-_CLEARS = (*BACKEND_NOT_NOW, leases.LeaseLost)
+# of connections), Postgres not answering a job's renewal or save under the Postgres
+# authority, and a lost lease: the batch stays pending and the next pass continues at its
+# cursor.
+_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"

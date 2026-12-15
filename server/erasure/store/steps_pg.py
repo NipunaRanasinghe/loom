@@ -800,7 +800,7 @@ async def _refuse_parts_elsewhere(org: str, namespaces: list[str]) -> None:
     elsewhere = await pg.fetchval(_PARTS_ELSEWHERE, org, namespaces, root)
     if elsewhere:
         raise RuntimeError(
-            f"{elsewhere} compiler-tier upload job(s) of this scope keep parts outside "
+            f"{elsewhere} upload job(s) of this scope (code_scip, code_paths) keep parts outside "
             "LOOM_DOCUMENT_S3_BUCKET and LOOM_DOCUMENT_S3_PREFIX"
         )
 
