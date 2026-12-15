@@ -475,7 +475,8 @@ async def _ingest_job(
     check = _part_check(batch_id, seq, payload_hash, header)
     parts_at = None
     if header is not None and settings.document_object_store == "s3":
-        parts_at = scip_objects.new_placement(org, ns)  # refused here when its keys do not fit
+        # refused here when the key of its last possible part does not fit
+        parts_at = scip_objects.new_placement(org, ns, path_snapshot.MAX_PARTS)
     started = time.monotonic()
     begun = await pg_paths_jobs.begin_part(org, ns, batch_id, seq, header, check, parts_at=parts_at)
     if begun is None:

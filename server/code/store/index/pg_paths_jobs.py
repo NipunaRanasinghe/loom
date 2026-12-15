@@ -359,7 +359,8 @@ async def hand_back(job: jobs.Job, reason: str, *, delay_s: float) -> None:
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete the jobs enqueued more than the retention ago, as `pg_scip_jobs.sweep` does,
     a job counting itself, its header row and its hash rows."""
-    return await pg_scip_jobs.sweep_uploads(KIND, _KEEP_S, 2, limit, after)
+    own_rows = 2  # the job and its header row
+    return await pg_scip_jobs.sweep_uploads(KIND, _KEEP_S, limit, after, own_rows=own_rows)
 
 
 async def due_age(after: datetime | None) -> float:

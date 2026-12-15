@@ -499,14 +499,10 @@ async def _settle(
     held: jobs.Held, refused: list[str], result: CodePathsApplyResult, stop_after: float
 ) -> _End:
     """What a run does with its job: the checks a namespace's visit makes, in their order,
-    then the apply (`apply_batch`) through the job's store. A namespace being erased, an
-    entry that cannot be read, held model calls, a fleet that does not take shipments
-    (for a batch not taken yet) and an org that takes no work hand the job back; a
-    namespace with no externally indexed entry and a batch a later one has overtaken
-    fail it. Whether the org takes work is asked first, and again right before the job
-    is failed or applied, as a visit asks it once a batch is read: an org suspended
-    meanwhile has its job handed back, not failed. An error outside the apply hands the
-    job back, as a visit's leaves its namespace's batches as they are."""
+    then the apply (`apply_batch`) through the job's store. Whether the org takes work is
+    asked again right before a failure or the apply, so a suspended org's job is handed
+    back rather than failed. An error outside the apply hands the job back too, as a visit
+    leaves its namespace's batches as they are."""
     job = held.job
     org, ns = job.org, job.namespace
     try:

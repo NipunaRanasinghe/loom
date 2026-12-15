@@ -444,7 +444,7 @@ async def _ingest_job(
         raise _over_cap(cap)  # before the job exists: no batch could take this part
     parts_at = None
     if settings.document_object_store == "s3":  # refused here when its keys would not fit
-        parts_at = scip_objects.new_placement(org, ns)
+        parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     started = time.monotonic()
     job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
     if job is None:

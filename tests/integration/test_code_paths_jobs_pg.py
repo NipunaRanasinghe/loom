@@ -5,9 +5,10 @@ written once beside it, each part recorded under the job's upload lease with no 
 store; the apply claims the namespace's oldest due job, writes each round under its
 renewed lease, saves its cursor in the job, hands the job back at the budget or at a
 wait, and fails it when overtaken or lost three times; the status, the retention sweep,
-the org deletion, the bucket placement beside a `code_scip` job of the same batch id,
-and an erasure's fence (server/code/store/index/pg_paths_jobs.py,
-server/code/app/paths_ingest.py, server/code/workers/paths_apply.py)."""
+the org deletion, the bucket placement, sized for a shipment's last part, beside a
+`code_scip` job of the same batch id, and an erasure's fence
+(server/code/store/index/pg_paths_jobs.py, server/code/app/paths_ingest.py,
+server/code/workers/paths_apply.py)."""
 
 from __future__ import annotations
 
@@ -727,3 +728,29 @@ async def test_in_the_bucket_each_kind_keeps_its_own_prefix_through_the_others_r
     assert sum(k.startswith(paths_prefix) for k in keys) == 1
     assert (await _pass(env)).batches_applied == 1  # read from its objects
     assert len(env.store.live("code_files", ORG, NS)) == 2
+
+
+async def test_a_bucket_placement_is_sized_for_a_shipments_last_possible_part(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shipment may have more parts than a compiler-tier upload, so a prefix whose keys
+    fit the compiler tier's bound can still be refused for a shipment, before its job."""
+    monkeypatch.setattr(object_store, "_client", lambda: FakeS3())
+    monkeypatch.setattr(settings, "document_s3_bucket", "parts")
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(scip_ingest, "CodeRepo", lambda: object())
+    # pad the prefix so the compiler tier's last part has a key of exactly 1024 bytes
+    base = len(object_store.new_scip_placement(ORG, NS, 0).key)
+    room = 1024 - 32 - base - len(f"{settings.code_scip_max_parts - 1}-")
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals" + "x" * room)
+    batch = _id(60)
+    await scip_ingest.handle_code_scip_ingest(
+        CodeScipIngestInput(
+            org=ORG, namespace=NS, batch_id=batch, seq=0, total_parts=1, commit_sha=A, payload="{}"
+        )
+    )
+    assert await _job(batch, "code_scip") is not None
+    with pytest.raises(ValidationError, match="too long"):
+        await _ship(batch, _records(1))
+    assert await _job(batch) is None

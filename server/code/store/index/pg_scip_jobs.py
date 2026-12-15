@@ -313,11 +313,11 @@ async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | Non
     """Delete the jobs enqueued more than the retention ago, oldest first from `after`,
     with their hash rows by the cascade (`sweep_uploads`): a job counts itself and its hash
     rows."""
-    return await sweep_uploads(KIND, _KEEP_S, 1, limit, after)
+    return await sweep_uploads(KIND, _KEEP_S, limit, after, own_rows=1)  # the job
 
 
 async def sweep_uploads(
-    kind: str, keep_s: float, own_rows: int, limit: int, after: datetime | None
+    kind: str, keep_s: float, limit: int, after: datetime | None, *, own_rows: int
 ) -> tuple[int, datetime | None]:
     """Delete the jobs of an upload kind enqueued more than `keep_s` ago, oldest first
     from `after`, with their rows by the cascade, in one statement that stops taking jobs

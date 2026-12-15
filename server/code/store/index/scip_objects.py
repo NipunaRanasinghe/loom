@@ -20,15 +20,14 @@ from collections.abc import Iterable, Mapping
 from uuid import UUID, uuid4
 
 from server.core import object_store, pg
-from server.settings import settings
 
 
-def new_placement(org: str, namespace: str) -> str:
+def new_placement(org: str, namespace: str, max_parts: int) -> str:
     """The prefix a new job of the namespace keeps its parts under, as a location
     (`parts_at`). Refused before the job exists when the names leave no room in an object
-    key for a part's seq and put id."""
-    max_seq = settings.code_scip_max_parts - 1
-    return object_store.new_scip_placement(org, namespace, max_seq).uri()
+    key for the seq of the job's last possible part and a put id: `max_parts` is the bound
+    of the job's kind."""
+    return object_store.new_scip_placement(org, namespace, max_parts - 1).uri()
 
 
 async def put(

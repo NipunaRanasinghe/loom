@@ -187,7 +187,7 @@ async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
     namespace's, go whole."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     org, ns = unique_org("objstore-scip"), "code"
-    parts_at = scip_objects.new_placement(org, ns)
+    parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     payload = '{"part": 0}'
     digest = hashlib.sha256(payload.encode()).hexdigest()
     puts = [
@@ -207,7 +207,7 @@ async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
         assert not await object_store.put_by(late, payload.encode(), digest, lease, landed_by)
     assert len(_keys(s3, prefix)) == 2
 
-    other = scip_objects.new_placement(org, ns)
+    other = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     await scip_objects.put(other, 0, payload, digest, ends_at=time.monotonic() + 60)
     await scip_objects.delete_job_parts([parts_at])
     assert _keys(s3, prefix) == []
