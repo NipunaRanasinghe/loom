@@ -2739,7 +2739,7 @@ full stop covers it.
      `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
      the scan does not list. N-1 reads neither table, nor the fence's columns that Postgres
-     migration `052_authority_mover_fence.sql` adds to `loom.authority_mover_copy`, all
+     migration `053_authority_mover_fence.sql` adds to `loom.authority_mover_copy`, all
      nullable; the mover reads the row as a whole (`to_jsonb`), so a copy a pass left before
      them reads as unfenced. A document head the mover copies records no chunks
      (`chunks_revision` and `chunks_version` NULL) until its next write that inserts chunks,
