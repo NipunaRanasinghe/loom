@@ -15,6 +15,7 @@ from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.ch_writes import committed_insert_settings
+from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client
 
 # The rebuild's twin, named as server/core/schema/table_rebuild.py names its twins.
@@ -23,6 +24,7 @@ TWIN_SUFFIX = "_rebuild"
 _COPY_COLUMNS = (
     "org, namespace, thread_id, agent, title, metadata, run_id, user_id, created_at, updated_at"
 )
+_KEY = ("org", "namespace", "thread_id")
 
 
 async def live_threads(
@@ -99,19 +101,20 @@ async def copy_page(
 ) -> list[dict[str, Any]]:
     """Up to `limit` live thread rows past `after` in (org, namespace, thread_id) order, each
     its newest version: a page of the copy into the heads. A thread created again has
-    versions in more than one `created_at` partition, so FINAL merges across them."""
+    versions in more than one `created_at` partition, so FINAL merges across them. The
+    key bound is written column by column, so the primary index reads only the range past
+    it (`server.core.key_range`)."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
             SELECT {_COPY_COLUMNS} FROM loom.conversation_threads FINAL
-            WHERE (org, namespace, thread_id) > ({{o:String}}, {{n:String}}, {{t:String}})
-              AND tombstoned_at IS NULL
+            WHERE {after_key_sql(_KEY, ("String",) * 3)} AND tombstoned_at IS NULL
             ORDER BY org, namespace, thread_id
             LIMIT {{lim:UInt32}}
             SETTINGS do_not_merge_across_partitions_select_final = 0
             """,
-            params={"o": after[0], "n": after[1], "t": after[2], "lim": limit},
+            params={"lim": limit, **after_key_params(after)},
         )
 
 

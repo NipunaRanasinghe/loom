@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -22,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import ch, pg
+from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
 from server.knowledge.api.models_conversations import ConversationUpdateInput
 from server.knowledge.app import (
@@ -287,6 +290,9 @@ async def test_the_copy_takes_each_live_row_once_and_leaves_what_postgres_cannot
         _ch_row(org, "t4", tombstoned_at=at),
         _ch_row(org, "t5", metadata='{"k": "a\x00b"}'),
         _ch_row(org, "t6", user_id="u\x00"),
+        # A key past the btree entry limit, the last row of its page: no row of the page
+        # is lost and the walk goes past it.
+        _ch_row(org, "t6" + secrets.token_urlsafe(2880)),
         # Created again: the newer version sits in another month's partition.
         _ch_row(org, "t7", title="old"),
         _ch_row(
@@ -300,7 +306,7 @@ async def test_the_copy_takes_each_live_row_once_and_leaves_what_postgres_cannot
     monkeypatch.setattr(threads_boot, "PAGE_ROWS", 2)
     await _walk_from(org)
     copied = await threads_boot.copy_at_boot(ch.get_client())
-    assert copied.skipped >= 2 and await pg_threads.copy_ended()
+    assert copied.skipped >= 3 and await pg_threads.copy_ended()
     heads = await _heads(org)
     aware = at.replace(tzinfo=UTC)
     assert heads["t1"] == ("a", "a title", "{}", "-", "u", aware, aware, True)
@@ -334,6 +340,51 @@ async def test_a_copy_cut_short_goes_on_from_its_position(
     assert 0 < len(await _heads(org)) < 5 and not await pg_threads.copy_ended()
     await threads_boot.walk(ch.get_client())
     assert sorted(await _heads(org)) == [f"t{i}" for i in range(5)]
+
+
+async def test_a_copy_page_reads_only_the_granules_past_its_key(uncopied: str) -> None:
+    """Fails with the key compared as a tuple, which ClickHouse's primary index does not
+    prune: every page read the whole table."""
+    org = unique_org("threads")
+    client = ch.get_client()
+    await client.execute(
+        "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id) "
+        "SELECT {org:String}, 'n', 'a', concat('t', leftPad(toString(number), 6, '0')) "
+        "FROM numbers(30000)",
+        params={"org": org},
+    )
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Recorder:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append((sql, params))
+            return []
+
+    await thread_turns.copy_page((org, "n", "t029990"), 5, ch=Recorder())  # type: ignore[arg-type]
+    sql, params = sent[0]
+    plan = "\n".join(
+        str(next(iter(r.values())))
+        for r in await client.query_all(f"EXPLAIN indexes = 1 {sql}", params=params)
+    )
+    primary = plan[plan.index("PrimaryKey") :]
+    kept, total = map(int, re.search(r"Granules: (\d+)/(\d+)", primary).groups())  # type: ignore[union-attr]
+    assert kept < total
+
+
+async def test_a_key_at_the_bound_is_stored_and_published_and_one_past_it_is_refused(
+    stores: str,
+) -> None:
+    """Fails without the bound: a longer key raised Postgres's index row size error."""
+    org = unique_org("threads")
+    room = pg_threads._KEY_MAX_BYTES - len(org) - len(json.dumps(["n", "", "u"]))
+    # Random text, which Postgres cannot compress inside the index entry.
+    thread_id = secrets.token_urlsafe(room)[:room]
+    assert not pg_threads.key_too_long(org, "n", thread_id, "u")
+    head = await _create(org, thread_id, title="a title")
+    assert head.projected and len(await _thread_jobs(org)) == 1
+    with pytest.raises(ValidationError) as caught:
+        await _create(org, thread_id + "x", title="a title")
+    assert caught.value.extra["field"] == "thread_id"
 
 
 async def test_processes_booting_together_share_the_walk_without_a_deadlock(
@@ -379,9 +430,16 @@ async def test_a_restarted_walk_takes_clickhouses_newer_version(
     await threads_boot.walk(ch.get_client())
     later = at + timedelta(seconds=5)
     await _ch_rows(_ch_row(org, "t", title="newer", updated_at=later))
-    assert await pg_threads.restart_walk() is False  # ended: nothing restarts
-    await pg.execute("UPDATE loom.threads_backfill SET copied_through = NULL")
-    assert await pg_threads.restart_walk()
+    await pg_threads.restart_walk()
+    assert await pg_threads.copy_ended()  # ended: nothing restarts
+    await pg.execute(
+        "UPDATE loom.threads_backfill SET copied_through = NULL, walk_org = $1, "
+        "walk_namespace = 'n', walk_thread = 't'",
+        org,
+    )
+    await pg_threads.restart_walk()
+    assert await pg.fetchval("SELECT walk_org FROM loom.threads_backfill") == ""
+    await _walk_from(org)
     await threads_boot.walk(ch.get_client())
     assert (await _heads(org))["t"][1] == "newer"
 

@@ -504,6 +504,17 @@ def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
         s.name: pg_sweep._State(widest * 10**6 + 999999, widest, widest) for s in mod.sweeps()
     }
     assert len(pg_sweep.encode(states)) <= pass_context.MAX_CURSOR
+    if worker.startswith("server.knowledge."):
+        # The thread heads' walk keeps its entry in the same cursor, within its room.
+        from server.knowledge.app import thread_retention
+
+        def text(ns: str) -> str:
+            entry = {"ns": [ns, ""], "after": [widest * 10**6, ""], "began": widest}
+            return json.dumps({thread_retention.KEY: entry}, separators=(",", ":"))
+
+        ns = "o" * (thread_retention.ROOM - len(text("")))
+        assert len(text(ns)) == thread_retention.ROOM
+        assert len(pg_sweep.encode(states, json.loads(text(ns)))) <= pass_context.MAX_CURSOR
 
 
 def test_the_loop_module_holds_no_sql() -> None:

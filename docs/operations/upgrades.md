@@ -885,9 +885,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    Above 1,000,000 that boot refuses, naming the command: run the new build's
    `loom knowledge copy-threads` with the deployment's settings first. Cut short, it goes
-   on from where it stopped when run again. With both stores on one host it copied about
-   22,000 rows a second, about 75 minutes per 100,000,000 rows; stores across a network
-   copy slower, so plan the hours into the stop.
+   on from where it stopped when run again. It prints its count after every page, so its
+   first minutes, against the count above, give the hours to plan into the stop. Each
+   page reads only its own key range of ClickHouse's table: with both stores on one host
+   it copied 1,000,000 rows in 34 seconds and read 10,000,000 rows from ClickHouse at
+   about 42,000 rows a second; stores across a network copy slower.
 
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and

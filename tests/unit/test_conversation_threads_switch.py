@@ -153,6 +153,34 @@ async def test_text_postgres_cannot_store_answers_422_before_any_statement(
     assert "\x00" not in str(caught.value)
 
 
+def test_a_key_past_the_bound_cannot_be_stored() -> None:
+    """The bound counts the org's bytes and the dedup key's JSON, which escapes text that
+    is not ASCII."""
+    tail = len(json.dumps(["n", "", "u"]))
+    fits = "t" * (pg_threads._KEY_MAX_BYTES - len("o") - tail)
+    assert not pg_threads.key_too_long("o", "n", fits, "u")
+    assert pg_threads.key_too_long("o", "n", fits + "t", "u")
+    assert pg_threads.key_too_long("o", "n", "\u00e9" * (len(fits) // 6 + 1), "u")
+    row = {c: "-" for c in ("agent", "title", "metadata", "run_id")}
+    row |= {"org": "o", "namespace": "n", "user_id": "u"}
+    assert not pg_threads.holds_unstorable({**row, "thread_id": fits})
+    assert pg_threads.holds_unstorable({**row, "thread_id": fits + "t"})
+
+
+async def test_a_key_postgres_cannot_index_answers_422_before_any_statement(
+    postgres: None, no_postgres: None
+) -> None:
+    """Fails without the bound, where Postgres refuses the index entry with an error the
+    caller cannot act on, and the titler fails on the thread every pass."""
+    long = "t" * pg_threads._KEY_MAX_BYTES
+    fields = {"agent": "a", "title": "x", "metadata": "{}", "user_id": "-"}
+    with pytest.raises(ValidationError) as caught:
+        await pg_threads.create("o", "n", long, run_id="r", **fields)
+    assert caught.value.extra["field"] == "thread_id"
+    with pytest.raises(ValidationError):
+        await pg_threads.add_titled(None, "o", "n", long, created_at=_AT, **fields)
+
+
 async def test_provenance_reads_the_heads_title(
     postgres: None, threads_ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,6 +319,15 @@ async def test_a_thread_with_no_head_is_titled_from_one_users_turns(
     assert "said by -" in head_titler["asked"][0] and "said by u1" in head_titler["asked"][0]
     stored = head_titler["stored"][0]
     assert stored["user"] == "u1" and stored["author"] == "u1" and stored["title"] == "a title"
+
+
+async def test_a_thread_whose_key_postgres_cannot_index_asks_no_model(
+    head_titler: dict[str, Any],
+) -> None:
+    head_titler["turns"] = _turns("u1")
+    row = {**_CANDIDATE, "thread_id": "t" * pg_threads._KEY_MAX_BYTES}
+    assert await titler._make_head_title(row, None, None) is None
+    assert head_titler["asked"] == [] and head_titler["stored"] == []
 
 
 async def test_a_stored_head_is_titled_from_its_own_users_turns(
@@ -599,6 +636,54 @@ async def test_a_namespace_with_no_window_keeps_its_heads(
     assert {(o, n) for o, n, _ in retention["expired"]} == {("a", "x"), ("b", "z")}
 
 
+async def test_with_no_window_anywhere_the_walk_ends_reading_no_head(
+    retention: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk visits every namespace for no deletion."""
+
+    async def warm_only(_ch: Any) -> list[dict[str, Any]]:
+        return [{"org": "a", "namespace": "x", "retention_days": 0, "warm_days": 3}]
+
+    async def no_defaults(_ch: Any) -> dict[str, int]:
+        return {}
+
+    async def no_namespace(_after: Any) -> None:
+        raise AssertionError("visited a namespace")
+
+    monkeypatch.setattr(settings, "retention_conversations_days", 0)
+    monkeypatch.setattr(
+        thread_retention.retention_overrides, "fetch_namespace_overrides", warm_only
+    )
+    monkeypatch.setattr(thread_retention.retention_overrides, "fetch_org_defaults", no_defaults)
+    monkeypatch.setattr(pg_threads, "next_namespace", no_namespace)
+    # Part way through a walk begun when a window was set.
+    begun = '{"thread_heads":{"ns":["a","y"],"after":null,"began":1}}'
+    ctx = pass_context.begin("w", resume_cursor=begun)
+    assert await thread_retention.walk(None, batch=10, until=float("inf")) == (
+        thread_retention.Expired()
+    )
+    assert retention["aged"] == [] and json.loads(ctx.cursor)["thread_heads"]["ns"] is None
+
+
+@pytest.mark.parametrize(
+    ("thread_id", "after"),
+    [("t", "t"), ("t" * 200, ""), ("\u00e9" * 40, "")],
+)
+def test_a_walk_entry_past_its_room_drops_the_thread_id_then_its_place(
+    thread_id: str, after: str
+) -> None:
+    """Fails when the entry fills the cursor past `pass_context.MAX_CURSOR`, which cuts it
+    to text no pass parses: the walk and the sweeps start over."""
+    position = thread_retention._Walk(("o" * 63, "n" * 128), (_AT, thread_id), 253402300799)
+    entry = thread_retention._entry(position)
+    assert entry is not None and entry["after"][1] == after
+    # An org name too long for the time leaves the namespace's place out; one too long
+    # for the namespace saves nothing.
+    entry = thread_retention._entry(thread_retention._Walk(("o" * 110, "n" * 128), (_AT, ""), 1))
+    assert entry is not None and entry["after"] is None
+    assert thread_retention._entry(thread_retention._Walk(("o" * 200, "n" * 128), None, 1)) is None
+
+
 async def test_a_walk_cut_short_resumes_and_keeps_the_sweeps_cursor(
     retention: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -656,9 +741,8 @@ async def test_before_the_copy_ends_the_rebuild_restarts_it_and_leaves_clickhous
     async def not_ended() -> bool:
         return False
 
-    async def restart() -> bool:
+    async def restart() -> None:
         restarted.append(True)
-        return True
 
     monkeypatch.setattr(pg_threads, "copy_ended", not_ended)
     monkeypatch.setattr(pg_threads, "restart_walk", restart)

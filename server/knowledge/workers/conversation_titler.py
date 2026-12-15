@@ -218,6 +218,8 @@ async def _make_head_title(
     turns = await thread_turns.opening_turns(org, namespace, thread_id, limit=_OPENING_TURNS)
     plain, spoken = await _plain_turns(turns)
     user = head.user_id if head is not None else title_user(plain)
+    if pg_threads.key_too_long(org, namespace, thread_id, user):
+        return None  # no head can hold the key: no model call for a title never stored
     kept = [r for r in plain if str(r["user_id"]) in ("-", user)]
     # The live turn the guard asks for: the user's when the title read any of theirs.
     author = user if any(str(r["user_id"]) == user for r in kept) else "-"

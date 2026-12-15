@@ -51,7 +51,7 @@ class ThreadsCopyTooLarge(RuntimeError):
 class Copied:
     pages: int = 0
     rows: int = 0
-    # Rows holding text Postgres cannot store, left in ClickHouse.
+    # Rows Postgres cannot store (`pg_threads.holds_unstorable`), left in ClickHouse.
     skipped: int = 0
 
 
@@ -74,7 +74,7 @@ async def copy_at_boot(ch: Any) -> Copied:
     if copied.rows or copied.skipped:
         log.info(
             "copied %d conversation thread rows into Postgres; %d left in ClickHouse, holding "
-            "text Postgres cannot store",
+            "text or a key Postgres cannot store",
             copied.rows,
             copied.skipped,
         )
@@ -97,7 +97,7 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
                 if after is None:
                     return copied
                 rows = await thread_turns.copy_page(after, PAGE_ROWS, ch=ch)
-                stored = await pg_threads.copy_rows(conn, rows)
+                stored, skipped = await pg_threads.copy_rows(conn, rows)
                 if len(rows) < PAGE_ROWS:
                     await pg_threads.end_walk(conn)
                 else:
@@ -107,7 +107,7 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
                     )
             copied.pages += 1
             copied.rows += stored
-            copied.skipped += sum(1 for r in rows if pg_threads.holds_unstorable(r))
+            copied.skipped += skipped
             if say is not None:
                 say(copied)
             if len(rows) < PAGE_ROWS:

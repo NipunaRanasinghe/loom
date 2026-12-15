@@ -196,7 +196,7 @@ def _cmd_copy_threads(args: argparse.Namespace) -> int:
         )
         print(
             f"the copy has ended: {copied.rows} thread rows copied by this run, {copied.skipped} "
-            "left in ClickHouse holding text Postgres cannot store"
+            "left in ClickHouse holding text or a key Postgres cannot store"
         )
         return 0
 

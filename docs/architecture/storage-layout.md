@@ -647,11 +647,15 @@ message's tombstone and its saved state, to Postgres
   which `conversation_threads.publish` jobs write and the titler's and the undo's scans
   read. The titler commits a title only if the thread still holds a live turn of the
   head's user, read before the commit under the thread locks an erasure's census takes.
-  Under ClickHouse-only the table stays the thread's only row.
+  Under ClickHouse-only the table stays the thread's only row. Postgres refuses an index
+  entry over 2,704 bytes, so a head whose key would pass it (`pg_threads.key_too_long`)
+  is refused like text Postgres cannot store: conversation.create answers 422 and the
+  titler passes the thread over.
   - **The copy.** The boot copies ClickHouse's live thread rows into the heads once
     (`server/knowledge/app/threads_boot.py`), in pages that each lock the
-    `threads_backfill` row, so processes booting together share one walk. Past 1,000,000
-    rows the boot refuses and `loom knowledge copy-threads` runs the walk. An erasure's
+    `threads_backfill` row, so processes booting together share one walk. A row Postgres
+    cannot store stays in ClickHouse and is counted. Past 1,000,000 rows the boot
+    refuses and `loom knowledge copy-threads` runs the walk. An erasure's
     `pg_threads.delete` step refuses until the copy has ended, since a page committed
     between it and the ClickHouse step would copy the erased rows back.
   - **Retention.** A head unchanged for longer than its namespace's conversation

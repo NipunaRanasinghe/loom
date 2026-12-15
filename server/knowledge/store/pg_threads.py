@@ -14,9 +14,10 @@ the head's publication in its own transaction (`publish`), and the delete of an 
 projected head enqueues the removal of its row (`expire`). Each job names the thread's
 namespace and the head's user, so the namespace's and the user's erasure fence it.
 
-Postgres cannot store a NUL character or a lone surrogate. A write refuses such text in
-any column it stores with a ValidationError naming the column, never the value; an update
-or a read by such a key finds no head and sends no statement.
+Postgres cannot store a NUL character or a lone surrogate, nor an index entry over 2,704
+bytes. A write refuses such text in any column it stores, and a key too long for the
+indexes (`key_too_long`), with a ValidationError naming the column, never the value; an
+update or a read by such a key finds no head.
 """
 
 from __future__ import annotations
@@ -115,6 +116,34 @@ def refuse_unstorable(**columns: object) -> None:
             )
 
 
+# A head's widest index entry is its publication's dedup key in `loom.jobs`: the org, the
+# kind and `_dedup_key`. Postgres refuses an entry over 2,704 bytes, so the org and the
+# dedup key together stay within this bound, which leaves room for the kind and the
+# entry's headers.
+_KEY_MAX_BYTES = 2560
+
+
+def _dedup_key(namespace: str, thread_id: str, user_id: str) -> str:
+    """The key a head's publications fold by: ASCII JSON, so its length is its bytes."""
+    return json.dumps([namespace, thread_id, user_id])
+
+
+def key_too_long(org: str, namespace: str, thread_id: str, user_id: str) -> bool:
+    """Whether a head of this key would make an index entry Postgres refuses. The key's
+    text must be storable (`pg.unstorable`)."""
+    return len(org.encode()) + len(_dedup_key(namespace, thread_id, user_id)) > _KEY_MAX_BYTES
+
+
+def _refuse_long_key(org: str, namespace: str, thread_id: str, user_id: str) -> None:
+    """ValidationError (422) for a key `key_too_long` finds."""
+    if key_too_long(org, namespace, thread_id, user_id):
+        raise ValidationError(
+            "thread_id is too long: with the org, namespace and user_id it passes the "
+            f"{_KEY_MAX_BYTES} bytes Postgres can index",
+            field="thread_id",
+        )
+
+
 def _users(user_id: str) -> dict[str, dict[str, Any]]:
     """A job's `users`, which a user's erasure finds it by: none for '-'."""
     return {} if user_id == "-" else {user_id: {}}
@@ -129,7 +158,7 @@ async def publish(conn: Any, head: Head) -> None:
         THREAD_PUBLISH_KIND,
         {"thread_id": head.thread_id, "users": _users(head.user_id)},
         namespace=head.namespace,
-        dedup_key=json.dumps([head.namespace, head.thread_id, head.user_id]),
+        dedup_key=_dedup_key(head.namespace, head.thread_id, head.user_id),
         conn=conn,
     )
 
@@ -157,6 +186,7 @@ async def create(
         run_id=run_id,
         user_id=user_id,
     )
+    _refuse_long_key(org, namespace, thread_id, user_id)
     shown = shows_titler_work(title, metadata)
     async with pg.transaction() as conn:
         head = _head(
@@ -245,6 +275,7 @@ async def add_titled(
         title=title,
         metadata=metadata,
     )
+    _refuse_long_key(org, namespace, thread_id, user_id)
     row = await conn.fetchrow(
         _ADD_TITLED, org, namespace, thread_id, agent, title, metadata, user_id, created_at
     )
@@ -496,8 +527,11 @@ def copied_projected(row: dict[str, Any]) -> bool:
 
 
 def holds_unstorable(row: dict[str, Any]) -> bool:
-    """Whether a copied row holds text Postgres cannot store in any of its text columns."""
-    return any(pg.unstorable(row[c]) for c in _TEXT_COLUMNS)
+    """Whether a copied row holds text Postgres cannot store in any of its text columns, or
+    a key too long for its indexes."""
+    if any(pg.unstorable(row[c]) for c in _TEXT_COLUMNS):
+        return True
+    return key_too_long(row["org"], row["namespace"], row["thread_id"], row["user_id"])
 
 
 async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
@@ -517,13 +551,15 @@ async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
     return row["walk_org"], row["walk_namespace"], row["walk_thread"]
 
 
-async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> int:
+async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
     """Insert ClickHouse's live thread rows as heads in `conn`'s transaction, one
-    statement; a stored head older than its row takes the row's version. A row holding
-    text Postgres cannot store is left out. The rows inserted or updated."""
+    statement; a stored head older than its row takes the row's version. A row Postgres
+    cannot store is left out (`holds_unstorable`). The rows inserted or updated, and the
+    rows left out."""
     kept = [r for r in rows if not holds_unstorable(r)]
+    skipped = len(rows) - len(kept)
     if not kept:
-        return 0
+        return 0, skipped
     columns: list[list[Any]] = [[r[c] for r in kept] for c in _TEXT_COLUMNS]
     columns += [
         [as_aware_utc(r["created_at"]) for r in kept],
@@ -531,7 +567,7 @@ async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> int:
         [copied_projected(r) for r in kept],
     ]
     status: str = await conn.execute(_COPY, *columns)
-    return int(status.split()[-1])
+    return int(status.split()[-1]), skipped
 
 
 async def advance_walk(conn: Any, key: tuple[str, str, str]) -> None:
@@ -557,12 +593,10 @@ async def copy_ended() -> bool:
     return bool(await pg.fetchval("SELECT copied_through IS NOT NULL FROM loom.threads_backfill"))
 
 
-async def restart_walk() -> bool:
-    """Start the copy's walk again from its first key, unless it has ended; whether it
-    restarted."""
-    status: str = await pg.execute(
+async def restart_walk() -> None:
+    """Start the copy's walk again from its first key, unless it has ended."""
+    await pg.execute(
         "INSERT INTO loom.threads_backfill AS b (id) VALUES (true) ON CONFLICT (id) DO UPDATE "
         "SET walk_started = NULL, walk_org = '', walk_namespace = '', walk_thread = '' "
         "WHERE b.copied_through IS NULL"
     )
-    return status.split()[-1] != "0"

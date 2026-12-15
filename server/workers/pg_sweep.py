@@ -161,17 +161,30 @@ def _plan(state: _State, now: int) -> _Walk | None:
     return None
 
 
+# A worker's own step after its sweeps, in what is left of the pass's budget (`until`):
+# it adds the rows it deleted to the run's counts and says whether it stopped part way.
+AfterSweeps = Callable[[SweepRun, float], Awaitable[bool]]
+
+
 async def run_worker(
-    worker: str, tables: Sequence[str], sweeps: Sequence[Sweep], *, database: bool = False
+    worker: str,
+    tables: Sequence[str],
+    sweeps: Sequence[Sweep],
+    *,
+    database: bool = False,
+    then: AfterSweeps | None = None,
 ) -> SweepRun:
-    """One pass of a retention worker: the statistics read, then its sweeps. Idle once a
-    pass deleted nothing and left no sweep behind."""
+    """One pass of a retention worker: the statistics read, its sweeps, then `then`. Idle
+    once a pass deleted nothing, left no sweep behind and `then` did not stop part way."""
     until = budget_end(worker)
+    part_way = False
     with record_pass(worker) as rec:
         await read_stats(worker, tables, database=database)
         result = await run(worker, sweeps, settings.pg_delivery_batch_rows, until)
+        if then is not None:
+            part_way = await then(result, until)
         rec.outcome = result.outcome()
-    if not sum(result.deleted.values()) and not result.behind:
+    if not sum(result.deleted.values()) and not result.behind and not part_way:
         pass_context.mark_idle()
     return result
 

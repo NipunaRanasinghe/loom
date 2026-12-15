@@ -13,7 +13,8 @@ still hold a live turn, and deletes the others unless written since the read
 projection: an insert, never a mutation. It runs in the knowledge plane's retention
 worker after its sweeps, within the same budget, and keeps its position under its own key
 of the worker's cursor. A walk that went over every namespace starts again once
-`pg_sweep_rescan_seconds` have passed since it began.
+`pg_sweep_rescan_seconds` have passed since it began; with no window set anywhere, it
+ends at once.
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ from server.workers import pass_context
 
 # The walk's key in the retention worker's cursor.
 KEY = "thread_heads"
+# The most the walk's entry may take of the worker's cursor, as JSON with its key: the
+# sweeps' entries at their widest take the rest of `pass_context.MAX_CURSOR`.
+ROOM = 300
 
 # Seams for the tests: the budget's clock and the wall clock.
 _clock = time.monotonic
@@ -71,30 +75,48 @@ def _load(cursor: str) -> _Walk | None:
         return None
 
 
-def _save(walk: _Walk) -> None:
-    """Leave the walk under its key, keeping the cursor's other keys: the sweeps'."""
+def _entry(position: _Walk) -> dict[str, Any] | None:
+    """The walk's entry of the cursor, within `ROOM`. One that does not fit leaves out the
+    last head's thread id, then its place in the namespace: the next pass reads that
+    second's heads again, or the namespace's. None when even the namespace does not fit."""
+    after = None
+    if position.after is not None:
+        at, thread_id = position.after
+        after = [(at - _EPOCH) // timedelta(microseconds=1), thread_id]
+    for place in (after, after and [after[0], ""], None):
+        entry = {"ns": position.ns, "after": place, "began": position.began}
+        if len(json.dumps({KEY: entry}, separators=(",", ":"))) <= ROOM:
+            return entry
+    return None
+
+
+def _save(position: _Walk) -> None:
+    """Leave the walk under its key, keeping the cursor's other keys: the sweeps'. A walk
+    in a namespace too long to name keeps the place it saved last."""
+    entry = _entry(position)
+    if entry is None:
+        return
     try:
         cursor = json.loads(pass_context.current_cursor() or "{}")
     except ValueError:
         cursor = {}
     if not isinstance(cursor, dict):
         cursor = {}
-    after = None
-    if walk.after is not None:
-        at, thread_id = walk.after
-        after = [(at - _EPOCH) // timedelta(microseconds=1), thread_id]
-    cursor[KEY] = {"ns": walk.ns, "after": after, "began": walk.began}
+    cursor[KEY] = entry
     pass_context.set_cursor(json.dumps(cursor, separators=(",", ":")))
 
 
-async def _windows(ch: Any) -> Callable[[str, str], int]:
-    """(org, namespace) -> the conversation window in days, 0 for none."""
+async def _windows(ch: Any) -> Callable[[str, str], int] | None:
+    """(org, namespace) -> the conversation window in days, 0 for none; None when no
+    namespace, org or setting has one."""
     namespaces = {
         (str(o["org"]), str(o["namespace"])): int(o["retention_days"] or 0)
         for o in await retention_overrides.fetch_namespace_overrides(ch)
     }
     orgs = await retention_overrides.fetch_org_defaults(ch)
     default = max(0, int(settings.retention_conversations_days))
+    if not default and not any(namespaces.values()) and not any(orgs.values()):
+        return None
     return lambda org, ns: namespaces.get((org, ns)) or orgs.get(org) or default
 
 
@@ -102,18 +124,26 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
     """Delete the heads past their window whose thread holds no live turn, a page of
     `batch` at a time, from where the last pass stopped until the clock passes `until`."""
     now = int(_now())
-    walk = _load(pass_context.resume_cursor())
-    if walk is None or (walk.ns is None and now - walk.began >= settings.pg_sweep_rescan_seconds):
-        walk = _Walk(await pg_threads.next_namespace(("", "")), None, now)
-        _save(walk)
-    if walk.ns is None:
-        return Expired()
+    position = _load(pass_context.resume_cursor())
+    if position is not None and position.ns is None:
+        if now - position.began < settings.pg_sweep_rescan_seconds:
+            return Expired()  # it went over every namespace, and starts again later
+        position = None
+    if position is None:
+        position = _Walk(await pg_threads.next_namespace(("", "")), None, now)
+        _save(position)
+    if position.ns is None:
+        return Expired()  # no head
     window = await _windows(ch)
+    if window is None:
+        # Every head is kept: the walk ends without reading one.
+        _save(_Walk(None, None, now))
+        return Expired()
     at = datetime.fromtimestamp(now, UTC)
     out = Expired()
-    while walk.ns is not None and _clock() < until:
+    while position.ns is not None and _clock() < until:
         pass_context.check_stop()
-        org, namespace = walk.ns
+        org, namespace = position.ns
         days = window(org, namespace)
         heads: list[pg_threads.Head] = []
         if days > 0:
@@ -121,7 +151,7 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
                 org,
                 namespace,
                 changed_before=at - timedelta(days=days),
-                after=walk.after,
+                after=position.after,
                 limit=batch,
             )
         if heads:
@@ -130,9 +160,9 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
             )
             seen = [(h.thread_id, h.updated_at) for h in heads if h.thread_id not in live]
             out.deleted += len(await pg_threads.expire(org, namespace, seen))
-            walk.after = (heads[-1].created_at, heads[-1].thread_id)
+            position.after = (heads[-1].created_at, heads[-1].thread_id)
         if len(heads) < batch:
-            walk.ns, walk.after = await pg_threads.next_namespace((org, namespace)), None
-        _save(walk)
-    out.part_way = walk.ns is not None
+            position.ns, position.after = await pg_threads.next_namespace((org, namespace)), None
+        _save(position)
+    out.part_way = position.ns is not None
     return out
