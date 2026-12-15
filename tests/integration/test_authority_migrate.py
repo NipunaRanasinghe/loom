@@ -1089,7 +1089,7 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
     """Fails when a scope a removal from the copy emptied between the copy's commit and its
     read-back counts as a failed verification instead of a scope left for the next pass,
     when the next pass does not copy it again, or when the check reads a verified scope's
-    mover rows as marked."""
+    mover rows, or a mark on a partition the copy did not record, as the copy's."""
     # The removal runs in this process too, beside the pass's lock: a long place for each.
     monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 2)
     org = unique_org("mover-read-back")
@@ -1110,7 +1110,32 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
     assert removed[0] > 0 and report.deferred == 1
     monkeypatch.setattr(mover, "verify_scope", verify_scope)
     assert (await _pass(stores)).scopes == 1
-    assert not await mover._forgotten(scope)
+    # Only the rows a copy recorded count: a mark on another partition, as a removal before
+    # the copy leaves where the pass did not read again, is not that copy's.
+    rows = await pg.fetch(
+        "SELECT source_table, partition_id FROM loom.authority_mover_scopes "
+        "WHERE org = $1 AND namespace = $2",
+        *scope,
+    )
+    recorded = {(r["source_table"], r["partition_id"]): "" for r in rows}
+    table, partition = next(iter(recorded))
+    marks = [(org, scope[1], "memory", "unrecorded"), (org, "another", table, partition)]
+    for mark in marks:  # and another namespace's mark on a partition the copy recorded
+        await pg.execute(
+            "INSERT INTO loom.authority_mover_scopes "
+            "(org, namespace, source_table, partition_id, fingerprint, parts) "
+            "VALUES ($1, $2, $3, $4, $5, '')",
+            *mark,
+            authority_copy.FORGOTTEN,
+        )
+    assert recorded and not await mover._forgotten(scope, recorded)
+    assert await mover._forgotten(scope, {("memory", "unrecorded"): ""})
+    for mark in marks:
+        await pg.execute(
+            "DELETE FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
+            "AND source_table = $3 AND partition_id = $4",
+            *mark,
+        )
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
 
 

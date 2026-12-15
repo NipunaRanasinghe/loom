@@ -338,9 +338,11 @@ switch cover that. Document heads and catalog rows are hashed the same way. It a
 structure: each head's `seq` exists among the scope's revisions, the revisions are numbered
 1 to n in `seq` order, and the scope has no memory or knowledge delivery row. A scope that
 fails verification is copied again; three failures in a row stop the run, naming the scope.
-A scope whose read-back fails after a removal from the copy marked its mover rows is left
-for the next pass instead: the removal emptied it after the copy committed, and its mark has
-the next pass copy the scope again.
+A scope whose read-back fails after a removal from the copy marked a mover row the copy
+recorded is left for the next pass instead: the copy rewrote those rows under the org's
+lock, so only a removal after its commit marked them; that removal emptied the scope, and
+its mark has the next pass copy the scope again. A mark a removal before the copy left on
+another partition does not count.
 
 ### Document heads
 
