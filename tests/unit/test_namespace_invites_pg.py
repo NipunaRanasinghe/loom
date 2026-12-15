@@ -18,7 +18,6 @@ from typing import Any
 
 import pytest
 
-from server import boot
 from server.core import pg, pg_copy
 from server.core.errors import ValidationError
 from server.identity.app import invites as invites_app
@@ -148,19 +147,6 @@ def test_a_row_is_kept_past_its_expiry_as_long_as_the_clickhouse_ttl_keeps_it() 
     assert ttl("namespace_invites") == (
         f"toDateTime(expires_at) + toIntervalDay({pg_invites.KEPT_DAYS})"
     )
-
-
-async def test_the_boot_copies_the_invitations(monkeypatch: pytest.MonkeyPatch) -> None:
-    passed: list[pg_copy.Copy] = []
-
-    async def copy_at_boot(ch: object, copies: list[pg_copy.Copy]) -> int:
-        passed.extend(copies)
-        return 0
-
-    monkeypatch.setattr(pg_copy, "copy_at_boot", copy_at_boot)
-    await boot.copy_tables(object())
-    assert invites.COPY in passed
-    assert invites.COPY.name == pg_invites.COPY_NAME
 
 
 async def test_the_copy_pages_by_key_over_the_rows_the_ttl_keeps() -> None:

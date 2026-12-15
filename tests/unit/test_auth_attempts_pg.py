@@ -373,5 +373,6 @@ def test_the_boot_copies_the_moved_tables(monkeypatch: pytest.MonkeyPatch) -> No
         "signing_keys",
         "machine_identities",
         "service_accounts",
+        "namespace_invites",
     ]
     assert ran == [(ch, copied)]

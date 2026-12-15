@@ -7,7 +7,7 @@ last (`next_version`). The caller holds the invitation's claim
 (`grant_claims.invite_change`) from its read to that write.
 
 Under the Postgres authority the invitations are rows of the Postgres table, rewritten in
-place (`server.identity.store.pg_invites`, schemas/pg_migrations/055_namespace_invites.sql),
+place (`server.identity.store.pg_invites`, schemas/pg_migrations/056_namespace_invites.sql),
 copied from ClickHouse at the upgrade's boot (`COPY`); ClickHouse-only keeps the
 ClickHouse table.
 """
@@ -123,6 +123,7 @@ async def _copy_page(ch: _CHClient, after: list[str] | None, limit: int) -> list
 
 COPY = pg_copy.Copy(
     name=pg_invites.COPY_NAME,
+    source="namespace_invites",
     page=_copy_page,
     insert=pg_invites.copy_rows,
     key=lambda r: [r["org"], r["namespace"], r["invite_id"]],
