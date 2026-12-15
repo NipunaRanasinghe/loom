@@ -1,14 +1,15 @@
 """The Postgres copy `loom authority migrate --precopy` keeps of a ClickHouse-authority
 deployment's memory (docs/architecture/authority-migration.md), as the rest of Loom sees it:
 which Postgres tables the copy holds, the ClickHouse marker that says a copy exists, and the
-removal an erasure, a redaction or an org's deletion makes from it.
+removal an erasure, a redaction, a privacy purge of documents or an org's deletion makes
+from it.
 
-While the marker is set, an erasure and a redaction under the ClickHouse authority also
-delete what they erase from the copy, whole namespaces at a time, and mark those namespaces
-for the next pass to copy again; an org's deletion deletes all the org's rows from it, its
-refusals too. A process that cannot reach the copy's Postgres fails that step, to be
-retried. Under the Postgres authority the copy is the authority, and the marker means
-nothing."""
+While the marker is set, an erasure, a redaction and a privacy purge under the ClickHouse
+authority also delete what they remove from the copy, whole namespaces at a time, and mark
+those namespaces for the next pass to copy again; an org's deletion deletes all the org's
+rows from it, its refusals too. A process that cannot reach the copy's Postgres fails that
+step, to be retried. Under the Postgres authority the copy is the authority, and the marker
+means nothing."""
 
 from __future__ import annotations
 
@@ -87,17 +88,21 @@ TABLE_CLASSES: Mapping[str, str] = {
     "authority_mover_copy": "mover state",
 }
 
-# The tables a scope's copy replaces and an erasure or a redaction removes from the copy,
-# each keyed by (org, namespace) with a user_id. Refusals are an org unit and survive an
-# erasure, as under the Postgres authority (`PG_NO_MEMORY_CONTENT`); only the org's deletion
-# removes them (`forget_org`). The window's copies run with every writer fenced, so no
-# erasure meets them.
+# The tables a scope's copy replaces and an erasure, a redaction or a privacy purge removes
+# from the copy, each keyed by (org, namespace) with a user_id. Refusals are an org unit and
+# survive an erasure, as under the Postgres authority (`PG_NO_MEMORY_CONTENT`); only the
+# org's deletion removes them (`forget_org`). The window's copies run with every writer
+# fenced, so no erasure meets them.
 SCOPE_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, scope unit")
 ORG_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, org unit")
+# The tables with a `source_uri` column, whose rows a privacy purge of documents counts by
+# address (`address_residue`).
+_ADDRESSED = frozenset({"knowledge_heads", "knowledge_datasets"})
+ADDRESS_TABLES = tuple(t for t in SCOPE_TABLES if t in _ADDRESSED)
 
-# A mover row an erasure, a redaction or an org's deletion marked: its namespace, or its
-# org's refusals, are copied again by the next pass. Not a verified fingerprint, so its
-# partitions are read again.
+# A mover row an erasure, a redaction, a privacy purge or an org's deletion marked: its
+# namespace, or its org's refusals, are copied again by the next pass. Not a verified
+# fingerprint, so its partitions are read again.
 FORGOTTEN = "forgotten"
 
 # The advisory lock class (`pg_advisory_xact_lock(int, int)`, with the org's hash) a copy (a
@@ -134,14 +139,14 @@ async def mark(ch: Any, copy: Marker) -> None:
 
 class TwoMarkers(RuntimeError):
     """The marker names two pre-copies: two first passes raced, each with its own Postgres,
-    and an erasure, a redaction or an org's deletion cannot tell which one the move will
-    switch to."""
+    and an erasure, a redaction, a privacy purge or an org's deletion cannot tell which one
+    the move will switch to."""
 
 
 async def marker(ch: Any | None = None) -> Marker | None:
-    """The pre-copy an erasure, a redaction or an org's deletion must also reach, when the
-    marker is set and this process is not on the Postgres authority. Raises `TwoMarkers`
-    when it names two, so their step fails closed and a pass refuses."""
+    """The pre-copy an erasure, a redaction, a privacy purge or an org's deletion must also
+    reach, when the marker is set and this process is not on the Postgres authority. Raises
+    `TwoMarkers` when it names two, so their step fails closed and a pass refuses."""
     if pg.enabled():
         return None
     if ch is None:
@@ -189,7 +194,8 @@ async def _bound(conn: Any, copy: Marker) -> None:
         raise RuntimeError(
             f"LOOM_PG_DSN does not name the `loom authority migrate` pre-copy "
             f"{copy.copy_id} of deployment {copy.deployment_id}: set it to the mover's "
-            "Postgres so this erasure, redaction or org deletion reaches the copy too"
+            "Postgres so this erasure, redaction, document purge or org deletion reaches "
+            "the copy too"
         )
 
 
@@ -200,7 +206,7 @@ async def _session(wait_s: float | None = None) -> AsyncIterator[Any]:
     if not settings.pg_dsn:
         raise RuntimeError(
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
-            "so this erasure, redaction or org deletion reaches the copy too"
+            "so this erasure, redaction, document purge or org deletion reaches the copy too"
         )
     # A long place: no statement timeout but the one an org's deletion sets from the time it
     # has left. Its callers have committed their own writes, so a request waits for it as
@@ -455,3 +461,27 @@ async def residue(
 
 def residue_tables() -> list[str]:
     return [f"copy:loom.{t}" for t in SCOPE_TABLES]
+
+
+async def address_residue(
+    copy: Marker, org: str, namespace: str, uris: Sequence[str]
+) -> list[tuple[str, str, int]]:
+    """The rows the copy still holds of these addresses of `(org, namespace)`, in each table
+    of `ADDRESS_TABLES`: `(source_uri, "copy:loom.<table>", n)` for each with some. Counted
+    under the org's lock, so a copy in flight counts once it commits. An org, a namespace or
+    an address Postgres cannot store was never copied: it counts nothing."""
+    names = [u for u in uris if not pg.unstorable(u)]
+    if not names or pg.unstorable((org, namespace)):
+        return []
+    out: list[tuple[str, str, int]] = []
+    async with _copy(copy, org) as conn:
+        for table in ADDRESS_TABLES:
+            rows = await conn.fetch(
+                f"SELECT source_uri, count(*) AS n FROM loom.{table} WHERE org = $1 "
+                "AND namespace = $2 AND source_uri = ANY($3::text[]) GROUP BY source_uri",
+                org,
+                namespace,
+                names,
+            )
+            out += [(str(r["source_uri"]), f"copy:loom.{table}", int(r["n"])) for r in rows]
+    return out

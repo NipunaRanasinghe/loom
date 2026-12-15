@@ -39,6 +39,7 @@ class _Conn:
         held: str | None = COPY.copy_id,
         counts: dict[str, int] | None = None,
         rows: dict[str, int] | None = None,
+        addressed: dict[str, list[dict[str, Any]]] | None = None,
         lock_s: float = 0.0,
         batch_s: float = 0.0,
     ) -> None:
@@ -50,6 +51,8 @@ class _Conn:
         # removal deletes or marks a batch at a time.
         self.rows = rows or {}
         self.removed: dict[str, int] = {}
+        # Each table's count of the rows a purge's addresses still hold, per address.
+        self.addressed = addressed or {}
         # The statement that runs past every statement_timeout: the org's lock a copy in
         # flight holds, a row lock, or a delete too large for the time left.
         self.waits: str | None = None
@@ -76,6 +79,8 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
+        if "source_uri = ANY" in sql:  # a purge's count of its addresses
+            return self.addressed.get(sql.split(" FROM loom.")[1].split()[0], [])
         return [{"namespace": n, "n": 3} for n in self.namespaces]
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
@@ -238,6 +243,51 @@ def test_an_orgs_removal_walks_each_tables_primary_key() -> None:
         assert key, table
         columns = [c.strip() for c in key.group(1).split(",")]
         assert [("org", "text"), *keys] == [(c, types[c]) for c in columns], table
+
+
+def test_a_purge_counts_by_address_every_copied_table_with_one() -> None:
+    """Fails when `ADDRESS_TABLES` leaves out a copied table with a `source_uri` column,
+    whose rows of a purged document a purge would not count, or names one without."""
+    text = "\n".join(f.read_text() for f in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
+    for table in authority_copy.SCOPE_TABLES:
+        body = re.search(rf"CREATE TABLE IF NOT EXISTS loom\.{table} \((.*?)\n\)[^;]*;", text, re.S)
+        assert body, table
+        added = rf"ALTER TABLE loom\.{table}\s[^;]*ADD COLUMN IF NOT EXISTS source_uri "
+        addressed = re.search(r"^\s+source_uri ", body.group(1), re.M) or re.search(added, text)
+        assert bool(addressed) == (table in authority_copy.ADDRESS_TABLES), table
+
+
+@pytest.mark.asyncio
+async def test_a_purges_count_in_the_copy_reads_each_table_with_an_address_under_the_org_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a privacy purge's residue misses the copy's rows of its addresses, a
+    document's head or catalog, or counts them outside the lock a copy in flight holds."""
+    conn = _Conn(
+        addressed={
+            "knowledge_heads": [{"source_uri": "a.md", "n": 1}],
+            "knowledge_datasets": [{"source_uri": "a.md", "n": 2}, {"source_uri": "b.md", "n": 3}],
+        }
+    )
+    _dedicated(monkeypatch, conn)
+    left = await authority_copy.address_residue(COPY, "o", "n", ["a.md", "c\x00.md", "b.md"])
+    assert left == [
+        ("a.md", "copy:loom.knowledge_heads", 1),
+        ("a.md", "copy:loom.knowledge_datasets", 2),
+        ("b.md", "copy:loom.knowledge_datasets", 3),
+    ]
+    statements = conn.in_one_transaction()
+    counts = [(s, a) for s, a in statements if "source_uri = ANY" in s]
+    assert [s for s, _ in counts] == [
+        f"SELECT source_uri, count(*) AS n FROM loom.{t} WHERE org = $1 AND namespace = $2 "
+        "AND source_uri = ANY($3::text[]) GROUP BY source_uri"
+        for t in ("knowledge_heads", "knowledge_datasets")
+    ]
+    # An address Postgres cannot store was never copied, and is not bound.
+    assert all(args == ("o", "n", ["a.md", "b.md"]) for _, args in counts)
+    sql = [s for s, _ in statements]
+    assert sql.index("SELECT pg_advisory_xact_lock($1, hashtext($2))") < sql.index(counts[0][0])
+    assert not any(s.startswith("SET LOCAL statement_timeout") for s in sql)
 
 
 def test_an_orgs_removal_reads_each_batch_in_key_order_past_the_last_one() -> None:
@@ -629,6 +679,9 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
     assert await authority_copy.residue("o", "namespace", ["a\x00"]) == zero
     assert await authority_copy.residue("o", "user_id", "u\ud800") == zero
+    assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"]) == []
+    assert await authority_copy.address_residue(COPY, "o", "n\ud800", ["a.md"]) == []
+    assert await authority_copy.address_residue(COPY, "o\x00", "n", ["a.md"]) == []
 
 
 @pytest.mark.asyncio
