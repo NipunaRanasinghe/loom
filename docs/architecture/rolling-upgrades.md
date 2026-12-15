@@ -59,8 +59,9 @@ page's revocations did not all land. OAuth clients registered within 90 days, un
 refresh grants and owed revocations are copied, then ClickHouse's partition of refresh
 grants is dropped, so no identity provider token sealed under a root a later reseal retires
 stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too, their
-text stored escaped, since a deactivated row is what keeps an email with no account out.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+text stored escaped, since a deactivated row is what keeps an email with no account out;
+the boot stops if a page's users did not all land. ClickHouse-only reads and writes those
+tables in ClickHouse as before.
 
 ## The rules
 
