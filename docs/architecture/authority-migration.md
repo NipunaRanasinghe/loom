@@ -342,7 +342,9 @@ A scope whose read-back fails after a removal from the copy marked a mover row t
 recorded is left for the next pass instead: the copy rewrote those rows under the org's
 lock, so only a removal after its commit marked them; that removal emptied the scope, and
 its mark has the next pass copy the scope again. A mark a removal before the copy left on
-another partition does not count.
+another partition does not count. Such a scope does not keep the pass from recording its
+part sets: its recorded rows read pending or forgotten, so the next pass reads their
+partitions again whatever their part set.
 
 ### Document heads
 

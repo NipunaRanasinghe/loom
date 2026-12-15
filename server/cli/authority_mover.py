@@ -1053,13 +1053,18 @@ class Deferred(Exception):
     redaction, a privacy purge or an org's deletion on another replica waits for its own
     mutation, then removes the rows from the copy, so the copy must not read rows this
     server has not rewritten yet: the unit is left for the next pass. A scope whose
-    read-back failed after such a removal marked a mover row its copy recorded is left for
-    the next pass too (`_copy_verified`). `added` counts the refusals an org's earlier tries
-    added."""
+    read-back failed after such a removal is left for the next pass too
+    (`ReadBackDeferred`). `added` counts the refusals an org's earlier tries added."""
 
     def __init__(self, why: str, added: int = 0) -> None:
         super().__init__(why)
         self.added = added
+
+
+class ReadBackDeferred(Deferred):
+    """A scope whose read-back failed after a removal from the copy marked a mover row its
+    copy recorded (`_copy_verified`). Those rows read `pending:` or `forgotten`, so the next
+    pass reads their partitions again whatever part set this pass records."""
 
 
 @dataclass
@@ -1836,11 +1841,11 @@ def _changed_counts(passes: Mapping[str, Pass], unstorable: set[Scope]) -> dict[
 
 
 async def _settle_parts(passes: Mapping[str, Pass]) -> None:
-    """Record the part set each recomputed partition was read at, once every changed unit of
-    the pass verified, so the next pass skips the partitions nothing changed in since. One
-    org at a time, under its lock, as a removal from the copy (an erasure's, a redaction's,
-    a privacy purge's or an org deletion's) marks the same rows: without it the two can
-    deadlock."""
+    """Record the part set each recomputed partition was read at, once no changed unit of
+    the pass kept an older copy's fingerprints, so the next pass skips the partitions
+    nothing changed in since. One org at a time, under its lock, as a removal from the copy
+    (an erasure's, a redaction's, a privacy purge's or an org deletion's) marks the same
+    rows: without it the two can deadlock."""
     read = [
         (t, partition, parts) for t, p in passes.items() for partition, parts in p.parts.items()
     ]
@@ -1875,8 +1880,6 @@ async def _forgotten(scope: Scope, recorded: Mapping[tuple[str, str], str]) -> b
     recorded pending (`recorded`'s partitions). The copy rewrote those under the org's lock,
     so only a removal after its commit can have marked them; a mark a removal before it left
     on another partition is not this copy's."""
-    if not recorded:
-        return False
     async with pg.dedicated() as conn:
         return bool(
             await conn.fetchval(
@@ -1899,8 +1902,8 @@ async def _copy_verified(
     torn read waits `TORN_WAIT_S` before the next try: on a replica that did not take the
     insert, a head's part can arrive before its revision's. A failed read-back after a
     removal from the copy marked a mover row the copy recorded (`authority_copy.FORGOTTEN`)
-    raises `Deferred`: that removal, not the copy, emptied the scope, and the mark has the
-    next pass copy it again."""
+    raises `ReadBackDeferred`: that removal, not the copy, emptied the scope, and the mark
+    has the next pass copy it again."""
     problems: list[str] = []
     recorded = _fingerprints_for(scope, passes)
     for attempt in range(VERIFY_TRIES):
@@ -1916,7 +1919,7 @@ async def _copy_verified(
             await _verified(scope)
             return copied
         if not torn and await _forgotten(scope, recorded):
-            raise Deferred(
+            raise ReadBackDeferred(
                 "a removal from the copy ran before its read-back: " + "; ".join(problems)
             )
         log.warning("scope %s/%s failed verification (%s)", *scope, "; ".join(problems))
@@ -2005,12 +2008,16 @@ async def precopy(
                 changed=_changed_counts(passes, unstorable), unstorable_orgs=len(unstorable)
             )
             copying = time.monotonic()
+            # A unit deferred before its copy may hold the fingerprints of an older copy,
+            # verified: its partitions must be read again, so the pass records no part set.
+            settle = True
             for scope in sorted(scopes):
                 try:
                     copied = await _copy_verified(ch, scope, passes, threads, pin)
                 except Deferred as e:
                     log.info("scope %s/%s left for the next pass (%s)", *scope, e)
                     report.deferred += 1
+                    settle = settle and isinstance(e, ReadBackDeferred)
                     continue
                 report.scopes += 1
                 report.add(copied)
@@ -2021,13 +2028,12 @@ async def precopy(
                     log.info("org %s's refusals left for the next pass (%s)", org, e)
                     report.deferred += 1
                     report.added += e.added
+                    settle = False
                     continue
                 report.add(copied)
                 report.orgs += 1
             report.copy_seconds = time.monotonic() - copying
-            # A deferred unit may hold the fingerprints of an older copy, verified: its
-            # partitions must be read again.
-            if not report.deferred:
+            if settle:
                 await _settle_parts(passes)
         finally:
             await lock.execute("SELECT pg_advisory_unlock($1)", _PASS_LOCK)
