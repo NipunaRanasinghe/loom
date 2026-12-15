@@ -5915,17 +5915,17 @@ full stop covers it.
      while N-1 lacks the migration, and `tests/unit/test_code_paths_apply.py` checks
      that the worker takes no batch then and finishes one it has begun.
 
-297. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
+307. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
      `054_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
      `code.paths_ingest` batch as a `loom.jobs` row of kind `code_paths`, with a hash row
-     per part (rule 294) and its header in `loom.job_headers`, and its `code_paths_apply`
+     per part (rule 304) and its header in `loom.job_headers`, and its `code_paths_apply`
      claims those jobs; it writes no `code_paths_batches` row and takes no start or part
-     lease for a batch. N-1 has no shipped index (rule 296): it neither stages nor
+     lease for a batch. N-1 has no shipped index (rule 306): it neither stages nor
      applies a batch, so N has no batch to carry, and N refuses an upload while a
      replica of N-1 is live. Parts go to the document bucket under the job's own prefix
      with `document_object_store=s3`, else to `code_paths_parts`, as for a compiler-tier
-     job (rule 294). Under the ClickHouse authority the tables, the leases and the worker
-     are rule 296's. A rollback leaves the jobs, which N-1 does not read, and the bucket's
+     job (rule 304). Under the ClickHouse authority the tables, the leases and the worker
+     are rule 306's. A rollback leaves the jobs, which N-1 does not read, and the bucket's
      lifecycle rule expires their objects. `tests/integration/test_code_paths_jobs_pg.py`
      checks the jobs; the mixed-version gate does not check this rule.
 
