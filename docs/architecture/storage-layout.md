@@ -415,7 +415,7 @@ queues. Requirements, as the module meets them:
   never a HOT update and writes an entry into every index whose predicate the row meets.
   Each index a kind reads alone holds that kind alone, and a statement that reads one
   repeats its predicate as literal SQL, since a bound kind proves no partial index under a
-  generic plan (`schemas/pg_migrations/052_jobs_identity.sql`):
+  generic plan (`schemas/pg_migrations/053_jobs_identity.sql`):
   `jobs_by_namespace_kind (org, namespace, kind, created_at)`, every kind's, for a
   namespace's erasure, its in-use check and a kind's status list in it;
   `jobs_repair_by_org (org, created_at)` for `projection_repair`;

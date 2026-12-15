@@ -3,7 +3,7 @@ test's own (LOOM_PG_DSN): jobs of given ids, one at a time or many in one statem
 copy of a moved queue's rows, the identity columns and the summary, the claim's org skip
 scan, `claim_keys`, `claim_ids`, `withdraw`, an erasure's batched first phase over
 finished jobs and its reach into the identity columns, and the kind-predicated indexes
-(server/core/jobs.py, schemas/pg_migrations/052_jobs_identity.sql)."""
+(server/core/jobs.py, schemas/pg_migrations/053_jobs_identity.sql)."""
 
 from __future__ import annotations
 

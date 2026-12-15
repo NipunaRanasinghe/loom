@@ -6042,8 +6042,8 @@ full stop covers it.
      `tests/integration/test_knowledge_job_leases_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
-306. **The jobs table's identity columns, summary and indexes by kind** (Postgres migration
-     `052_jobs_identity.sql`): `loom.jobs` gains `agent`, `user_id`, `session_id` (each
+314. **The jobs table's identity columns, summary and indexes by kind** (Postgres migration
+     `053_jobs_identity.sql`): `loom.jobs` gains `agent`, `user_id`, `session_id` (each
      `'-'` by default) and `summary` (`'{}'`), and indexes each holding the kinds that read
      it, and `jobs_by_namespace_kind` replaces `jobs_by_namespace`. N's `claim` finds the
      next org by a skip scan, and N adds `enqueue_many`, `copy`, `claim_keys`, `claim_ids`,
