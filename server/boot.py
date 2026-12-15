@@ -464,9 +464,16 @@ def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
     return projection_repair_boot.mode_step(ch, unfinished)
 
 
+def _memory_webhook_outbox(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import webhook_boot
+
+    return webhook_boot.mode_step(ch, unfinished)
+
+
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:memory_extraction_queue": _memory_extraction_queue,
     "queue_carried:memory_projection_failures": _memory_projection_failures,
+    "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
 }
 
 
