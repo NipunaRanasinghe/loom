@@ -2533,7 +2533,8 @@ versions.
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
   the table again (`loom.memory_extraction_queue`, step
-  `queue_carried:memory_extraction_queue`).
+  `queue_carried:memory_extraction_queue`; `loom.memory_projection_failures`, step
+  `queue_carried:memory_projection_failures`).
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its
