@@ -784,7 +784,7 @@ async def test_an_abort_empties_only_the_tables_its_postgres_has(
     or applies the migrations first, which could build an index on a full copy before it
     empties."""
     events: list[Any] = []
-    store = _PG(events, "c1", None)
+    store = _PG(events, "c1", dict(_MIGRATING))
     store.tables -= {"knowledge_heads", "knowledge_datasets", "memory_refusals"}
     _deployment(monkeypatch, store)
     ch = _CH(events, [("d1", "c1")])

@@ -680,8 +680,8 @@ def start_cmd(s, cmd):
     mv = (cmd, "", 0, None, None, None, 0, frozenset())
     pg_auth = s[F_PG_AUTH]
     if cmd == "abort":
-        if pg_auth == "postgres" and DESIGN["abort_refuses_postgres"]:
-            return "refuses: loom.authority says postgres", end_run(s, "abort_refused")
+        if "postgres" in (pg_auth, s[F_CH_AUTH]) and DESIGN["abort_refuses_postgres"]:
+            return "refuses: an authority record says postgres", end_run(s, "abort_refused")
         return "", rep(s, mv=mvr(mv, "trunc"))
     if cmd == "apply" and pg_auth == "postgres":
         if DESIGN["recovery_reads_pg"]:

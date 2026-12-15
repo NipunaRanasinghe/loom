@@ -672,16 +672,24 @@ async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
 async def test_a_removal_during_an_unfinished_abort_names_the_abort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a removal or an org deletion's count that meets the marked copy emptied by
-    an `--abort` that has not finished changes anything there, or tells the operator to fix
-    a LOOM_PG_DSN that names the right Postgres instead of running the abort again."""
+    """Fails when a removal, an erasure's count or an org deletion's count that meets the
+    marked copy emptied by an `--abort` that has not finished changes anything there, or
+    tells the operator to fix a LOOM_PG_DSN that names the right Postgres instead of running
+    the abort again."""
+
+    async def marker(ch: Any = None) -> authority_copy.Marker:
+        return COPY
+
     conn = _Conn(namespaces=["n"], bound=(authority_copy.ABORTING, DEPLOYMENT), held=COPY.copy_id)
     _dedicated(monkeypatch, conn)
+    monkeypatch.setattr(authority_copy, "marker", marker)
     for removal in (
         authority_copy.forget(COPY, "o", ["n"]),
         authority_copy.forget_user(COPY, "o", "u"),
         authority_copy.forget_org(COPY, "o", lambda: 1.0),
         authority_copy.org_residue(COPY, "o", lambda: 1.0),
+        authority_copy.residue("o", "namespace", ["n"]),
+        authority_copy.residue("o", "user_id", "u"),
     ):
         with pytest.raises(RuntimeError, match=r"--abort` of the pre-copy .* run it again"):
             await removal
