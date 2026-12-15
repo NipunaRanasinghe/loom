@@ -4,8 +4,8 @@ copied into an empty Postgres; `memory.get`, the document heads and what they se
 dataset catalog and the refusal check over the copy, under the Postgres authority, answer
 what they answered over ClickHouse, and the copied revisions equal ClickHouse's history
 field by field. A second pass copies only what changed, a lightweight UPDATE counts as a
-change, an erased document head is left out, an erasure and a redaction reach the copy, and
-verification catches each wrong copy.
+change, an erased document head is left out, an erasure, a redaction, a privacy purge and an
+org's deletion reach the copy, and verification catches each wrong copy.
 
 The test owns its ClickHouse database pair and its Postgres database: a pass reads the whole
 deployment and binds the Postgres it fills to it."""
@@ -1079,6 +1079,38 @@ async def test_a_removal_with_clickhouse_unchanged_is_copied_again(
     assert copy is not None
     assert await authority_copy.forget(copy, org, [NAMESPACES[0]]) > 0
     assert (await _pass(stores)).scopes == 1
+    assert await _over_the_copy(monkeypatch, org) == await _reads(org)
+
+
+@pytest.mark.asyncio
+async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a scope a removal from the copy emptied between the copy's commit and its
+    read-back counts as a failed verification instead of a scope left for the next pass,
+    when the next pass does not copy it again, or when the check reads a verified scope's
+    mover rows as marked."""
+    # The removal runs in this process too, beside the pass's lock: a long place for each.
+    monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 2)
+    org = unique_org("mover-read-back")
+    await _write(org)
+    scope = (org, NAMESPACES[0])
+    verify_scope = mover.verify_scope
+    removed: list[int] = []
+
+    async def removal_first(unit: Any, copied: Any) -> list[str]:
+        if unit == scope and not removed:
+            copy = await authority_copy.marker(stores)
+            assert copy is not None
+            removed.append(await authority_copy.forget(copy, org, [NAMESPACES[0]]))
+        return await verify_scope(unit, copied)
+
+    monkeypatch.setattr(mover, "verify_scope", removal_first)
+    report = await _pass(stores)
+    assert removed[0] > 0 and report.deferred == 1
+    monkeypatch.setattr(mover, "verify_scope", verify_scope)
+    assert (await _pass(stores)).scopes == 1
+    assert not await mover._forgotten(scope)
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
 
 

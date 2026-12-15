@@ -301,17 +301,16 @@ written since, and a write that lands after the transaction, or under the ClickH
 authority after the read, can lose its chunks and parses until it is written again.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
-heads and dataset catalog too: after the last slice, a purge that named an address takes its
-namespace out of the pre-copy (`authority_copy.forget`, under the org's lock a copy in
-flight holds), to be copied again, purged, by the next pass. A purge that cannot reach the
-pre-copy raises, and its batch is left.
+heads and dataset catalog too: after its deletes, a purge that named an address takes its
+namespace out of the pre-copy (`authority_copy.forget`), a purge that then raised too, to be
+copied again, purged, by the next pass ([authority migration](authority-migration.md) says
+when). A purge that cannot reach the pre-copy raises, and its batch is left.
 
 Each delete names literal keys or a floor read before the first delete, so a repeat is a
-no-op. `document_purge.residue_by_uri` counts what is left by the same floors in ClickHouse
-and Postgres, and what a pre-copy holds of the addresses; a record stays `removed`, counted
-`left`, until its residue reads clean. `tests/unit/test_document_purge_coverage.py` fails
-when a table with a `source_uri` column is in neither `PURGED_TABLES` nor
-`NOT_DOCUMENT_CONTENT`.
+no-op. `document_purge.residue_by_uri` counts what is left by the same floors in ClickHouse,
+Postgres and a pre-copy; a record stays `removed`, counted `left`, until its residue reads
+clean. `tests/unit/test_document_purge_coverage.py` fails when a table with a `source_uri`
+column is in neither `PURGED_TABLES` nor `NOT_DOCUMENT_CONTENT`.
 
 ### Vector copies
 

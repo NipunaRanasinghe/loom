@@ -1052,8 +1052,9 @@ class Deferred(Exception):
     refusal copy, reads, or one of that server's replicas of them is degraded. An erasure, a
     redaction, a privacy purge or an org's deletion on another replica waits for its own
     mutation, then removes the rows from the copy, so the copy must not read rows this
-    server has not rewritten yet: the unit is left for the next pass. `added` counts the
-    refusals an org's earlier tries added."""
+    server has not rewritten yet: the unit is left for the next pass. A scope whose
+    read-back failed after such a removal marked its mover rows is left for the next pass
+    too (`_copy_verified`). `added` counts the refusals an org's earlier tries added."""
 
     def __init__(self, why: str, added: int = 0) -> None:
         super().__init__(why)
@@ -1868,13 +1869,29 @@ async def _settle_parts(passes: Mapping[str, Pass]) -> None:
                 )
 
 
+async def _forgotten(scope: Scope) -> bool:
+    """Whether a removal from the copy marked one of the scope's mover rows."""
+    async with pg.dedicated() as conn:
+        return bool(
+            await conn.fetchval(
+                "SELECT 1 FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
+                "AND fingerprint = $3 LIMIT 1",
+                *scope,
+                authority_copy.FORGOTTEN,
+            )
+        )
+
+
 async def _copy_verified(
     ch: Any, scope: Scope, passes: Mapping[str, Pass], threads: int, pin: ServerPin
 ) -> Copied:
-    """Copy and verify the scope, again after a failure; `VERIFY_TRIES` failures in a
-    row stop the run, the scope's mover rows pending, or as they were when no copy
-    committed. A torn read waits `TORN_WAIT_S` before the next try: on a replica that
-    did not take the insert, a head's part can arrive before its revision's."""
+    """Copy and verify the scope, again after a failure; `VERIFY_TRIES` failures in a row
+    stop the run, the scope's mover rows pending, or as they were when no copy committed. A
+    torn read waits `TORN_WAIT_S` before the next try: on a replica that did not take the
+    insert, a head's part can arrive before its revision's. A failed read-back after a
+    removal from the copy marked the scope's mover rows (`authority_copy.FORGOTTEN`) raises
+    `Deferred`: that removal, not the copy, emptied the scope, and the mark has the next
+    pass copy it again."""
     problems: list[str] = []
     for attempt in range(VERIFY_TRIES):
         try:
@@ -1888,6 +1905,10 @@ async def _copy_verified(
         if not problems:
             await _verified(scope)
             return copied
+        if not torn and await _forgotten(scope):
+            raise Deferred(
+                "a removal from the copy ran before its read-back: " + "; ".join(problems)
+            )
         log.warning("scope %s/%s failed verification (%s)", *scope, "; ".join(problems))
         if torn and attempt < VERIFY_TRIES - 1:
             await asyncio.sleep(TORN_WAIT_S)

@@ -356,8 +356,9 @@ async def test_an_orgs_removal_deletes_all_its_rows_and_refusals_a_batch_at_a_ti
     await authority_copy.forget_org(COPY, "o", lambda: 1.0)
     assert all(n == 0 for n in conn.rows.values())
     transactions = conn.transactions()
-    # A long place a transaction, free between them for an erasure's or a redaction's
-    # removal, which would otherwise wait for the org's whole share of the pass.
+    # A long place a transaction, free between them for an erasure's, a redaction's or a
+    # privacy purge's removal, which would otherwise wait for the org's whole share of the
+    # pass.
     assert opened == ["long"] * len(transactions)
     assert all(
         args == (authority_copy.ORG_LOCK, "o")
@@ -569,9 +570,10 @@ async def test_a_cancelled_commit_ends_the_removal_as_out_of_time(
 async def test_an_erasures_removal_keeps_the_timeout_error_postgres_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a removal with no time bound of its own, an erasure's or a redaction's,
-    reports a statement cancelled by a `statement_timeout` the server set as the org
-    deletion's time running out, a reason that names nothing the operator can act on."""
+    """Fails when a removal with no time bound of its own, an erasure's, a redaction's or a
+    privacy purge's, reports a statement cancelled by a `statement_timeout` the server set
+    as the org deletion's time running out, a reason that names nothing the operator can act
+    on."""
     conn = _Conn()
     _dedicated(monkeypatch, conn)
     conn.waits = "SELECT pg_advisory_xact_lock"

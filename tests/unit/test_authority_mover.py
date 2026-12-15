@@ -822,15 +822,17 @@ async def test_a_scope_left_unverified_or_forgotten_is_copied_again(
 
 
 class _Calls:
-    def __init__(self, outcomes: list[Any]) -> None:
+    def __init__(self, outcomes: list[Any], forgotten: bool) -> None:
         self.outcomes, self.verified = outcomes, 0
         self.waits: list[float] = []
+        self.forgotten, self.asked = forgotten, 0
 
 
-def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> _Calls:
+def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any], forgotten: bool = False) -> _Calls:
     """`_copy_verified` with each copy's outcome scripted: a list of problems, or an
-    exception the copy raises."""
-    calls = _Calls(outcomes)
+    exception the copy raises; `forgotten` answers whether a removal from the copy marked
+    the scope's mover rows."""
+    calls = _Calls(outcomes, forgotten)
 
     async def copy_scope(*_: Any) -> mover.Copied:
         outcome = calls.outcomes.pop(0)
@@ -848,9 +850,14 @@ def _loop(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> _Calls:
     async def sleep(seconds: float) -> None:
         calls.waits.append(seconds)
 
+    async def forgotten(scope: Any) -> bool:
+        calls.asked += 1
+        return calls.forgotten
+
     monkeypatch.setattr(mover, "copy_scope", copy_scope)
     monkeypatch.setattr(mover, "verify_scope", verify_scope)
     monkeypatch.setattr(mover, "_verified", verified)
+    monkeypatch.setattr(mover, "_forgotten", forgotten)
     monkeypatch.setattr(asyncio, "sleep", sleep)
     return calls
 
@@ -880,6 +887,26 @@ async def test_three_failures_stop_the_run_naming_the_scope_its_rows_left_pendin
     with pytest.raises(mover.Refused, match="3 times: heads read without"):
         await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
     assert calls.waits == []
+
+
+@pytest.mark.asyncio
+async def test_a_scope_a_removal_emptied_before_its_read_back_is_left_for_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope whose read-back failed after a removal from the copy marked its
+    mover rows is copied again at once (a removal per try, as a purge's batches can run,
+    would stop the pass as a failed verification) instead of left for the next pass, or when
+    a failure no removal explains, or a torn read, which committed nothing, is."""
+    calls = _loop(monkeypatch, [["0 heads read back, 1 copied"], []], forgotten=True)
+    with pytest.raises(mover.Deferred, match="removal from the copy ran before its read-back"):
+        await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
+    assert (calls.verified, calls.outcomes, calls.asked) == (0, [[]], 1)
+    calls = _loop(monkeypatch, [["hashes differ"], []])
+    await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
+    assert (calls.verified, calls.asked) == (1, 1)
+    calls = _loop(monkeypatch, [mover.Torn("torn"), []], forgotten=True)
+    await mover._copy_verified(None, ("o", "n"), {}, 1, mover.ServerPin())
+    assert (calls.verified, calls.asked) == (1, 0)
 
 
 @pytest.mark.asyncio
@@ -1307,12 +1334,18 @@ async def test_a_postgres_another_deployment_holds_is_refused_before_it_is_migra
 async def test_a_copy_with_memory_that_no_marker_names_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a pass reuses a copy holding memory after its marker went: erasures
-    since did not reach it. A copy bound before its first mark holds no memory yet."""
+    """Fails when a pass reuses a copy holding memory after its marker went, or when its
+    refusal leaves out a removal that did not reach it since. A copy bound before its first
+    mark holds no memory yet."""
     store = _PG(_MIGRATING, tables=True, memory=True, copy="c1")
     _bound(monkeypatch, store)
-    with pytest.raises(mover.Refused, match="holds the pre-copy c1 with copied rows, .* marks no"):
+    with pytest.raises(mover.Refused) as refused:
         await mover.bind_postgres(_RECORD, None)
+    assert str(refused.value) == (
+        "this Postgres holds the pre-copy c1 with copied rows, and ClickHouse marks no "
+        "pre-copy: erasures, redactions, privacy purges and org deletions since the marker "
+        "went did not reach it; start from an empty Postgres"
+    )
     assert not store.migrated and store.inserted == []
     empty = _PG(_MIGRATING, tables=True, memory=False, copy="c1")
     _bound(monkeypatch, empty)
