@@ -36,8 +36,8 @@ from server.knowledge.app.writes import handle_knowledge_add, handle_knowledge_d
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.serving import serves
 from server.knowledge.store import datasets as datasets_repo
+from server.knowledge.store import document_purge, pg_datasets, pg_documents
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import pg_datasets, pg_documents
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
     MemoryGetInput,
@@ -932,6 +932,45 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
         r for r in revisions if r[1] == str(redacted.memory_id) and r[2] == int(redacted.version)
     ]
     assert len(scrubbed) == 1 and scrubbed[0][5] is not None, "the copy lost the redaction"
+
+
+@pytest.mark.asyncio
+async def test_a_privacy_purge_takes_the_document_out_of_the_copy(stores: Any) -> None:
+    """Fails when a privacy purge under the ClickHouse authority leaves a purged document's
+    head or catalog row in the copy, reads clean while the copy still holds them, or when
+    the next pass copies the namespace again with them."""
+    org = unique_org("mover-purge")
+    await _write_knowledge(org)
+    await _pass(stores)
+    ns, uri = NAMESPACES[0], DOCS[2]
+    head = await documents_repo.get_one(org, ns, uri)
+    assert head is not None
+    await handle_knowledge_delete(KnowledgeDeleteInput(org=org, namespace=ns, source_uri=uri))
+    removal = {
+        "removed_doc_ids": {uri: [head.doc_id]},
+        "removed_at": {uri: datetime.now(UTC).replace(tzinfo=None)},
+    }
+    left = await document_purge.residue_by_uri(org, ns, [uri], **removal)
+    assert {"copy:loom.knowledge_heads", "copy:loom.knowledge_datasets"} <= set(left[uri])
+
+    result = await document_purge.purge_documents(org, ns, [uri], vectors="now", **removal)
+    assert result.done == [uri]
+    assert await document_purge.residue_by_uri(org, ns, [uri], **removal) == {}
+    held = await pg.fetch("SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1", org)
+    assert [r["namespace"] for r in held] == [NAMESPACES[1]], (
+        "the purge left the namespace's heads in the copy, or removed another namespace"
+    )
+
+    report = await _pass(stores)
+    assert report.scopes == 1
+    copied = await _copied_heads(org)
+    assert (ns, DOCS[0]) in copied and (ns, uri) not in copied
+    assert (NAMESPACES[1], uri) in copied
+    assert not await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_datasets WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
 
 
 @pytest.mark.asyncio
