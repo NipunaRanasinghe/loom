@@ -719,11 +719,13 @@ written by a build that keeps no census. The receipt's fields:
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
   `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  document bucket in a namespace scope (and, under the Postgres authority,
+  `objects.code_scip_parts` for its compiler-tier upload parts there), and
+  `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
-  `objects.document_originals` counts a first listing page, so it reads as "at least".
+  Each `objects.` count is a first listing page, so it reads as "at least".
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the reclaim worker removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.

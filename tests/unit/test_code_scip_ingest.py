@@ -249,3 +249,19 @@ def test_an_upload_waits_for_the_registry_read_where_mcp_serves_the_upload_ops(
     with pytest.raises(repos.RegistryUnread):
         _ingest()
     assert repo.parts == {} and repo.upserts == []
+
+
+def test_clickhouse_only_keeps_parts_in_clickhouse_with_a_bucket_configured(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The bucket holds compiler-tier parts only under the Postgres authority."""
+    from server.core import object_store
+    from tests.unit.test_document_object_store import FakeS3
+
+    bucket = FakeS3()
+    monkeypatch.setattr(object_store, "_client", lambda: bucket)
+    settings_override(
+        storage_authority="clickhouse", document_s3_bucket="b", document_object_store="s3"
+    )
+    _ingest(seq=0, payload='{"part": 0}')
+    assert repo.parts[0][0] == '{"part": 0}' and bucket.objects == {}

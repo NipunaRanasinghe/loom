@@ -5865,9 +5865,13 @@ full stop covers it.
      and of each batch that failed, which `loom code scip-retry` can still apply; their
      parts stay in `code_scip_parts`. An applied batch is not carried, and
      `code.scip_status` answers 404 for it, as for a batch past its 30 days. After the step
-     N reads no `code_scip_batches` row. Under the ClickHouse authority the tables, the
-     statements and the worker are N-1's. A rollback leaves the jobs, which N-1 does not
-     read: batches uploaded to N are uploaded again.
+     N reads no `code_scip_batches` row. With `document_object_store=s3` N keeps a new
+     job's parts in the document bucket under `<document_s3_prefix>-scip/`, each hash row
+     naming the put that stored its part (Postgres migration `053_job_part_hash_puts.sql`,
+     `put_id`); N-1 reads none of them. Under the ClickHouse authority the tables, the
+     statements and the worker are N-1's, with or without a bucket. A rollback leaves the
+     jobs and their objects, which N-1 does not read: batches uploaded to N are uploaded
+     again, and the bucket's lifecycle rule expires the objects.
 
 305. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
      Postgres migration `052_mode_step_passes.sql`): under the Postgres authority, before

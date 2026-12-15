@@ -2404,7 +2404,10 @@ named namespaces and their mirrors. After the Loom steps that erase the mirrors'
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
 (`objects.document_originals`, up to one listing page of the scope's own keys per
-namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
+namespace); a non-zero count re-opens `documents.tombstone`. Under the Postgres authority
+the census also counts the compiler-tier upload parts left under the namespaces' prefixes
+of `<document_s3_prefix>-scip/` (`objects.code_scip_parts`), which re-opens
+`code_index.purge`. The registry is in
 `server/erasure/store/census.py`:
 
 | List                     | Holds                                                                                                                                                                                    |

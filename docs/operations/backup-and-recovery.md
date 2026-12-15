@@ -372,6 +372,20 @@ ran with its seconds and, where it counts them, the rows it handled. With `--jso
 them as one JSON object on stdout, each step with its start and end too, and the report on
 stderr; a step that fails still prints the times of the steps before it.
 
+### Compiler-tier upload parts
+
+With `LOOM_DOCUMENT_OBJECT_STORE=s3`, the parts of a compiler-tier upload
+(`code.scip_ingest`) are objects in the document bucket under
+`<LOOM_DOCUMENT_S3_PREFIX>-scip/`, beside the originals' prefix and outside it. Give that
+prefix a lifecycle rule that expires an object 7 days after it is written, as
+`code_scip_parts`' TTL drops a part kept in ClickHouse. Loom deletes a part with its batch
+30 days after the batch's upload, and when an erasure or an org deletion reaches it. A put
+that lands after its upload's lease has ended deletes its own object; when the process
+stops before that delete, or the bucket refuses it (logged at ERROR with the key), only
+the rule removes the object, and without the rule it stays. A backup need not keep the
+parts: a batch whose part is gone fails at its apply, naming the part, and its producer
+uploads it again.
+
 ### Restoring one store
 
 Before a ClickHouse restore with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on, stop the payload
