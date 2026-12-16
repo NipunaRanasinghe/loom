@@ -23,14 +23,15 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4
 
 import numpy as np
 
-from server.core import jobs, pg
+from server.core import jobs, pg, pg_lease
 from server.core.ch import set_query_tag
 from server.core.ch_params import chunks, chunks_multi, pair_widths, rendered_width
 from server.core.ch_writes import (
@@ -39,12 +40,14 @@ from server.core.ch_writes import (
     partition_blocks,
 )
 from server.core.datetimes import to_naive_utc_second
+from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.repo_base import _CHClient
 from server.core.schema import table_rebuild
 from server.memory.domain.content_keys import SEALED, VALUE_LEN, key_sql, open_row
+from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.memory_types import DEFINITION, is_searchable_type
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_types import SHARED_AGENT
@@ -53,8 +56,11 @@ from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, build_embedding_r
 from server.memory.store.shared import SHARED_PERSISTED_COLS
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
+from server.settings import settings
 
 KIND = "shared.publish"
+
+log = logging.getLogger(__name__)
 
 # loom.shared's time columns, kept as ISO text in a head's row and a job's payload.
 _ROW_TIMES = ("promoted_at", "reversible_until", "tombstoned_at")
@@ -348,13 +354,13 @@ async def redact(conn: Any, org: str, entry: str, content_sha256: str, value: st
 
 
 class WriterHead(NamedTuple):
-    """A key's head: its memory id, its version, its loom.shared row (None only in a
+    """A key's head: its memory id, its version, its loom.shared row (empty only in a
     writer's own placeholder, at version 0), the hash of the source content the row copies
     ('' for none) and the class of that source."""
 
     memory_id: UUID
     version: int
-    row: dict[str, Any] | None
+    row: dict[str, Any]
     content_sha256: str = ""
     source_class: str = ""
 
@@ -398,7 +404,7 @@ def _head(found: Any) -> WriterHead | None:
     if found is None:
         return None
     stored = found["row"]
-    row = None if stored is None else decode_row(open_row(stored, found["content_key"]))
+    row = {} if stored is None else decode_row(open_row(stored, found["content_key"]))
     return WriterHead(
         UUID(str(found["memory_id"])),
         int(found["version"]),
@@ -409,14 +415,19 @@ def _head(found: Any) -> WriterHead | None:
 
 
 async def read_head(
-    org: str, namespace: str, memory_key: str, *, conn: Any = None, lock: str = ""
+    org: str,
+    namespace: str,
+    memory_key: str,
+    *,
+    conn: Any = None,
+    lock: Literal["UPDATE", "SHARE"] | None = None,
 ) -> WriterHead | None:
-    """The key's head, None when it has none; with `lock` ('UPDATE' or 'SHARE'), locked in
-    `conn`'s transaction."""
+    """The key's head, None when it has none; with `lock`, locked in `conn`'s
+    transaction."""
     sql = _HEAD + (f" FOR {lock} OF c" if lock else "")
     found = await (pg if conn is None else conn).fetchrow(sql, org, namespace, memory_key)
     head = _head(found)
-    return head if head is not None and head.row is not None else None
+    return head if head is not None and head.row else None
 
 
 async def lock_head(
@@ -504,17 +515,47 @@ def version_only_row(row: Mapping[str, Any], *, version: int, when: datetime) ->
 
 
 async def enqueue_repair(
-    conn: Any, org: str, namespace: str, head: WriterHead, *, lease_s: float
+    conn: Any, org: str, namespace: str, memory_key: str, head: WriterHead, *, lease_s: float
 ) -> jobs.Job:
-    """A vector repair's held job of `head`, which carries no row: indexed under the head
-    and its sources, so an erasure, a redaction or a demote that commits after it scrubs it
-    and waits its lease out before the vectors are deleted or retired. The repair sends the
-    vector itself."""
-    row = head.row or {}
-    sources = await head_sources(conn, org, namespace, str(row.get("memory_key")))
-    payload = job_payload(namespace, head.memory_id, row, sources=sources, carry=False)
+    """A vector repair's held job of `head`, the key's, which carries no row: indexed under
+    the head and its sources, so an erasure, a redaction or a demote that commits after it
+    scrubs it and waits its lease out before the vectors are deleted or retired. The repair
+    sends the vector itself."""
+    sources = await head_sources(conn, org, namespace, memory_key)
+    payload = job_payload(namespace, head.memory_id, head.row, sources=sources, carry=False)
     spec = jobs.Spec(org=org, kind=KIND, payload=payload, namespace=namespace)
     return await jobs.enqueue_held(spec, lease_s=lease_s, conn=conn)
+
+
+async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
+    """`send`, a writer's send of the job its commit holds (`jobs.enqueue_held`), run under
+    the job's lease, then the job completed. A send that fails or outruns the lease releases
+    the job to the publish loop (`jobs.fail` with a retry, whose `fenced_until` an erasure
+    waits out) and raises: the commit stands. A job an erasure, a redaction or a demote took
+    while the send ran is left to them: its fence waited the send out."""
+    try:
+        with pg_lease.leased(job.deadline):
+            await send()
+    except Exception as e:  # released, then raised to the writer
+        await _release(job, e)
+        raise
+    try:
+        await jobs.complete(job)
+    except jobs.JobLost:
+        pass  # a fence took the job while the send ran, and waited the send out
+    except Exception as e:  # noqa: BLE001 — the rows landed; the loop's resend changes nothing
+        log.warning("shared.publish: job %s not completed: %s", job.id, error_summary(e))
+
+
+async def _release(job: jobs.Job, cause: BaseException) -> None:
+    try:
+        await jobs.fail(
+            job, error_summary(cause), retry_after_s=settings.pg_delivery_interval_seconds
+        )
+    except jobs.JobLost:
+        pass  # taken by a fence, which waits the send out
+    except Exception as e:  # noqa: BLE001 — the lease's end releases the job to the loop
+        log.warning("shared.publish: job %s not released: %s", job.id, error_summary(e))
 
 
 def _definition_names(value: Any) -> tuple[str, list[str]]:
@@ -554,9 +595,6 @@ async def definitions(
     their `term`, `aliases`, `promoted_from`, `promoted_at` and `promotion_event`, the most
     recently promoted first, at most `limit`. A namespace holds at most its ceiling of live
     definitions, which promotion keeps."""
-    from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
-    from server.memory.domain.memory_types import DEFINITION
-
     end = DEFINITION_KEY_PREFIX[:-1] + chr(ord(DEFINITION_KEY_PREFIX[-1]) + 1)
     found = await (pg if conn is None else conn).fetch(
         _DEFINITIONS, org, namespace, DEFINITION_KEY_PREFIX, end, DEFINITION
@@ -591,9 +629,9 @@ BOOT_ACTOR = "process:boot-copy"
 _COPY_HEADS = """
 INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version,
     content_sha256, row, actor, source_class, updated_at)
-SELECT h.org, h.namespace, h.memory_key, h.memory_id, h.version, h.sha, h.row::jsonb, $7,
+SELECT h.org, h.namespace, h.memory_key, h.memory_id, h.version, h.sha, h.row::jsonb, $8,
     'imported', now()
-FROM unnest($1::text[], $2::text[], $3::text[], $4::uuid[], $5::bigint[], $6::text[], $8::text[])
+FROM unnest($1::text[], $2::text[], $3::text[], $4::uuid[], $5::bigint[], $6::text[], $7::text[])
     AS h(org, namespace, memory_key, memory_id, version, sha, row)
 ON CONFLICT DO NOTHING
 """
@@ -629,8 +667,8 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [uuid4() for _ in rows],
         [int(r["version"]) for r in rows],
         [str(r.get("content_sha256") or "") for r in rows],
-        BOOT_ACTOR,
         [json.dumps(encode_row(r["row"])) for r in rows],
+        BOOT_ACTOR,
     )
     sources = [
         (r["org"], r["namespace"], r["memory_key"], entry)
@@ -957,12 +995,23 @@ async def _columns(table: str, ch: _CHClient) -> dict[str, tuple[Any, ...]]:
     }
 
 
-async def partitioned(ch: _CHClient) -> bool:
+async def _partition_key(ch: _CHClient) -> str:
     row = await ch.query_one(
         "SELECT partition_key FROM system.tables "
         "WHERE database = currentDatabase() AND name = 'shared'"
     )
-    return bool(row and str(row.get("partition_key") or ""))
+    return str((row or {}).get("partition_key") or "")
+
+
+async def partitioned(ch: _CHClient) -> bool:
+    return bool(await _partition_key(ch))
+
+
+async def partition_columns(ch: _CHClient) -> tuple[str, ...]:
+    """The columns loom.shared is partitioned by when they are (org, namespace), its key's
+    leading columns, by which a walk pages (`boot_copies.walk`); none otherwise."""
+    key = (await _partition_key(ch)).replace(" ", "").strip("()")
+    return ("org", "namespace") if key == "org,namespace" else ()
 
 
 async def unpartition_start(ch: _CHClient) -> None:

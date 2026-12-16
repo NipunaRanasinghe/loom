@@ -33,7 +33,7 @@ from server.core.ch_writes import batched_insert_settings, committed_insert_sett
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
@@ -328,13 +328,13 @@ def _retirement_sources(
     return users, base, sources
 
 
-async def retirement_keeps_value(ch: _CHClient, conn: Any, row: Mapping[str, Any]) -> bool:
+async def retirement_keeps_value(conn: Any, row: Mapping[str, Any]) -> bool:
     """Under Postgres, in a demote's transaction, which holds the namespace's refusal locks
     and the key's head: whether the tombstone of `row`, the live head, may keep its value,
     as `shared_retirement` decides: its `promoted_from` names provable users and no erasure
     refuses a source's value."""
     users, _, sources = _retirement_sources(row)
-    return bool(users) and not await _shared_values_refused(ch, conn, sources)
+    return bool(users) and not await _shared_values_refused(None, conn, sources)
 
 
 @asynccontextmanager
@@ -384,8 +384,14 @@ async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
 
 
 async def _shared_values_refused(
-    ch: _CHClient, conn: Any, sources: Sequence[Mapping[str, Any]], *, erasure_only: bool = True
+    ch: _CHClient | None,
+    conn: Any,
+    sources: Sequence[Mapping[str, Any]],
+    *,
+    erasure_only: bool = True,
 ) -> bool:
+    """Whether an erasure (any refusal without `erasure_only`) refuses the value of
+    `sources`: read on `conn` when given, else on ClickHouse."""
     refused = False
     inspected = [refusals.inspect(value) for value in _readings(sources[0])]
     keys = {(str(row["org"]), str(row["namespace"]), str(row["user_id"])) for row in sources}
@@ -395,7 +401,9 @@ async def _shared_values_refused(
             refused |= (
                 await _matches_postgres(conn, key, inspected, erasure_only=erasure_only)
                 if conn is not None
-                else await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
+                else await _matches_clickhouse(
+                    ch or _default_client(), key, inspected, erasure_only=erasure_only
+                )
             )
     return refused
 

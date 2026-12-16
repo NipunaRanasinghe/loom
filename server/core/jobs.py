@@ -164,7 +164,7 @@ WITH job AS (
     FROM job, unnest($11::text[], $12::text[], $13::uuid[]) AS m(ns, user_id, id)
     WHERE job.id = $2
 )
-SELECT id, created_at FROM job
+SELECT {returned} FROM job
 """
 _INSERT = _INSERT_JOB.format(
     columns="lease_until",
@@ -172,13 +172,15 @@ _INSERT = _INSERT_JOB.format(
     conflict="ON CONFLICT (org, kind, dedup_key) "
     "WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL "
     "DO UPDATE SET updated_at = clock_timestamp()",
+    returned="id",
 )
 # A job its enqueuer's run already holds, as a claim leaves it: running under token 1, its
-# lease ($9 seconds) counted from the insert.
+# lease ($9 seconds) counted from the insert. Its `created_at` fills `Job.created_at`.
 _INSERT_HELD = _INSERT_JOB.format(
     columns="state, token, attempts, lease_until",
     values="'running', 1, 1, clock_timestamp() + make_interval(secs => $9)",
     conflict="",
+    returned="id, created_at",
 )
 # `_INSERT` of many jobs, each row with its own org, in one statement: a row the dedup
 # index takes in place of its own gets no index rows, as `_INSERT` gives it none.
@@ -570,21 +572,7 @@ async def enqueue(
     `dedup_key` the id of the kind's job of that key no run has started, if one exists: that
     job does the work, and the caller's commit holds it until it ends."""
     index = _indexed(payload)
-    args = (
-        org,
-        uuid4(),
-        kind,
-        namespace,
-        fair_key,
-        serial_key,
-        dedup_key,
-        index.payload,
-        float(delay_s),
-        index.users,
-        index.memory_namespaces,
-        index.memory_users,
-        index.memory_ids,
-    )
+    args = _insert_args(org, kind, namespace, fair_key, serial_key, dedup_key, index, delay_s)
     if conn is not None:
         return UUID(str(await conn.fetchval(_INSERT, *args)))
     async with pg.transaction() as own:
@@ -638,31 +626,50 @@ def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
     return [list(column) for column in zip(*rows, strict=True)] if rows else [[]] * width
 
 
-async def enqueue_held(spec: Spec, *, lease_s: float, conn: Any) -> Job:
-    """A job of `spec` held by the caller from its enqueue, in `conn`'s transaction (the
-    commit that causes it): running under token 1 and leased for `lease_s`, so no claim
-    takes it before the lease ends. The caller does the job's work after the commit and
-    completes it, or releases it to a later claim (`fail` with a retry); past the lease, a
-    claim takes it as it takes any running job whose lease ended. No dedup key: the job is
-    the caller's own."""
-    index = _indexed(spec.payload)
-    started = time.monotonic()
-    row = await conn.fetchrow(
-        _INSERT_HELD,
-        spec.org,
+def _insert_args(
+    org: str,
+    kind: str,
+    namespace: str,
+    fair_key: str,
+    serial_key: str | None,
+    dedup_key: str | None,
+    index: _Indexed,
+    seconds: float,
+) -> tuple[Any, ...]:
+    """The arguments of `_INSERT` and `_INSERT_HELD` for a new job: its columns, `seconds`
+    (its delay, or its lease) and its index rows."""
+    return (
+        org,
         uuid4(),
-        spec.kind,
-        spec.namespace,
-        spec.fair_key,
-        None,
-        None,
+        kind,
+        namespace,
+        fair_key,
+        serial_key,
+        dedup_key,
         index.payload,
-        float(lease_s),
+        float(seconds),
         index.users,
         index.memory_namespaces,
         index.memory_users,
         index.memory_ids,
     )
+
+
+async def enqueue_held(spec: Spec, *, lease_s: float, conn: Any) -> Job:
+    """A job of `spec` held by the caller from its enqueue, in `conn`'s transaction (the
+    commit that causes it): running under token 1 and leased for `lease_s`, so no claim
+    takes it before the lease ends. The caller does the job's work after the commit and
+    completes it, or releases it to a later claim (`fail` with a retry); past the lease, a
+    claim takes it as it takes any running job whose lease ended. A spec with a dedup key
+    or a delay is refused: the job is the caller's own, and runs now."""
+    if spec.dedup_key is not None or spec.delay_s:
+        raise ValueError("a held job takes no dedup key and no delay")
+    index = _indexed(spec.payload)
+    started = time.monotonic()
+    args = _insert_args(
+        spec.org, spec.kind, spec.namespace, spec.fair_key, None, None, index, lease_s
+    )
+    row = await conn.fetchrow(_INSERT_HELD, *args)
     return Job(
         org=spec.org,
         id=UUID(str(row["id"])),

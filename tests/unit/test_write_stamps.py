@@ -465,7 +465,7 @@ async def test_a_promotion_marks_its_inserts_after_its_commit(
 
     async def lock_head(*_a: Any, **_k: Any) -> pg_shared.WriterHead:
         log.append(("head", None))
-        return pg_shared.WriterHead(uuid4(), 0, None)
+        return pg_shared.WriterHead(uuid4(), 0, {})
 
     async def commit(_conn: Any, head: Any, row: Any, **kw: Any) -> jobs.Job:
         log.append(("head", None))

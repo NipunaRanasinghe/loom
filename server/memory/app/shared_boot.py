@@ -85,29 +85,17 @@ def _unstorable(row: Mapping[str, Any]) -> bool:
     )
 
 
-async def _partition(ch: Any) -> tuple[str, ...]:
-    """The columns loom.shared is partitioned by, when it is partitioned by (org,
-    namespace), the leading columns of its key; none otherwise."""
-    row = await ch.query_one(
-        "SELECT partition_key FROM system.tables "
-        "WHERE database = currentDatabase() AND name = 'shared'"
-    )
-    key = str((row or {}).get("partition_key") or "").replace(" ", "").strip("()")
-    return ("org", "namespace") if key == "org,namespace" else ()
-
-
 def copy_step(ch: Any, unfinished: Unfinished, summaries: SummaryReader) -> mode_steps.Step:
     """The copy, refused before its first page while the erasure ledger holds a scope it
     cannot read."""
     boot_copies.refuse_unreadable(COPY, unfinished.orgs)
     left: dict[str, set[str]] | None = None
-    partition: tuple[str, ...] = ()
+    partition: tuple[str, ...] | None = None
 
     async def left_entries() -> dict[str, set[str]]:
         """The summary entries of each org's unfinished user erasures, read once."""
-        nonlocal left, partition
+        nonlocal left
         if left is None:
-            partition = await _partition(ch)
             found: dict[str, set[str]] = {}
             for org, user in sorted(unfinished.users):
                 entries = await summaries(org, user) | await pg_shared.summary_entries(org, user)
@@ -126,6 +114,10 @@ def copy_step(ch: Any, unfinished: Unfinished, summaries: SummaryReader) -> mode
         )
 
     async def page(after: Any) -> mode_steps.Page:
+        nonlocal partition
+        if partition is None:
+            # The table's layout, read once: the copy runs before the rebuild changes it.
+            partition = await pg_shared.partition_columns(ch)
         entries = await left_entries()
         rows, last = await boot_copies.walk(
             ch, "loom.shared", KEY, SHARED_PERSISTED_COLS, after, partition=partition

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -250,7 +251,7 @@ async def _write_shared(
     """The promotion's write: on ClickHouse its row and vector, sent under the fence; under
     Postgres its head committed with a held job, which the caller sends after the commit
     (returned)."""
-    if held.publication.conn is not None:
+    if pg.enabled():
         return await _commit_head(row, vector, held)
     version = next_version()
     held.publication.mark(True)
@@ -434,7 +435,7 @@ async def _write_definition(
     key = row["memory_key"]
     conn = held.publication.conn
     await _check_shared_definitions(org, namespace, names, key, conn=conn)
-    if conn is not None:
+    if pg.enabled():
         return await _commit_head(row, vector_row, held)
     # Above the row and the vector: a demote cut off between the two left a retired
     # vector above the live row.
@@ -505,17 +506,19 @@ async def _check_shared_definitions(
 
 
 async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
-    if not input.memory_key.startswith(DEFINITION_KEY_PREFIX):
+    definition = input.memory_key.startswith(DEFINITION_KEY_PREFIX)
+    if definition:
+        note_budget_shape("definition")
+    if pg.enabled():
+        return await _demote_head(input, definition=definition)
+    if not definition:
         return await _demote(input)
     # Under the promotions' claim, reading what a promotion before it wrote.
-    note_budget_shape("definition")
     async with _definition_claim(input.org, input.namespace):
         return await _demote(input, definition=True)
 
 
 async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> MemoryDemoteOutput:
-    if pg.enabled():
-        return await _demote_head(input, definition=definition)
     # A definition's reads are strong: they run under the claim, after a promotion.
     row = await shared_repo.fetch_shared(
         input.org, input.namespace, input.memory_key, strong=definition
@@ -573,9 +576,21 @@ async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> Memo
     )
 
 
+@dataclass(frozen=True)
+class _Retired:
+    """A committed demote: its held job, how long to wait before sending it, and what the
+    demote answers."""
+
+    job: jobs.Job
+    wait_s: float
+    was_reversible: bool
+    tombstoned_at: datetime
+
+
 async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryDemoteOutput:
     """Under Postgres: one transaction under the namespace's refusal locks retires the key's
-    live head and enqueues its held job; the send follows the commit.
+    live head and enqueues its held job, under the definition claim for a definition; the
+    send follows the commit and the claim's end, as a promotion's does.
 
     The tombstone keeps the row's value and sources when its sources are provable users and
     no erasure refuses their value, and its job carries it with the retired vector.
@@ -583,6 +598,30 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     version alone (`pg_shared.version_only_row`), and once the scrubbed runs can no longer
     land a send, its job deletes the key's rows below it: no row keeps a copy whose source
     cannot be proved."""
+    # Read before the claim, whose statement bound would shorten it: the scrubbed runs
+    # send outside the claim.
+    bound_s = pg.insert_bound_s()
+    async with AsyncExitStack() as stack:
+        if definition:
+            # Under the promotions' claim, reading what a promotion before it wrote.
+            await stack.enter_async_context(_definition_claim(input.org, input.namespace))
+        retired = await _retire_head(input, definition=definition, bound_s=bound_s)
+    if retired is None:
+        return MemoryDemoteOutput(demoted=False, was_reversible=False)
+    if retired.wait_s > 0:
+        log.info("demote waits %.0f s for the scrubbed publishers to stop", retired.wait_s)
+        await asyncio.sleep(retired.wait_s)
+    await shared_publish.send_held(retired.job)
+    return MemoryDemoteOutput(
+        demoted=True, was_reversible=retired.was_reversible, tombstoned_at=retired.tombstoned_at
+    )
+
+
+async def _retire_head(
+    input: MemoryDemoteInput, *, definition: bool, bound_s: float
+) -> _Retired | None:
+    """The demote's transaction; None when the key has no live head. `bound_s` is how long
+    after its lease a scrubbed run's send can still land (`pg.insert_bound_s`)."""
     org, namespace, key = input.org, input.namespace, input.memory_key
     floor = 0
     if definition:
@@ -592,15 +631,14 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, [{"org": org, "namespace": namespace}])
         head = await pg_shared.read_head(org, namespace, key, conn=conn, lock="UPDATE")
-        if head is None or head.row is None or head.row["tombstoned_at"] is not None:
-            return MemoryDemoteOutput(demoted=False, was_reversible=False)
+        if head is None or head.row["tombstoned_at"] is not None:
+            return None
         row = head.row
         until = row["reversible_until"]
-        was_reversible = bool(until) and until >= now_naive
         version = version_over(max(head.version, floor))
-        scrubbed: list[float] = []
+        wait_s = 0.0
         sha = head.content_sha256
-        if await refusals.retirement_keeps_value(get_client(), conn, row):
+        if await refusals.retirement_keeps_value(conn, row):
             tomb = {
                 **row,
                 "rationale": input.rationale or row["rationale"],
@@ -611,11 +649,11 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
             sources = await pg_shared.head_sources(conn, org, namespace, key)
         else:
             scrubbed = await jobs.scrub_memory(conn, org, namespace, head.memory_id)
+            # A finished job's lease ended at its completion, so its time left can be
+            # below zero.
+            wait_s = max(0.0, max(scrubbed) + bound_s) if scrubbed else 0.0
             tomb = pg_shared.version_only_row(row, version=version, when=now_naive)
             sources, sha = {}, ""
-        # The held job's lease outlasts every scrubbed run's send, so no claim sends the
-        # delete while one may still land.
-        waited = max(scrubbed) + pg.insert_bound_s() if scrubbed else 0.0
         job = await pg_shared.commit(
             conn,
             head,
@@ -625,8 +663,8 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
             actor=writer_actor(),
             source_class=head.source_class,
             sources=sources,
-            lease_s=settings.pg_request_lease_seconds + waited,
+            # The held job's lease outlasts every scrubbed run's send, so no claim sends
+            # the delete while one may still land.
+            lease_s=settings.pg_request_lease_seconds + wait_s,
         )
-    await pg.wait_out(scrubbed)
-    await shared_publish.send_held(job)
-    return MemoryDemoteOutput(demoted=True, was_reversible=was_reversible, tombstoned_at=now_naive)
+    return _Retired(job, wait_s, bool(until) and until >= now_naive, now_naive)

@@ -49,13 +49,16 @@ def repair(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         yield refusals.Publication(lambda _b: None, object())
         log.append("COMMIT")
 
-    async def read_head(*key: Any, conn: Any = None, lock: str = "") -> pg_shared.WriterHead:
+    async def read_head(*key: Any, conn: Any = None, lock: Any = None) -> pg_shared.WriterHead:
         assert conn is not None and lock == "SHARE"
         log.append("head")
         return pg_shared.WriterHead(HEAD, 9, state["head"])
 
-    async def enqueue(_conn: Any, org: str, ns: str, head: Any, *, lease_s: float) -> jobs.Job:
-        assert head.memory_id == HEAD and lease_s == settings.pg_request_lease_seconds
+    async def enqueue(
+        _conn: Any, org: str, ns: str, key: str, head: Any, *, lease_s: float
+    ) -> jobs.Job:
+        assert key == "shared/k" and head.memory_id == HEAD
+        assert lease_s == settings.pg_request_lease_seconds
         log.append("job")
         return jobs.Job(org, uuid4(), pg_shared.KIND, ns, {}, 1, 1, WHEN, 10**12)
 
@@ -111,10 +114,26 @@ async def test_a_repair_whose_send_fails_releases_its_job_and_raises(
 async def test_a_repair_past_its_lease_sends_nothing(
     repair: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def late(_conn: Any, org: str, ns: str, head: Any, *, lease_s: float) -> jobs.Job:
+    async def late(
+        _conn: Any, org: str, ns: str, key: str, head: Any, *, lease_s: float
+    ) -> jobs.Job:
         return jobs.Job(org, uuid4(), pg_shared.KIND, ns, {}, 1, 1, WHEN, 0.0)
 
     monkeypatch.setattr(pg_shared, "enqueue_repair", late)
     with pytest.raises(pg_lease.PublicationPending):
         await shared_repo.repair_shared_embeddings([_vector()], ch=None)  # type: ignore[arg-type]
     assert "insert" not in repair["log"]
+
+
+async def test_a_repair_whose_job_is_not_completed_keeps_the_vector_it_sent(
+    repair: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vector landed: the job, which carries no row, is left to its lease's end."""
+
+    async def down(_job: Any) -> None:
+        raise ConnectionError("Postgres is down")
+
+    monkeypatch.setattr(jobs, "complete", down)
+    row = _vector()
+    assert await shared_repo.repair_shared_embeddings([row], ch=None) == [row]  # type: ignore[arg-type]
+    assert repair["log"] == ["BEGIN", "head", "job", "COMMIT", "insert"]

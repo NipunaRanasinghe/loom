@@ -498,19 +498,20 @@ commit is no memory revision, and its erasure keeps today's rules: a user's copi
 heads its sources name, and the copies of the summaries the user's memories fed.
 
 A promotion, a definition and a demote commit the head and its job in one transaction, with
-no ClickHouse statement while it is open, and send the job's rows after the commit as its
-first run (`jobs.enqueue_held`: the job is enqueued already held, under a lease of
-`LOOM_PG_REQUEST_LEASE_SECONDS`). A send that fails or outruns the lease releases the job to
-`pg_delivery` and answers 503 `PUBLICATION_PENDING` with `committed: true`. A promotion
-locks the key's head, or inserts a placeholder that its commit fills, so two first
-promotions of a key make one head and keep its memory id. The definition checks read the
-heads, and a definition's version is drawn above the newest shared vector of its key, which
-ClickHouse is asked before the transaction opens. A demote's tombstone keeps the row's value
-and sources while those name provable users and no erasure refuses their value; otherwise
-the demote scrubs the key's pending versions from their jobs and leaves a version-only head,
-whose job deletes the key's rows below it once no scrubbed run can still land a send. A
-shared vector's repair commits a job that carries no row, so a later erasure, redaction or
-demote scrubs it and waits its lease out, and sends the vector after the commit.
+no ClickHouse statement while it is open, and send the job's rows after the commit, and for
+a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
+already held, under a lease of `LOOM_PG_REQUEST_LEASE_SECONDS`). A send that fails or
+outruns the lease releases the job to `pg_delivery` and answers 503 `PUBLICATION_PENDING`
+with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
+commit fills, so two first promotions of a key make one head and keep its memory id. The
+definition checks read the heads, and a definition's version is drawn above the newest
+shared vector of its key, which ClickHouse is asked before the transaction opens. A demote's
+tombstone keeps the row's value and sources while those name provable users and no erasure
+refuses their value; otherwise the demote scrubs the key's pending versions from their jobs
+and leaves a version-only head, whose job deletes the key's rows below it once no scrubbed
+run can still land a send. A shared vector's repair commits a job that carries no row, so a
+later erasure, redaction or demote scrubs it and waits its lease out, and sends the vector
+after the commit.
 
 `pg_delivery` itself claims `publish` jobs under the delivery fencing
 (`server/core/pg_lease.py`), so each cell has one publication path per journal.

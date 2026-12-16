@@ -11,6 +11,7 @@ copy (server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -402,9 +403,9 @@ async def test_two_first_promotions_of_a_key_commit_one_head_and_a_job_each(dsn:
     assert not second.done(), "the second waits on the first's placeholder"
     gate.set()
     (head_a, job_a), (head_b, job_b) = await first, await second
-    assert head_a.version == 0 and head_a.row is None  # the first one's placeholder
+    assert head_a.version == 0 and head_a.row == {}  # the first one's placeholder
     # The second built on the first's committed head: same memory id, a higher version.
-    assert head_b.memory_id == head_a.memory_id and head_b.row is not None
+    assert head_b.memory_id == head_a.memory_id and head_b.row
     assert head_b.version == head_b.row["version"] > 0
     stored = await pg_shared.read_head("o", "n", "k")
     assert stored is not None and stored.memory_id == head_a.memory_id
@@ -436,6 +437,46 @@ async def test_a_held_job_released_after_a_failed_send_is_claimed_again(dsn: str
     await jobs.fail(job, "ClickHouse is down", retry_after_s=0)
     _, taken = await jobs.claim(pg_shared.KIND, limit=10, lease_s=60)
     assert [t.id for t in taken] == [job.id] and taken[0].token > job.token
+
+
+async def test_a_no_publish_demote_of_a_finished_jobs_head_holds_its_job_a_full_lease(
+    dsn: str,
+) -> None:
+    """A finished job's lease ended at its completion, so past its quiet time a demote that
+    scrubs it waits for nothing and holds its own job for the request's lease."""
+    from server.memory.api.models_lifecycle import MemoryDemoteInput
+    from server.memory.app import promote
+
+    unprovable = "other/n/agent/alice/-/k"  # names another org: no source user is proved
+    async with pg.transaction() as conn:
+        head = await pg_shared.lock_head(conn, "o", "n", "k", actor="agent", source_class="user")
+        done = await pg_shared.commit(
+            conn,
+            head,
+            _row("n", "k", version_over(0), [unprovable]),
+            content_sha256="sha",
+            actor="agent",
+            source_class="user",
+            sources={unprovable: None},
+            lease_s=60,
+        )
+    await jobs.complete(done)
+    await pg.execute(
+        "UPDATE loom.jobs SET lease_until = lease_until - interval '120 seconds' "
+        "WHERE org = 'o' AND id = $1",
+        done.id,
+    )
+    demote = MemoryDemoteInput(org="o", namespace="n", memory_key="k")
+    retired = await promote._retire_head(demote, definition=False, bound_s=pg.insert_bound_s())
+    assert retired is not None and retired.wait_s == 0
+    assert retired.job.deadline > time.monotonic() + settings.pg_request_lease_seconds - 5
+    left = await pg.fetchval(
+        "SELECT extract(epoch FROM lease_until - now()) FROM loom.jobs WHERE org = 'o' AND id = $1",
+        retired.job.id,
+    )
+    assert float(left) > settings.pg_request_lease_seconds - 5
+    stored = await pg_shared.read_head("o", "n", "k")
+    assert stored is not None and pg_shared.version_only(stored.row)
 
 
 async def test_an_aborted_first_promotion_leaves_no_head(dsn: str) -> None:

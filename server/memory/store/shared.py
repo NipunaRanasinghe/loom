@@ -13,9 +13,9 @@ let the two go out of sync.
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Sequence
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from server.core.ch_writes import mirrored_insert_settings
@@ -49,8 +49,6 @@ SHARED_PERSISTED_COLS: tuple[str, ...] = (
     "version",
 )
 register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)
-
-log = logging.getLogger(__name__)
 
 
 async def insert_shared_row(
@@ -173,9 +171,12 @@ async def repair_shared_embeddings(
     under the job's lease: an erasure, a redaction or a demote that commits after it scrubs
     the job and waits the lease out before it deletes or retires the vectors. No ClickHouse
     statement runs while the transaction is open."""
+    from server.core import pg
     from server.core.hashing import sha256_value
     from server.memory.domain.trust import verification_state
+    from server.memory.store import pg_shared
     from server.memory.store.refusals import source_publication
+    from server.settings import settings
 
     written = []
     for row in rows:
@@ -196,15 +197,12 @@ async def repair_shared_embeddings(
         job = None
         key = (row["org"], row["namespace"], row["memory_key"])
         async with source_publication(ch, source, row["memory_key"], refusal_users=users) as pub:
-            if pub.conn is not None:
-                from server.memory.store import pg_shared
-                from server.settings import settings
-
+            if pg.enabled():
                 head = await pg_shared.read_head(*key, conn=pub.conn, lock="SHARE")
                 if head is None or head.row != shared:
                     continue
                 job = await pg_shared.enqueue_repair(
-                    pub.conn, *key[:2], head, lease_s=settings.pg_request_lease_seconds
+                    pub.conn, *key, head, lease_s=settings.pg_request_lease_seconds
                 )
             else:
                 if await fetch_shared(*key, strong=True, ch=ch) != shared:
@@ -213,35 +211,11 @@ async def repair_shared_embeddings(
                 await insert_shared_embedding(vector, ch=ch)
                 pub.mark(False)
         if job is not None:
-            await _send_repair(job, vector, ch)
+            # A failed send raises, for the embedding worker to try the repair again: the
+            # job carries no row, so the publish loop cannot send the vector.
+            await pg_shared.send_held(job, partial(pg_shared.insert_vectors, [vector], ch=ch))
         written.append(row)
     return written
-
-
-async def _send_repair(job: Any, vector: dict[str, Any], ch: _CHClient) -> None:
-    """A repair's vector sent after its commit, under its job's lease, then the job
-    completed. A send that fails releases the job, which carries nothing, to the publish
-    loop, and raises for the embedding worker to try the repair again."""
-    from server.core import jobs, pg_lease
-    from server.core.error_summary import error_summary
-    from server.memory.store import pg_shared
-    from server.settings import settings
-
-    try:
-        with pg_lease.leased(job.deadline):
-            await pg_shared.insert_vectors([vector], ch=ch)
-    except Exception as e:
-        try:
-            await jobs.fail(
-                job, error_summary(e), retry_after_s=settings.pg_delivery_interval_seconds
-            )
-        except Exception as released:  # noqa: BLE001 — the lease's end releases the job
-            log.warning("shared repair: job not released: %s", error_summary(released))
-        raise
-    try:
-        await jobs.complete(job)
-    except jobs.JobLost:
-        pass  # a scrub took the job while the send ran, and waits its lease out
 
 
 async def writer_head(

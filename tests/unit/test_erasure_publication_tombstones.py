@@ -418,6 +418,64 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(scop
     assert ch.inserts == ([] if purged else [row])
 
 
+@pytest.mark.parametrize("scope", ["", "identity", "namespace", "user_id", "erased_identity"])
+@pytest.mark.parametrize("user", ["alice", "alice/team", ""])
+async def test_a_postgres_demote_keeps_no_value_an_erasure_refuses(scope, user):
+    """Under Postgres a demote decides in its transaction whether its tombstone keeps the
+    value (`refusals.retirement_keeps_value`): not when an erasure of a source user, of the
+    namespace or of an erased identity holds it, whichever user an ambiguous entry names."""
+    from server.memory.store import refusals, shared
+
+    head = _row(value="retired copper lark", user_id=user)
+    row = {
+        **dict.fromkeys(shared.SHARED_PERSISTED_COLS),
+        "org": head.org,
+        "namespace": head.namespace,
+        "memory_key": head.memory_key,
+        "value": '"retired copper lark"',
+        "version": 200,
+        "tombstoned_at": None,
+        "promoted_from": [
+            "/".join(
+                str(getattr(head, c))
+                for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+            )
+        ],
+    }
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            if "AS found" in sql:
+                # A match wherever the probe binds a fingerprint ($3-$14).
+                return [{"found": True}] if any(args[2:14]) else []
+            # The policy read: `scope` holds a deleted value of the row's user ($3).
+            if not scope or args[2] != [user or "-"]:
+                return []
+            holder = "" if scope == "namespace" else user or "-"
+            return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
+
+    refused = scope in {"namespace", "user_id", "erased_identity"}
+    assert await refusals.retirement_keeps_value(Connection(), row) is not refused
+
+
+async def test_a_postgres_demote_of_a_copy_with_no_provable_source_keeps_no_value():
+    from server.memory.store import refusals, shared
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            raise AssertionError("no proof to check against the policy")
+
+    row = {
+        **dict.fromkeys(shared.SHARED_PERSISTED_COLS),
+        "org": "o",
+        "namespace": "n",
+        "memory_key": "k",
+        "value": '"retired copper lark"',
+        "promoted_from": ["other/n/a/alice/s/k"],
+    }
+    assert await refusals.retirement_keeps_value(Connection(), row) is False
+
+
 async def test_shared_repair_cannot_borrow_an_ambiguous_neighbors_point_consent():
     import json
 
