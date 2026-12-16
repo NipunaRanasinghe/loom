@@ -309,6 +309,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "document_blob_gc_enabled",
         "document_blob_gc_interval_seconds",
     ),
+    # The context offload objects no Postgres head names, at the originals' cadence.
+    _Worker(
+        "context_offload_gc",
+        "server.memory.workers.offload_gc",
+        "document_blob_gc_enabled",
+        "document_blob_gc_interval_seconds",
+        runs_under="postgres",
+    ),
     _Worker(
         "knowledge_ingest",
         "server.knowledge.workers.ingest",
@@ -1107,6 +1115,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
     "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
     "document_blob_gc": "deletes originals no live document names",
+    "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",

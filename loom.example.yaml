@@ -6267,14 +6267,18 @@ settings:
   # The sweep that deletes originals no live document points at: those of deleted and
   # re-uploaded documents, and of documents that retention (retention_documents_days, a
   # namespace's retention_days; the ClickHouse authority only) aged out. Their bucket
-  # objects go with them; a walk of the bucket deletes any object left. [restart]
+  # objects go with them; a walk of the bucket deletes any object left. Under the
+  # Postgres authority it also switches the walk of the context offload objects (the
+  # context_offload_gc worker). [restart]
   # document_blob_gc_enabled: true
 
-  # Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last
-  # stopped: one walk takes a pass per this many thousand keys. [restart]
+  # Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a
+  # pass, from where the last stopped: one walk takes a pass per this many thousand
+  # keys. [restart]
   # document_blob_gc_object_pages: 20
 
-  # Seconds between document-original GC sweeps. [restart]
+  # Seconds between document-original GC sweeps, and between passes of the context
+  # offload objects' walk. [restart]
   # document_blob_gc_interval_seconds: 3600
 
   # Seconds an original must have gone unwritten before the sweep may remove it. A write

@@ -239,6 +239,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
     ),
     Batch("loom.conversation_marks", (("namespace", "text"),)),
+    Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -346,27 +347,38 @@ def bucket_prefix(org: str) -> str:
 
 def _owned(org: str) -> Any:
     def owned(key: str) -> bool:
-        scope = object_store.scope_of(key)
+        scope = object_store.scope_of(key) or object_store.offload_scope_of(key)
         return scope is not None and scope[0] == org
 
     return owned
 
 
+def _prefixes(org: str) -> list[str]:
+    """The prefixes `org`'s objects sit under: its originals', and under the Postgres
+    authority its context offloads' (`object_store.offload_prefix`)."""
+    if pg.enabled():
+        return [bucket_prefix(org), object_store.offload_prefix(org)]
+    return [bucket_prefix(org)]
+
+
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket; none with no bucket."""
+    """Every object of `org` in the document bucket; none with no bucket."""
     if settings.document_s3_bucket:
-        await object_store.delete_under(
-            settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
-        )
+        await object_store.delete_under(settings.document_s3_bucket, _prefixes(org), _owned(org))
 
 
-async def object_residue(org: str) -> int:
-    """The originals of `org` on the first listing page under its prefix."""
+async def object_residue(org: str) -> dict[str, int]:
+    """The objects of `org` on the first listing page under each of its prefixes, by
+    prefix; a prefix with none is left out."""
     bucket = settings.document_s3_bucket
     if not bucket:
-        return 0
-    page = await object_store.list_page(bucket, bucket_prefix(org))
-    return sum(1 for o in page.objects if _owned(org)(o.key))
+        return {}
+    left = {}
+    for prefix in _prefixes(org):
+        page = await object_store.list_page(bucket, prefix)
+        if n := sum(1 for o in page.objects if _owned(org)(o.key)):
+            left[prefix] = n
+    return left
 
 
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:

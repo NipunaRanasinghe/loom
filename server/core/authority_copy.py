@@ -55,6 +55,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "conversation_states": "empty by design",
     "erased_messages": "empty by design",
     "conversation_marks": "empty by design",
+    "context_offloads": "empty by design",
+    "offloads_backfill": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

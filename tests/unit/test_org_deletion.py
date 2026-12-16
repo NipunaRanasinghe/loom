@@ -476,7 +476,10 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
     async def _none(*_a: Any, **_k: Any) -> int:
         return 0
 
-    monkeypatch.setattr(org_scope, "object_residue", _none)
+    async def _no_objects(_org: str) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
     monkeypatch.setattr(org_delete.backends, "all_backends", lambda: [])

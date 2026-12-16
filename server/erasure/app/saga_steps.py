@@ -742,6 +742,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_knowledge.delete",
         "pg_threads.delete",
         "pg_conversation_states.delete",
+        "pg_context_offloads.delete",
         "pg_cell_jobs.delete",
         "pg_suites.delete",
     }
@@ -781,6 +782,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # Before the jobs step, which fences the publications of the heads they delete.
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_user),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_user),
+    # Before `context_blobs.tombstone`, which deletes the rows a head names.
+    ("pg_context_offloads.delete", pg_steps.delete_pg_context_offloads_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
@@ -900,6 +903,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
+    ("pg_context_offloads.delete", pg_steps.delete_pg_context_offloads_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),

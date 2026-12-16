@@ -225,17 +225,18 @@ def _state_rows(rows: _CellRows) -> int:
 
 
 async def _prefix_objects() -> int:
-    """Objects under the cell's bucket prefix other than the probe's (0 with no bucket),
-    counted up to two."""
+    """Objects under the cell's bucket prefixes, the originals' and the context offloads',
+    other than the probe's (0 with no bucket), counted up to two each."""
     from server.core import cell_probe, object_store
 
     if not settings.document_s3_bucket:
         return 0
-    page = await object_store.list_page(
-        settings.document_s3_bucket, object_store.root_prefix(), max_keys=2
-    )
     probe = object_store.root_prefix() + cell_probe.OBJECT_NAME
-    return sum(1 for o in page.objects if o.key != probe)
+    found = 0
+    for prefix in (object_store.root_prefix(), object_store.offload_root()):
+        page = await object_store.list_page(settings.document_s3_bucket, prefix, max_keys=2)
+        found += sum(1 for o in page.objects if o.key != probe)
+    return found
 
 
 def new_nonces() -> dict[str, str | None]:

@@ -2945,18 +2945,18 @@
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left."
+          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left. Under the Postgres authority it also switches the walk of the context offload objects (the context_offload_gc worker)."
         },
         "document_blob_gc_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between document-original GC sweeps."
+          "description": "Seconds between document-original GC sweeps, and between passes of the context offload objects' walk."
         },
         "document_blob_gc_object_pages": {
           "default": 20,
           "minimum": 1,
           "type": "integer",
-          "description": "Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
+          "description": "Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
         },
         "document_blob_min_age_seconds": {
           "default": 3600,

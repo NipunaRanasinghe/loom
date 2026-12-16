@@ -6423,12 +6423,15 @@ class StorageSettings(BaseModel):
     # and re-uploaded documents, and of documents that retention
     # (retention_documents_days, a namespace's retention_days; the ClickHouse authority
     # only) aged out. Their bucket objects go with them; a walk of the bucket deletes
-    # any object left.
+    # any object left. Under the Postgres authority it also switches the walk of the
+    # context offload objects (the context_offload_gc worker).
     document_blob_gc_enabled: bool = True
-    # Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last
-    # stopped: one walk takes a pass per this many thousand keys.
+    # Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads
+    # a pass, from where the last stopped: one walk takes a pass per this many thousand
+    # keys.
     document_blob_gc_object_pages: int = Field(default=20, ge=1)
-    # Seconds between document-original GC sweeps.
+    # Seconds between document-original GC sweeps, and between passes of the context
+    # offload objects' walk.
     document_blob_gc_interval_seconds: int = 3600
     # Seconds an original must have gone unwritten before the sweep may remove
     # it. A write stores its original before the document row that names it, so

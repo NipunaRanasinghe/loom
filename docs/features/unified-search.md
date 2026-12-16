@@ -550,15 +550,19 @@ print(pack.rendered.rsplit("\n", 1)[-1])
 
 ## `context.offload` and `context.fetch`
 
-`context.offload` (writer) parks a large tool result, such as a long log, in `loom.context_blobs` (ZSTD-compressed)
-and returns a one-line `pointer` with the key, size and summary to put in the transcript instead. `context.fetch`
-(viewer) reads it back as a character slice (`offset`, `limit` default 4,000, up to 64,000) or as the lines matching
-a case-insensitive regex `pattern` with `context_lines` around them.
+`context.offload` (writer) parks a large tool result, such as a long log, and returns a one-line `pointer` with the
+key, size and summary to put in the transcript instead. `context.fetch` (viewer) reads it back as a character slice
+(`offset`, `limit` default 4,000, up to 64,000) or as the lines matching a case-insensitive regex `pattern` with
+`context_lines` around them.
 
 - An empty `blob_key` is content-addressed (`blob/<sha256 prefix>`); parking the same output twice stores one row.
 - `summary` is the caller's one-liner; empty means the first 200 characters. No model call is made.
 - A blob expires after `ttl_seconds` (default 7 days, 60 s to 90 days). The size cap is `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`.
 - Scope is the namespace: any agent in it can fetch the blob.
+- Where it is kept: ClickHouse-only, a `loom.context_blobs` row (ZSTD-compressed). Under the Postgres authority, a
+  head in Postgres and the bytes in the document bucket, or in a `loom.context_blobs` row without one; offloading
+  the same content again under the same key moves the expiry and stores nothing new ([storage
+  layout](../architecture/storage-layout.md#context-offloads)).
 
 The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 

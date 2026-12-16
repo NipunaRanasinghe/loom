@@ -222,6 +222,8 @@ that moves it.
 | `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                          |
 | `loom.threads_backfill`                 | one row                                                    | when the boot's copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                            |
 | `loom.saved_states_backfill`            | one row                                                    | when the boot's copy of the saved state ClickHouse's messages hold into the conversation message heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                     |
+| `loom.context_offloads`                 | `(org, namespace, blob_key)`                               | a context offload's head: its metadata, the writer's expiry and the location of its bytes, an object in the document bucket or a `loom.context_blobs` row, never the bytes ([storage layout](storage-layout.md#context-offloads))                                                                                                                                                       |
+| `loom.offloads_backfill`                | one row                                                    | when the boot's copy of ClickHouse's live offloads into heads ended, or the walk in progress and the last key it copied                                                                                                                                                                                                                                                                 |
 | `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                             |
 | `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, the deadline of a link in flight (`link_until`), and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                   |
 | `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                     |
@@ -1539,21 +1541,20 @@ answers its retryable 503, as its own commit would while the standby is down.
 
 ### Retention sweeps
 
-Rows that have served their time are deleted by two always-on workers, not by the
-delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
-erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
-of each that no head holds), taken-over settled deliveries past the insert bound, and each
-publish kind's jobs once done or cancelled and no run of them may send;
-`knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
-deliveries and ingestion jobs no run has saved for 30 days, and walks the conversation
-thread heads namespace by namespace, deleting each one unchanged for longer than its
-namespace's conversation retention window whose thread holds no live turn
+Rows that have served their time are deleted by two always-on workers, not by the delivery
+passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours, erased memories'
+ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row of each that no head
+holds), taken-over settled deliveries past the insert bound, context offload heads past
+their expiry with their bucket objects, and each publish kind's jobs once done or cancelled
+and no run of them may send; `knowledge_pg_retention_sweep` deletes erased documents' ids,
+settled knowledge deliveries and ingestion jobs no run has saved for 30 days, and walks the
+conversation thread heads namespace by namespace, deleting each one unchanged for longer
+than its namespace's conversation retention window whose thread holds no live turn
 (`server/knowledge/app/thread_retention.py`), then the conversation message heads and
-projection rows whose message is gone (`server/knowledge/app/state_retention.py`). They
-run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
-does not stop retention, on the delivery passes' busy and idle intervals, and run only
-under the Postgres authority. Two workers, one per plane, because each plane's sweeps
+projection rows whose message is gone (`server/knowledge/app/state_retention.py`). They run
+whatever `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse
+incident does not stop retention, on the delivery passes' busy and idle intervals, and run
+only under the Postgres authority. Two workers, one per plane, because each plane's sweeps
 live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN

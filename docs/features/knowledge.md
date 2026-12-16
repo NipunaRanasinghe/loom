@@ -4995,9 +4995,12 @@ the rows merge). An object a crash leaves is the sweep's, as an upload's is. The
 is idempotent: run it again after a stop or a failure.
 
 The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
-`s3:ListBucket` on the bucket and prefix. Without `s3:ListBucket`, S3 answers a read of a
-missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a gone original
-answers `503` rather than `410`, and the sweep's walk and every erasure of the bucket fail.
+`s3:ListBucket` on the bucket and prefix, and under the Postgres authority on
+`<document_s3_prefix>-offloads/` too, where context offloads keep their bytes ([storage
+layout](../architecture/storage-layout.md#context-offloads)). Without `s3:ListBucket`, S3
+answers a read of a missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a
+gone original answers `503` rather than `410`, and the sweep's walk and every erasure of the
+bucket fail.
 
 The `document_blob_gc` sweep, with a bucket:
 

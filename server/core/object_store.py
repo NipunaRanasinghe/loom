@@ -10,8 +10,13 @@ deleting one write's object never deletes another's. The org and namespace
 segments are percent-encoded, so a `/` in a name cannot place an object under
 another namespace's prefix.
 
+Under the Postgres authority a context offload's bytes are an object too,
+`<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`, beside the originals'
+root (`offload_root`), named by its head's `location`
+(server/memory/store/pg_context_offloads.py).
+
 The bucket is written with the store's own SHA-256 check, so bytes that do not
-hash to the sha in their key are refused by the store, not kept.
+hash to the given sha are refused by the store, not kept.
 
 boto3 is synchronous: every call runs in a worker thread. Credentials come from
 boto3's chain (environment, profile, instance role); none is a Loom setting.
@@ -115,6 +120,42 @@ def in_namespaces(key: str, org: str, namespaces: Collection[str]) -> bool:
     namespace `acme`."""
     scope = scope_of(key)
     return scope is not None and scope[0] == org and scope[1] in namespaces
+
+
+def offload_root() -> str:
+    """The key prefix every context offload's object sits under: beside the originals'
+    root, not under it, so the originals' sweep and erasure never list one."""
+    return f"{settings.document_s3_prefix}-offloads/"
+
+
+def offload_prefix(org: str, *scope: str) -> str:
+    """The prefix of an org's offload objects, or of a namespace's and a user's in it
+    (`scope`: the namespace, then the user), ending in '/'."""
+    return offload_root() + "".join(f"{quote(part, safe='')}/" for part in (org, *scope))
+
+
+def offload_scope_of(key: str) -> tuple[str, str, str, str] | None:
+    """The (org, namespace, user_id, write id) of a key under `offload_root()`, or None
+    for a key that is not an offload's."""
+    root = offload_root()
+    if not key.startswith(root):
+        return None
+    parts = key[len(root) :].split("/")
+    if len(parts) != 4 or not all(parts) or len(parts[3]) != _WRITE_ID_LEN:
+        return None
+    return unquote(parts[0]), unquote(parts[1]), unquote(parts[2]), parts[3]
+
+
+def offload_location(org: str, namespace: str, user_id: str, write_id: str) -> Location:
+    """Where an offload's bytes go: `<offload root><org>/<namespace>/<user_id>/<write id>`.
+    Refuses names whose key would pass MAX_KEY, the bucket walk's cursor."""
+    key = f"{offload_prefix(org, namespace, user_id)}{write_id}"
+    if len(key) > MAX_KEY:
+        raise ValidationError(
+            f"the org, namespace and user names are too long for an object key "
+            f"({len(key)} > {MAX_KEY})"
+        )
+    return Location(settings.document_s3_bucket, key)
 
 
 def original_prefix(org: str, namespace: str, sha: str) -> str:
@@ -483,6 +524,26 @@ async def _pages(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
         after = listing.objects[-1].key
 
 
+async def sub_prefixes(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
+    """The prefixes one level below `prefix` (up to the next '/'), a listing page at a
+    time: one entry for each, however many objects it holds."""
+    token = ""
+    while True:
+        args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/"}
+        if token:
+            args["ContinuationToken"] = token
+        try:
+            page = await _listing_or_delete("list_objects_v2", **args)
+        except _store_errors() as e:
+            raise _failed("list", f"s3://{bucket}/{prefix}", e) from e
+        found = [str(p["Prefix"]) for p in page.get("CommonPrefixes", [])]
+        if found:
+            yield found
+        token = str(page.get("NextContinuationToken") or "")
+        if not page.get("IsTruncated") or not token:
+            return
+
+
 async def keys_under(bucket: str, prefix: str) -> list[str]:
     """Every key under `prefix`: for a prefix known to hold few."""
     return [k async for keys in _pages(bucket, prefix) for k in keys]
@@ -514,6 +575,18 @@ async def delete(bucket: str, keys: list[str]) -> None:
                 f"object store delete kept {len(errors)} object(s) ({errors[0].get('Code', '')})",
                 operation="delete",
             )
+
+
+async def delete_locations(locations: Collection[str]) -> None:
+    """The objects among `locations` (`s3://<bucket>/<key>`), by bucket; any other location
+    is not an object and is passed over."""
+    keys: dict[str, list[str]] = {}
+    for location in locations:
+        if location.startswith(SCHEME):
+            loc = Location.parse(location)
+            keys.setdefault(loc.bucket, []).append(loc.key)
+    for bucket, batch in keys.items():
+        await delete(bucket, batch)
 
 
 async def delete_under(bucket: str, prefixes: list[str], owned: Callable[[str], bool]) -> None:
