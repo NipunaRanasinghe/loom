@@ -20,7 +20,7 @@ ClickHouse-only deployments never reach this module: each caller branches on `pg
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -75,8 +75,7 @@ _BIGINT_MAX = 2**63 - 1
 _CLOCK = "(extract(epoch FROM clock_timestamp()) * 1e9)::bigint"
 # Postgres sets it: neither a writer's clock nor a delivery landing late orders two writes.
 _NEXT_VERSION = f"GREATEST(c.version + 1, {_CLOCK})"
-_PAGE = 1000  # not a setting: rows a page of the copy and of the rebuild reads
-_TWIN = "loom.code_repos_rebuild"
+_PAGE = 1000  # not a setting: rows a page of the copy reads
 
 
 def _kind(column: str) -> str:
@@ -102,10 +101,7 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     for column, value in row.items():
         if column not in TYPES:
             raise ValidationError(f"loom.code_repos has no column {column!r}")
-        if pg.unstorable(value):
-            raise ValidationError(
-                f"{column} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+        pg.refuse_unstorable({column: value})
         kind = _kind(column)
         if kind == "seconds":
             value = value if isinstance(value, datetime) else datetime.fromtimestamp(0, UTC)
@@ -218,6 +214,22 @@ async def is_registered(org: str, namespace: str) -> bool:
     )
 
 
+async def holds(org: str, namespace: str) -> bool:
+    """Whether the namespace holds an active row, a maintainer's access row included: a
+    later owner of the name would inherit the entry (the name-in-use check)."""
+    await _copied()
+    if pg.unstorable((org, namespace)):
+        return False
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1 AND namespace = $2 "
+            "AND active)",
+            org,
+            namespace,
+        )
+    )
+
+
 async def registered_namespaces(org: str) -> frozenset[str]:
     """The namespaces of `org` that `is_registered` answers True for."""
     await _copied()
@@ -234,11 +246,17 @@ async def restricted(org: str) -> set[tuple[str, str]]:
     """The (org, namespace) of every row classified restricted, of `org` or of every org
     for '*': the head, so a restriction committed and not yet delivered counts."""
     await _copied()
-    rows = await pg.fetch(
-        "SELECT org, namespace FROM loom.code_repos "
-        "WHERE classification = 'restricted' AND ($1 = '*' OR org = $1)",
-        org,
-    )
+    if org == "*":
+        sql = "SELECT org, namespace FROM loom.code_repos WHERE classification = 'restricted'"
+        rows = await pg.fetch(sql)
+    elif pg.unstorable(org):
+        return set()
+    else:
+        sql = (
+            "SELECT org, namespace FROM loom.code_repos "
+            "WHERE org = $1 AND classification = 'restricted'"
+        )
+        rows = await pg.fetch(sql, org)
     return {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 
@@ -319,7 +337,7 @@ async def change_access(
     """Set the active row's access fields in place, so every other column (a token a reseal
     rewrote since it was read included) stays as stored; False when the key has no row."""
     await _copied()
-    head_values(
+    pg.refuse_unstorable(
         {
             "org": org,
             "namespace": namespace,
@@ -381,21 +399,28 @@ async def _clickhouse_columns(ch: Any) -> list[str]:
     return [c for c in NAMES if c in present]
 
 
-def copy_step(ch: Any) -> mode_steps.Step:
+def copy_step(ch: Any, past_batches: Callable[[], Awaitable[frozenset[str]]]) -> mode_steps.Step:
     """The one-time step that copies ClickHouse's rows into the head, a page at a time in
     key order, inactive and page rows included and each version kept, then rebuilds the
     ClickHouse table from the head without the token (`rebuild_mirror`). Each page reads
     the ClickHouse table as its source (`pg_mirrors.source_read`), so it waits on no
     delivery. A row already in the head is left as it is.
 
-    A ClickHouse table already rebuilt (a boot cut short after its rebuild, or a Postgres
-    restored to before the step passed) is copied too, with no token: a row the head lacks
-    then comes back from the mirror and its key is logged, so its token is entered again."""
+    The rows of an org whose deletion has passed its Postgres batches (`past_batches()`,
+    read once) are left out: the deletion would delete no row copied now, and its count
+    would find it. The rebuild then leaves them out of ClickHouse too, as the deletion's own
+    delete would.
+
+    A ClickHouse table that is already the mirror (a Postgres restored to before the step
+    passed) is copied too, with no token: a row the head lacks then comes back from the
+    mirror, and an active entry's key is logged, so its token is entered again."""
     columns: list[str] = []
+    deleting: set[str] = set()
 
     async def page(after: Any) -> mode_steps.Page:
         if not columns:
             columns.extend(await _clickhouse_columns(ch))
+            deleting.update(await past_batches())
         org, namespace = after if after else ("", "")
         with pg_mirrors.source_read():
             rows = await ch.query_all(
@@ -407,9 +432,10 @@ def copy_step(ch: Any) -> mode_steps.Step:
         if not rows:
             return mode_steps.Page(None, None)
         last = [str(rows[-1]["org"]), str(rows[-1]["namespace"])]
+        kept = [r for r in rows if r["org"] not in deleting]
 
         async def insert(conn: Any) -> int:
-            return await _copy_page(conn, rows, tokens=TOKEN in columns)
+            return await _copy_page(conn, kept, tokens=TOKEN in columns)
 
         return mode_steps.Page(insert, last)
 
@@ -446,40 +472,17 @@ async def _copy_page(conn: Any, rows: list[dict[str, Any]], *, tokens: bool) -> 
             log.warning(
                 "the repository registry copy stored %s without text Postgres cannot hold", key
             )
-        if not tokens:
+        if not tokens and head.get("active") and head.get("row_kind") != "access":
             log.warning(
                 "the repository registry copy took %s from its mirror, which holds no fetch "
-                "token: a private repository's token must be entered again",
+                "token: if the repository is private, enter its token again",
                 key,
             )
     return copied
 
 
 async def rebuild_mirror(ch: Any) -> int:
-    """Make the ClickHouse table the head's mirror, with every process stopped: the head rows
-    less the token into a twin made from the live table without that column, exchanged for
-    it, the old table (with its tokens) dropped, and then every delivery of the table,
-    which the rebuild satisfied, deleted. The rows sent."""
-    await ch.execute(f"DROP TABLE IF EXISTS {_TWIN} SYNC")
-    await ch.execute(f"CREATE TABLE {_TWIN} AS {TABLE}")
-    await ch.execute(f"ALTER TABLE {_TWIN} DROP COLUMN IF EXISTS {TOKEN}")
-    sent = 0
-    after = ("", "")
-    while True:
-        rows = await pg.fetch(
-            f"SELECT {', '.join(MIRRORED)} FROM loom.code_repos WHERE (org, namespace) > ($1, $2) "
-            "ORDER BY org, namespace LIMIT $3",
-            after[0],
-            after[1],
-            _PAGE,
-        )
-        if not rows:
-            break
-        await ch.insert(_TWIN, [as_row(r) for r in rows], settings={"async_insert": 0})
-        sent += len(rows)
-        after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
-    with pg_mirrors.publishing():
-        await ch.execute(f"EXCHANGE TABLES {TABLE} AND {_TWIN}")
-    await ch.execute(f"DROP TABLE IF EXISTS {_TWIN} SYNC")
-    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", TABLE)
-    return sent
+    """Make the ClickHouse table the head's mirror without the token, with every process
+    stopped (`pg_mirrors.rebuild`): the old table, with its tokens, is dropped. The rows
+    sent."""
+    return await pg_mirrors.rebuild(ch, MIRROR, MIRRORED, as_row, left_out=(TOKEN,))

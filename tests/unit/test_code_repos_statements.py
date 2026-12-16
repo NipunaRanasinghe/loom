@@ -3,8 +3,8 @@ directly or through a constant of its module, and how it reads under the Postgre
 authority, where the ClickHouse table is the head's mirror without the sealed token
 (`server.core.pg_code_repos`):
 
-- `pg`: a statement on the Postgres head; `copy`: the boot copy's read of its source,
-  under `source_read`; `rebuild`: the mirror's rebuild from the head;
+- `pg`: a statement on the Postgres head; `copy`: the boot copy's read of its source, under
+  `source_read`;
 - `ch_only`: a ClickHouse statement behind the function's own `pg.enabled()` branch, the
   head standing in for it under Postgres;
 - `orgs`: a read of the mirror under a declared `orgs` scope (the barrier);
@@ -41,6 +41,7 @@ SITES = {
     "server/core/pg_code_repos.py::active_count": "pg",
     "server/core/pg_code_repos.py::row": "pg",
     "server/core/pg_code_repos.py::is_registered": "pg",
+    "server/core/pg_code_repos.py::holds": "pg",
     "server/core/pg_code_repos.py::registered_namespaces": "pg",
     "server/core/pg_code_repos.py::restricted": "pg",
     "server/core/pg_code_repos.py::active_entries": "pg",
@@ -51,13 +52,12 @@ SITES = {
     "server/core/pg_code_repos.py::deactivate": "pg",
     "server/core/pg_code_repos.py::_copy_page": "pg",
     "server/core/pg_code_repos.py::page": "copy",
-    "server/core/pg_code_repos.py::rebuild_mirror": "rebuild",
     "server/erasure/store/census.py::classified_tables": "mention",
     "server/erasure/store/org_scope.py::pg_counts": "pg",
-    "server/identity/store/namespace_census.py::in_use": "orgs",
+    "server/identity/store/namespace_census.py::in_use": "ch_only",
     "server/insights/store/sql_access.py::restricted": "ch_only",
 }
-KINDS = ("pg", "copy", "rebuild", "ch_only", "orgs", "mention")
+KINDS = ("pg", "copy", "ch_only", "orgs", "mention")
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -133,5 +133,3 @@ def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None
             assert "pg_mirrors.reading(pg_mirrors.orgs(" in source, site
         elif kind == "copy":
             assert "pg_mirrors.source_read()" in source, site
-        elif kind == "rebuild":
-            assert "pg_mirrors.publishing()" in source, site

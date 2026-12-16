@@ -164,8 +164,8 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.code_repos": (
-        "the repository registry's head; the check reads its live rows in the ClickHouse "
-        "mirror (STATE_TABLES), behind the org's barrier"
+        "the repository registry's head, whose live rows the check reads in place of its "
+        "ClickHouse mirror's STATE_TABLES leg (`namespace_census.in_use`)"
     ),
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",

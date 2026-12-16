@@ -615,7 +615,7 @@ The wave that moves each head builds its mirror before any view reads it (wave 1
 `namespaces`, `org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of
 write answer only once the sender has landed their rows, else 503 `PUBLICATION_PENDING`
 with `committed: true` past `LOOM_PG_MIRROR_WAIT_S`, as a memory write does, and their
-replay answers the same until they land:
+replay answers the same until they land (a code op's replay excepted, below):
 
 - a change that narrows what a scan or a view may take (a namespace deactivated, opted
   out or restricted, or registered restricted, a repository likewise, an SQL-access
@@ -632,19 +632,23 @@ after a registry insert, the Postgres write bumps them and the org's policy in t
 row's transaction.
 
 A code op that writes both the namespace registry and the repository registry
-(`code.repo.add`, `add_branch`, `set_access`, `remove`, `remove_all`) waits once: each of
-its writes records the deliveries it owes, and the op answers after its last step,
+(`code.repo.add`, `add_branch`, `set_access`, `remove`, `remove_all`) waits once: each
+of its writes records the deliveries it owes, and the op answers after its last step,
 outside its claims, once every one has landed (`waits_once` in
-`server/core/pg_mirrors.py`), so no step after a write is skipped for a slow sender. Its
-replay is refused as on ClickHouse-only, before any write (`REPO_EXISTS` for an add,
-`NOT_A_REPO` for a removal), and the sender lands the rows either way.
+`server/core/pg_mirrors.py`), so no step after a write is skipped for a slow sender. An
+answer that reports work the op left undone (an extra branch an add may have partly set
+up, a branch `remove_all` retired and did not erase) is the only record of that work, so
+it is returned even when the wait runs out. Its replay is refused as on ClickHouse-only,
+before any write (`REPO_EXISTS` for an add, `NOT_A_REPO` for a removal), whether or not
+the rows have landed, and the sender lands them either way.
 
 The `code_repos` mirror is made by the first Postgres-mode boot of the full stop: its
 one-time step (`head_copied:code_repos`, `server/core/pg_code_repos.py`) copies
 ClickHouse's rows into the head, versions kept, then rebuilds the ClickHouse table from
-the head without `github_token_enc` and exchanges it in. A run cut short after the
-exchange, or a Postgres restored to before the step passed, copies from that mirror: a
-row the head lacks comes back with no token, and its key is logged so the token is
+the head without `github_token_enc` and exchanges it in. It leaves out the rows of an
+org whose deletion has passed its Postgres batches, which that deletion would no longer
+delete. A Postgres restored to before the step passed copies from that mirror: a row the
+head lacks comes back with no token, and an active entry's key is logged so its token is
 entered again. Until the step has passed every statement on the head refuses, since it
 would find the registry empty.
 

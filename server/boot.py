@@ -493,10 +493,12 @@ COPY_CODE_REPOS = "head_copied:code_repos"
 
 
 def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga has a step on the registry."""
+    """The step ignores `unfinished`, since no erasure saga has a step on the registry, and
+    leaves out the orgs whose deletion has passed its Postgres batches."""
     from server.core import pg_code_repos
+    from server.erasure.store import org_deletions
 
-    return pg_code_repos.copy_step(ch)
+    return pg_code_repos.copy_step(ch, org_deletions.past_batches)
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order they run:

@@ -2,10 +2,12 @@
 the test's own (LOOM_PG_DSN): a write stores the whole row and owes its mirror delivery; an
 access change keeps every other column, a token a reseal rewrote included; a removal keeps
 every column but `active`. With a ClickHouse database of the test's own (LOOM_CH_*), cut
-from the test ClickHouse's table, the boot step copies each row with its token and version
-and swaps in a mirror without the token, a restricted add answers once the sender landed
-it, and the step run again over the rebuilt table, as after a Postgres restored to before
-it, takes the mirror's rows without a token and logs their keys."""
+from the test ClickHouse's tables, the boot step copies each row with its token and version,
+but those of an org whose deletion has passed its Postgres batches, and swaps in a mirror
+without the token, a restricted add answers once the sender landed it, the step run again
+over the rebuilt table, as after a Postgres restored to before it, takes the mirror's rows
+without a token and logs their keys, and the name-in-use check reads the head and waits on
+no delivery of the mirror."""
 
 from __future__ import annotations
 
@@ -22,6 +24,8 @@ import pytest
 
 from server.core import ch, mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.ch import CHClient
+from server.erasure.store import org_deletions
+from server.identity.store import namespace_census
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -191,6 +195,10 @@ async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHC
             f"ALTER TABLE {name}.code_repos "
             "ADD COLUMN IF NOT EXISTS github_token_enc String AFTER join_policy"
         )
+        # The other tables the name-in-use check reads.
+        for table in namespace_census.STATE_TABLES:
+            if table != TABLE:
+                await conn.execute(f"CREATE TABLE {name}.{table.split('.')[1]} AS {table}")
         monkeypatch.setattr(settings, "ch_database", name)
         monkeypatch.setattr(pg_mirrors, "_mirrors", {})
         monkeypatch.setattr(ch, "get_client", lambda: conn)
@@ -224,6 +232,10 @@ async def _send(table: str, until: asyncio.Task[Any]) -> None:
     await until
 
 
+def _step(client: CHClient) -> mode_steps.Step:
+    return pg_code_repos.copy_step(client, org_deletions.past_batches)
+
+
 def _source(org: str, namespace: str, version: int, **fields: Any) -> dict[str, Any]:
     at = datetime(2030, 5, 6, 7, 8, 9)
     return _entry(org, namespace, created_at=at, updated_at=at, version=version, **fields)
@@ -233,6 +245,7 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
     dsn: str, client: CHClient
 ) -> None:
     org = unique_org("repos-copy")
+    deleting = unique_org("repos-deleting")
     version = 1_900_000_000_000_000_000
     await client.insert(
         TABLE,
@@ -240,15 +253,23 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
             _source(org, "code-app", version, repo="acme/older"),
             _source(org, "code-app", version + 1, classification="restricted"),
             _source(org, "code-gone", version, active=False, github_token_enc=""),
+            _source(deleting, "code-app", version),
         ],
         settings={"async_insert": 0},
+    )
+    # A deletion past its Postgres batches would delete no row copied now.
+    await _fetch(
+        dsn,
+        "INSERT INTO loom.org_deletions (org, stop_from, d_s, step) VALUES ($1, now(), 1, $2)",
+        deleting,
+        org_deletions.ERASE,
     )
     source = await client.query_all(
         "SELECT * FROM loom.code_repos FINAL WHERE org = {org:String} ORDER BY namespace",
         params={"org": org},
     )
     pg_code_repos.register_mirror()
-    assert await mode_steps.run_once(pg_code_repos.STEP, pg_code_repos.copy_step(client)) == 2
+    assert await mode_steps.run_once(pg_code_repos.STEP, _step(client)) == 2
     await mode_steps.require_passed(pg_code_repos.STEP)
 
     for want in source:
@@ -262,6 +283,8 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
         {c: v for c, v in want.items() if c != pg_code_repos.TOKEN} for want in source
     ]
     assert await _fetch(dsn, "SELECT 1 FROM loom.mirror_deliveries WHERE tbl = $1", TABLE) == []
+    assert await pg_code_repos.row(deleting, "code-app") is None
+    assert await _mirror(client, deleting) == []
 
 
 async def test_a_restricted_add_answers_once_the_sender_landed_it(
@@ -269,7 +292,7 @@ async def test_a_restricted_add_answers_once_the_sender_landed_it(
 ) -> None:
     org = unique_org("repos-land")
     pg_code_repos.register_mirror()
-    await mode_steps.run_once(pg_code_repos.STEP, pg_code_repos.copy_step(client))
+    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
 
     written = _entry(org, "code-app", classification="restricted")
     await _send(TABLE, asyncio.create_task(pg_code_repos.put(written)))
@@ -291,20 +314,33 @@ async def test_the_step_run_again_over_the_mirror_takes_its_rows_without_a_token
     org = unique_org("repos-again")
     await client.insert(TABLE, [_source(org, "code-app", 7)], settings={"async_insert": 0})
     pg_code_repos.register_mirror()
-    await mode_steps.run_once(pg_code_repos.STEP, pg_code_repos.copy_step(client))
+    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
 
     # A Postgres restored to before the step passed: an empty head and no record of it.
     await _fetch(dsn, "DELETE FROM loom.code_repos")
     await _fetch(dsn, "DELETE FROM loom.mode_step_passes WHERE step = $1", pg_code_repos.STEP)
     with caplog.at_level(logging.WARNING, logger=pg_code_repos.log.name):
-        await mode_steps.run_once(pg_code_repos.STEP, pg_code_repos.copy_step(client))
+        await mode_steps.run_once(pg_code_repos.STEP, _step(client))
 
     head = await pg_code_repos.row(org, "code-app")
     assert head is not None and head["github_token_enc"] == ""
     assert head["version"] == 7 and head["repo"] == "acme/app"
     assert any(
-        f"{org}/code-app" in r.getMessage() and "entered again" in r.getMessage()
+        f"{org}/code-app" in r.getMessage() and "enter its token again" in r.getMessage()
         for r in caplog.records
     )
     (mirror,) = await _mirror(client, org)
     assert mirror["version"] == 7 and pg_code_repos.TOKEN not in mirror
+
+
+async def test_the_name_in_use_check_reads_the_head_and_waits_on_no_delivery(
+    copied: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("repos-in-use")
+    pg_code_repos.register_mirror()
+    # A standard add owes its delivery and does not wait for it; no sender runs.
+    await pg_code_repos.put(_entry(org, "code-app"))
+    monkeypatch.setattr(settings, "pg_mirror_wait_s", 0.2)
+    assert await namespace_census.in_use(org, "code-app", [], ch=client)
+    assert not await namespace_census.in_use(org, "code-other", [], ch=client)
+    assert await _owed(copied, org) == [["code-app"]]

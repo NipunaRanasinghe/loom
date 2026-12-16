@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg_mirrors, pg_registry
+from server.core import ch_names, pg, pg_code_repos, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -156,9 +156,18 @@ async def in_use(
     each branch reads to the end of its range: the name's (org, namespace) range, or the
     org's rows for the few tables keyed by org alone (listed in the sort-key test), and
     never another org's. On a replicated or shared table, each table read under
-    `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
+    `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
+
+    Under the Postgres authority the repository registry's live rows are read from its head
+    first: its ClickHouse table is a mirror, whose read would wait on the org's deliveries
+    of it."""
     ch = ch or _default_client()
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
+    state = STATE_TABLES
+    if pg.enabled():
+        if await pg_code_repos.holds(org, namespace):
+            return True
+        state = {t: c for t, c in STATE_TABLES.items() if t != pg_code_repos.TABLE}
+    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in state.items()]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]
