@@ -37,10 +37,11 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from server.core import readiness
+from server.core import pg, readiness
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
 from server.observability import degradations
 from server.settings import settings
@@ -875,15 +876,16 @@ def stop_refresh_loop() -> None:
 
 
 def clear_ns_overrides() -> None:
-    """Drop the per-NS cache so the next read fetches fresh from CH."""
+    """Drop the per-NS cache so the next read fetches the stored row."""
     _ns_calibrations.clear()
 
 
 def namespace_calibration_row(org: str, namespace: str, c: CalibrationResult) -> dict[str, Any]:
     """One `loom.namespace_calibration_result` row (ReplacingMergeTree(version)) for
-    `c`: what `get_namespace_calibration` reads back. `embedder_model` holds the
-    space's key (`shared_key`). The nanosecond version makes a re-run replace the
-    prior result. `persist_namespace_calibration` writes it."""
+    `c`, or under the Postgres authority one `loom.namespace_calibration` row: what
+    `get_namespace_calibration` reads back. `embedder_model` holds the space's key
+    (`shared_key`). The nanosecond version makes a re-run replace the prior result.
+    `persist_namespace_calibration` writes it."""
     return {
         "org": org,
         "namespace": namespace,
@@ -913,12 +915,15 @@ def namespace_calibration_row(org: str, namespace: str, c: CalibrationResult) ->
 
 async def persist_namespace_calibration(org: str, namespace: str, c: CalibrationResult) -> None:
     """Write `c` as the namespace's calibration row through the client's attributed,
-    retried insert, then drop the process cache so the next read fetches it."""
-    from server.core.ch import get_client
+    retried insert, or under the Postgres authority its upsert, then drop the process
+    cache so the next read fetches it."""
+    row = namespace_calibration_row(org, namespace, c)
+    if pg.enabled():
+        await pg_calibration.upsert_namespace(row)
+    else:
+        from server.core.ch import get_client
 
-    await get_client().insert(
-        "loom.namespace_calibration_result", [namespace_calibration_row(org, namespace, c)]
-    )
+        await get_client().insert("loom.namespace_calibration_result", [row])
     clear_ns_overrides()
 
 
@@ -944,17 +949,20 @@ async def get_namespace_calibration_stored_key(org: str, namespace: str) -> str 
     record its embedding space is probed and rewritten under the key.
     """
     try:
-        from server.core.ch import get_client
+        if pg.enabled():
+            row = await pg_calibration.namespace_row(org, namespace)
+        else:
+            from server.core.ch import get_client
 
-        row = await get_client().query_one(
-            """
-            SELECT embedder_model
-            FROM loom.namespace_calibration_result FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+            row = await get_client().query_one(
+                """
+                SELECT embedder_model
+                FROM loom.namespace_calibration_result FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — no row read: the worker may calibrate
         log.debug("ns calibration key lookup failed (%s); treating as missing", e)
         return None
@@ -963,9 +971,10 @@ async def get_namespace_calibration_stored_key(org: str, namespace: str) -> str 
 
 async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResult | None:
     """Per-namespace calibration override from
-    `loom.namespace_calibration_result`, else None (caller falls through
-    to the cluster-wide `get_calibration()`). Cached per process for
-    `memory_calibration_namespace_ttl_s`, so a row written on another replica serves here within it.
+    `loom.namespace_calibration_result`, or under the Postgres authority
+    `loom.namespace_calibration`, else None (caller falls through to the cluster-wide
+    `get_calibration()`). Cached per process for `memory_calibration_namespace_ttl_s`,
+    so a row written on another replica serves here within it.
     """
     key = (org, namespace)
     hit = _ns_calibrations.get(key)
@@ -981,28 +990,30 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
             return None
 
     try:
-        from server.core.ch import get_client
+        if pg.enabled():
+            row = await pg_calibration.namespace_row(org, namespace)
+        else:
+            from server.core.ch import get_client
 
-        ch = get_client()
-        row = await ch.query_one(
-            """
-            SELECT
-                embedder_model,
-                similar_p10, similar_p25, similar_p50, similar_p75,
-                distractor_p50, distractor_p90,
-                noise_floor, rerank_skip_above, hyde_fallback_threshold,
-                query_rewrite_threshold, abstain_threshold,
-                conflict_threshold, duplicate_threshold,
-                similar_pairs_n, distractor_pairs_n,
-                rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold
-            FROM loom.namespace_calibration_result FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+            row = await get_client().query_one(
+                """
+                SELECT
+                    embedder_model,
+                    similar_p10, similar_p25, similar_p50, similar_p75,
+                    distractor_p50, distractor_p90,
+                    noise_floor, rerank_skip_above, hyde_fallback_threshold,
+                    query_rewrite_threshold, abstain_threshold,
+                    conflict_threshold, duplicate_threshold,
+                    similar_pairs_n, distractor_pairs_n,
+                    rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold
+                FROM loom.namespace_calibration_result FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — cache None: the global calibration serves
-        # Table missing or CH down — cache None so we don't hammer CH
+        # Table missing or a store down — cache None so we don't hammer it
         # on every search.
         log.debug("ns calibration lookup failed (%s); caching None briefly", e)
         degradations.partial("memory", "namespace_calibration_unread", e)

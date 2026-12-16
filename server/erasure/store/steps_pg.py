@@ -1629,6 +1629,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "revisions, tries, reason codes); no memory or document content; deleted with its "
         "row by the namespace erasure (`pg_knowledge.delete`) and with the org."
     ),
+    "loom.namespace_calibration": (
+        "a namespace's calibrated similarity thresholds and the embedding space they were "
+        "measured in; numbers only; deleted with the org."
+    ),
+    "loom.embedder_calibration": (
+        "the cluster's similarity thresholds per embedding space; no tenant data."
+    ),
 }
 
 

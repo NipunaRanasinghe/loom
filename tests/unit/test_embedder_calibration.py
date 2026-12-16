@@ -15,15 +15,20 @@ import asyncio
 import json
 import math
 import random
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import pg
+from server.core.errors import ValidationError
 from server.memory.app import embedder_calibration as ec
 from server.memory.domain.conflicts import canonical
+from server.memory.store import pg_calibration
 
 # Synthetic probe distributions mirroring the measured shape on a real
 # embedder: paraphrase pairs cosine high, question→fact pairs cosine in
@@ -574,3 +579,198 @@ def test_effective_helpers_read_calibrated_gates_when_installed() -> None:
         )
     finally:
         ec.set_calibration(old)
+
+
+# ---- the calibrations under the Postgres authority ----
+
+MODEL = "stub-embedder-1"
+
+
+class _Postgres:
+    """Postgres behind a recording fake: each statement with its arguments; `row` is what
+    a read returns."""
+
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, tuple[Any, ...]]] = []
+        self.row: dict[str, Any] | None = None
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.statements.append((sql, args))
+        return "INSERT 0 1"
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        self.statements.append((sql, args))
+        return self.row
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"a Postgres-mode calibration call used ClickHouse ({name})")
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Postgres]:
+    store = _Postgres()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "execute", store.execute)
+    monkeypatch.setattr(pg, "fetchrow", store.fetchrow)
+    monkeypatch.setattr("server.core.ch.get_client", _NoClickHouse)
+    monkeypatch.setattr("server.memory.store.calibration._default_client", _NoClickHouse)
+    monkeypatch.setattr(ec, "_served_model", lambda: MODEL)
+    monkeypatch.setattr(ec.settings, "adaptive_thresholds", True)
+    old = ec.get_calibration()
+    ec.clear_ns_overrides()
+    yield store
+    ec.clear_ns_overrides()
+    ec.set_calibration(old)
+
+
+def _gates(c: ec.CalibrationResult | None) -> dict[str, Any]:
+    """What a namespace's row stores of `c`."""
+    assert c is not None
+    return {n: getattr(c, n) for n in (*pg_calibration.THRESHOLDS, "similar_pairs_n")}
+
+
+def _stored_namespace_row(c: ec.CalibrationResult) -> dict[str, Any]:
+    """`c` as loom.namespace_calibration returns it."""
+    row = ec.namespace_calibration_row("o", "n", c)
+    return {name: row[name] for name in pg_calibration.NAMESPACE}
+
+
+async def test_under_postgres_a_namespace_calibration_is_one_upsert_by_version(
+    postgres: _Postgres,
+) -> None:
+    c = _derive()
+    await ec.persist_namespace_calibration("o", "n", c)
+    ((sql, args),) = postgres.statements
+    assert sql == pg_calibration.UPSERT_NAMESPACE
+    assert sql.endswith("WHERE EXCLUDED.version >= stored.version")
+    written = {name: values[0] for name, values in zip(pg_calibration.NAMESPACE, args, strict=True)}
+    assert written == {
+        **ec.namespace_calibration_row("o", "n", c),
+        **{k: written[k] for k in ("calibrated_at", "version")},
+    }
+    assert written["embedder_model"] == ec.shared_key(MODEL)
+    assert written["calibrated_at"].tzinfo is not None and written["version"] > 0
+
+
+async def test_under_postgres_the_namespace_read_is_one_statement_per_cache_miss(
+    postgres: _Postgres,
+) -> None:
+    c = _derive()
+    postgres.row = _stored_namespace_row(c)
+    first = await ec.get_namespace_calibration("o", "n")
+    assert _gates(first) == _gates(c) and first.distractor_pairs_n == c.distractor_pairs_n
+    assert await ec.get_namespace_calibration("o", "n") is first
+    assert postgres.statements == [(pg_calibration.READ_NAMESPACE, ("o", "n"))]
+    # The worker's read of the stored key is the same point read.
+    assert await ec.get_namespace_calibration_stored_key("o", "n") == ec.shared_key(MODEL)
+    # A write drops the cache: the next search reads the row again.
+    await ec.persist_namespace_calibration("o", "n", c)
+    await ec.get_namespace_calibration("o", "n")
+    assert [s for s, _ in postgres.statements].count(pg_calibration.READ_NAMESPACE) == 3
+
+
+async def test_under_postgres_a_namespace_without_a_row_falls_through_and_is_cached(
+    postgres: _Postgres,
+) -> None:
+    assert await ec.get_namespace_calibration("o", "n") is None
+    assert await ec.get_namespace_calibration("o", "n") is None
+    assert len(postgres.statements) == 1
+    # A row of another embedding space reads as missing.
+    postgres.row = {**_stored_namespace_row(_derive()), "embedder_model": "other@0"}
+    ec.clear_ns_overrides()
+    assert await ec.get_namespace_calibration("o", "n") is None
+
+
+async def test_under_postgres_a_key_postgres_cannot_store_is_read_as_missing_and_refused(
+    postgres: _Postgres,
+) -> None:
+    assert await ec.get_namespace_calibration("o", "n\x00") is None
+    assert await ec.get_namespace_calibration_stored_key("o", "\ud800") is None
+    assert postgres.statements == []
+    with pytest.raises(ValidationError):
+        await ec.persist_namespace_calibration("o", "n\x00", _derive())
+    assert postgres.statements == []
+
+
+async def test_under_postgres_publish_upserts_the_shared_row_by_version(
+    postgres: _Postgres,
+) -> None:
+    c = _derive()
+    assert await ec.publish_calibration(c)
+    ((sql, args),) = postgres.statements
+    assert sql == pg_calibration.UPSERT_EMBEDDER
+    assert sql.endswith("WHERE EXCLUDED.version >= stored.version")
+    written = {name: values[0] for name, values in zip(pg_calibration.EMBEDDER, args, strict=True)}
+    assert written["embedder_model"] == ec.shared_key(c.embedder_model)
+    assert ec.calibration_from_payload(written["thresholds_json"]) == c
+    assert written["calibration_hash"] == ec.calibration_hash(c)
+    assert written["calibrated_at"].tzinfo is not None and written["version"] > 0
+
+
+async def test_under_postgres_the_refresh_reads_the_shared_row_from_postgres(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_probe(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("probed while a shared row exists")
+
+    monkeypatch.setattr(ec, "calibrate_embedder", no_probe)
+    shared = ec.derive_thresholds(SIMILAR, QUESTION_FACT, DISTRACTOR, embedder_model=MODEL)
+    postgres.row = {"thresholds_json": json.dumps(asdict(shared), sort_keys=True)}
+    ec.set_calibration(None)
+    await ec.refresh_shared()
+    assert ec.get_calibration() == shared and ec.calibration_source() == "shared"
+    assert postgres.statements == [(pg_calibration.READ_EMBEDDER, (ec.shared_key(MODEL),))]
+
+
+async def test_under_postgres_the_first_boot_publishes_its_probe_to_postgres(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = ec.derive_thresholds(SIMILAR, QUESTION_FACT, DISTRACTOR, embedder_model=MODEL)
+
+    async def probe(*_a: Any, **_k: Any) -> ec.CalibrationResult:
+        return probed
+
+    monkeypatch.setattr(ec, "calibrate_embedder", probe)
+    assert await ec.adopt_or_probe() == probed
+    assert ec.calibration_source() == "shared"
+    assert [s for s, _ in postgres.statements] == [
+        pg_calibration.READ_EMBEDDER,
+        pg_calibration.UPSERT_EMBEDDER,
+    ]
+
+
+async def test_under_clickhouse_only_nothing_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_postgres(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a ClickHouse-only calibration call used Postgres")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "execute", no_postgres)
+    monkeypatch.setattr(pg, "fetchrow", no_postgres)
+    monkeypatch.setattr(ec, "_served_model", lambda: MODEL)
+    c = _derive()
+    sent: list[str] = []
+
+    class _ClickHouse:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_k: Any) -> None:
+            sent.append(table)
+
+        async def query_one(self, sql: str, **_k: Any) -> dict[str, Any]:
+            sent.append(sql)
+            return _stored_namespace_row(c)
+
+    monkeypatch.setattr("server.core.ch.get_client", _ClickHouse)
+    monkeypatch.setattr("server.memory.store.calibration._default_client", _ClickHouse)
+    ec.clear_ns_overrides()
+    try:
+        await ec.persist_namespace_calibration("o", "n", c)
+        assert _gates(await ec.get_namespace_calibration("o", "n")) == _gates(c)
+        assert await ec.publish_calibration(c)
+    finally:
+        ec.clear_ns_overrides()
+    assert sent[0] == "loom.namespace_calibration_result"
+    assert "FROM loom.namespace_calibration_result FINAL" in sent[1]
+    assert sent[2] == "loom.embedder_calibration"

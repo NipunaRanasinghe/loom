@@ -231,6 +231,10 @@ Each search resolves thresholds in three tiers:
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
    `LOOM_CONFLICT_THRESHOLD`).
 
+Under the Postgres authority both calibrations are Postgres rows,
+`loom.namespace_calibration` and `loom.embedder_calibration`, written by version and read by
+key ([storage layout](storage-layout.md#how-a-table-moves)).
+
 `calibration.get` and `/v1/health` (`adaptive_thresholds`) show what is in force;
 `adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates.
 
