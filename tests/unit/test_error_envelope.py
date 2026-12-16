@@ -63,6 +63,7 @@ PERSONAL_NS = personal_name("dev", "someone-else")
         ("IDEMPOTENT_TAKEN_OVER", 503, ("capacity", True)),
         ("ADMISSION_CONTENDED", 503, ("capacity", True)),
         ("PROJECTION_BEHIND", 503, ("capacity", True)),
+        ("MIRROR_BEHIND", 503, ("capacity", True)),
         ("PUBLICATION_PENDING", 503, ("dependency", False)),
         ("POSTGRES_UNAVAILABLE", 503, ("dependency", True)),
         ("POSTGRES_REFUSED", 500, ("internal", False)),

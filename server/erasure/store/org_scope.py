@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg
+from server.core import ch_names, object_store, pg, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -169,6 +169,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("dataset_id", "text"),
         ),
     ),
+    # Before the mirrored heads: a mirror send claimed before this batch raises the org's
+    # quiet time by its lease left, so the ClickHouse delete comes after it can land.
+    Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -316,9 +319,10 @@ async def count_orgs(
     table: str, orgs: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The rows each of `orgs` holds in `table`, live or not; orgs with none left out.
-    Sequential: a row another replica acknowledged counts."""
+    Sequential: a row another replica acknowledged counts. A security mirror is read for
+    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs(orgs)):
         rows = await ch.query_all(
             f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
             "GROUP BY org",
@@ -348,18 +352,21 @@ async def delete_orgs(
 ) -> None:
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
-    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running)."""
+    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
+    mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
+    reach it."""
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
-    if engine == "KeeperMap":
-        await run_keeper_delete(table, where=where, params=params, ch=ch)
-    elif table in LIGHTWEIGHT_PURGE_TABLES:
-        await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
-    else:
-        await run_mutation(
-            table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
-        )
+    with pg_mirrors.publishing():
+        if engine == "KeeperMap":
+            await run_keeper_delete(table, where=where, params=params, ch=ch)
+        elif table in LIGHTWEIGHT_PURGE_TABLES:
+            await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
+        else:
+            await run_mutation(
+                table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
+            )
 
 
 def bucket_prefix(org: str) -> str:

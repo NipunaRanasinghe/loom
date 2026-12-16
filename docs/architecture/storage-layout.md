@@ -287,13 +287,12 @@ How a change reaches the caches:
 - org deletion keeps an org's rows, so a generation never climbs back to a value a process
   has seen, and a restore stops every process, so no cache outlives it.
 
-The restore generation, which the mirrors and the journal cursors below order by, is a
-column of the singleton `authority` row, kept apart from the paired authority epoch that
-boot checks (`server/core/pg.py`) and that a restore must not change. Every restore of
-the cell's Postgres raises it above every value an earlier restore set, taken from
-outside the restored database (the restore's clock in microseconds, never the restored
-value plus one), and every reader on this page that orders by a restore generation reads
-this one.
+The restore generation, which the journal cursors below order by, is a column of the
+singleton `authority` row, kept apart from the paired authority epoch that boot checks
+(`server/core/pg.py`) and that a restore must not change. Every restore of the cell's
+Postgres raises it above every value an earlier restore set, taken from outside the
+restored database (the restore's clock in microseconds, never the restored value plus
+one), and every reader on this page that orders by a restore generation reads this one.
 
 Unauthenticated writes to Postgres are bounded per window, as the KeeperMap key limit
 bounds sign-in state today:
@@ -564,15 +563,37 @@ microsecond stamp (rolling-upgrades rule 4).
 **Mirrors.** The `namespaces` and `org_retention` mirrors, a `code_repos` mirror without
 credentials and the `sql_access` mirror, in the cell's ClickHouse, serve the ClickHouse
 statements that join them (worker scans, past-time's directory leg, and the
-security-definer SQL surface views, which leave out restricted namespaces by them). Each
-is published by `pg_delivery` as a `publish` job its head's commit inserts, and is
-`ReplacingMergeTree(version)` on the head's bigint commit version, ordered with the
-restore generation of the cell's Postgres, so the order rows arrive in does not matter;
-republishing from the heads rebuilds a mirror after a restore, and the wave that moves
-each head builds its mirror before any view reads it (wave 1 for `namespaces`,
-`org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of write answer
-only once their rows have landed, else 503 `PUBLICATION_PENDING` with `committed: true`,
-as a memory write does, and their replay answers the same until they land:
+security-definer SQL surface views, which leave out restricted namespaces by them). A
+statement admits or filters rows through each, so each is a security mirror: a stale row
+is an open grant (`server/core/pg_mirrors.py`).
+
+- The head's commit inserts a `loom.mirror_deliveries` row naming the table and the key.
+  One sender per table, cell-wide (the `mirror_sender/<table>` lease, beside the
+  publication lanes), claims the due deliveries, reads the current head rows and sends
+  them in blocks of at most 100 partitions, each one synchronous quorum insert whose
+  quorum timeout ends inside the claim's lease. A landed block deletes its deliveries; a
+  send with no outcome (a passing state, code 286 or 319, a timeout, a lost connection)
+  releases them uncounted; a refused block goes again row by row, and a row refused alone
+  `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times parks, still owed. One sender, because two quorum
+  inserts open in one replicated table refuse each other.
+- Each mirror is `ReplacingMergeTree` on a version its head assigns under the row lock on
+  the Postgres clock, so the order rows arrive in does not matter. Only the sender, org
+  deletion and a restore's rebuild from the heads write a mirror; any other write raises.
+- Every ClickHouse statement that reads a mirror runs with
+  `select_sequential_consistency = 1` behind a barrier whose scope its call site
+  declares: `orgs(...)` waits up to `LOOM_PG_MIRROR_WAIT_S` while one of those orgs owes
+  the table a delivery, then answers 503 `MIRROR_BEHIND`; `skip`, a closed list of
+  cell-wide scans whose deferral keeps and records nothing for good, leaves the owing
+  orgs out; `patch` leaves them out and takes their rows from the head. An undeclared
+  statement waits on every org and is counted (`loom.mirror.undeclared`). A parked
+  delivery is owed in every scope. A declared scope looks only at the orgs it reads, so
+  one org's backlog never delays another org's reads.
+
+The wave that moves each head builds its mirror before any view reads it (wave 1 for
+`namespaces`, `org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of
+write answer only once the sender has landed their rows, else 503 `PUBLICATION_PENDING`
+with `committed: true` past `LOOM_PG_MIRROR_WAIT_S`, as a memory write does, and their
+replay answers the same until they land:
 
 - a change that narrows what a scan or a view may take (a namespace deactivated, opted
   out or restricted, or registered restricted, a repository likewise, an SQL-access
@@ -1512,6 +1533,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `pg_migrations`                                                                                                                                                                                                                                                     | the migration file                                                                                                                                                                      | SoR                                                                                                                                                                                                                                  | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `scope_generations`                                                                                                                                                                                                                                                 | [storage authority](storage-authority.md#the-tables)                                                                                                                                    | SoR (a namespace's row allocates its revision `seq`)                                                                                                                                                                                 | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `cache_generations`                                                                                                                                                                                                                                                 | `(org, kind)`                                                                                                                                                                           | Coord                                                                                                                                                                                                                                | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `mirror_deliveries`                                                                                                                                                                                                                                                 | `(org, seq)`                                                                                                                                                                            | Coord                                                                                                                                                                                                                                | no content; deleted once its row lands, and with the org                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `memory_current`                                                                                                                                                                                                                                                    | [storage authority](storage-authority.md#the-tables)                                                                                                                                    | SoR                                                                                                                                                                                                                                  | census `pg:loom.memory_current`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `memory_revisions`                                                                                                                                                                                                                                                  | [storage authority](storage-authority.md#the-tables)                                                                                                                                    | SoR                                                                                                                                                                                                                                  | census `pg:loom.memory_revisions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `memory_refusals`                                                                                                                                                                                                                                                   | `(org, scope_kind, scope_value, user_id, kind, units, digest)`                                                                                                                          | SoR, hash-only consent policy committed beside memory; no TTL                                                                                                                                                                        | no content; retained across erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

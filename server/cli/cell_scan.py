@@ -15,7 +15,9 @@ The scan reads, one statement per table and no long transaction:
 
 Log tables (`cell_ch.LOG_TABLES`) are listed and judged but never scanned: a log row keeps
 the org a caller typed, before any check, so placing a log-only org would let anyone pin an
-org name to this cell. Every refusal is a `Refusal`, returned by the listing (but for a host
+org name to this cell. In Postgres mode a security mirror (`server.core.pg_mirrors`) is
+listed and judged but not scanned either: its orgs are its Postgres head's, which the
+Postgres listing scans. Every refusal is a `Refusal`, returned by the listing (but for a host
 that answers outside the cluster's names, which raises `Refused`) and raised in `Refused` by
 the scan, so attach and doctor print the same names and reasons."""
 
@@ -28,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import cell_sync, ch_errors, ch_names, pg
+from server.core import cell_sync, ch_errors, ch_names, pg, pg_mirrors
 from server.core.cell import ORG_FREE, named_org, org_name_refusal
 from server.core.cell_ch import (
     LOG_TABLES,
@@ -192,9 +194,10 @@ def provider_copies(tables: Iterable[Table]) -> list[Refusal]:
 def judge_clickhouse(
     tables: list[Table], classified: Iterable[str], topology: Topology
 ) -> tuple[list[Table], list[Refusal]]:
-    """The tables to scan (log tables and views left out) and the refusals: an engine the
-    scan cannot read, a table erasure does not classify, a table whose replicas cannot be
-    synced or that a scan through one host would read only part of."""
+    """The tables to scan (log tables, views and, in Postgres mode, security mirrors left
+    out) and the refusals: an engine the scan cannot read, a table erasure does not
+    classify, a table whose replicas cannot be synced or that a scan through one host
+    would read only part of."""
     known = set(classified)
     scanned, refusals = [], []
     for t in tables:
@@ -202,7 +205,7 @@ def judge_clickhouse(
             continue  # stores no rows: a TO view's target is listed itself
         if problem := _table_problem(t, known, topology):
             refusals.append(Refusal(f"clickhouse {t.canonical}", problem))
-        elif t.canonical not in LOG_TABLES:
+        elif t.canonical not in LOG_TABLES and not pg_mirrors.mirrored(t.canonical):
             scanned.append(t)
     return scanned, refusals
 

@@ -1,5 +1,6 @@
 """`loom deliveries release`: a dry run counts what it would make due, `--apply`
-makes it due, both scoped by `--org` and `--namespace`; ClickHouse-only mode refuses."""
+makes it due, both scoped by `--org` and `--namespace`, the parked security mirror
+deliveries too unless a namespace is named; ClickHouse-only mode refuses."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.cli import deliveries
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, pg_mirrors
 from server.memory.store import pg_memory
 
 
@@ -32,7 +33,12 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any, Any]]:
         seen.append(("release", org, namespace))
         return 3
 
+    async def mirrors(org: Any = None, *, dry_run: bool = False) -> int:
+        seen.append(("mirrors dry run" if dry_run else "mirrors", org, None))
+        return 2
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_mirrors, "release_parked", mirrors)
     monkeypatch.setattr(pg_memory, "parked_to_release", counted)
     monkeypatch.setattr(pg_memory, "release_parked", released)
     monkeypatch.setattr(deliveries, "run_connected", lambda fn, **_: asyncio.run(fn(None)))
@@ -44,11 +50,25 @@ def test_a_dry_run_counts_and_an_apply_releases(
 ) -> None:
     args = _args()
     assert args.func(args) == 0
-    assert "3 parked deliveries would be made due again" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "3 parked deliveries would be made due again" in out
+    assert "2 parked mirror deliveries would be made due again" in out
+    args = _args("--org", "o", "--apply")
+    assert args.func(args) == 0
+    out = capsys.readouterr().out
+    assert "3 parked deliveries made due again" in out
+    assert "2 parked mirror deliveries made due again" in out
+    # A mirror delivery is an org's: a namespace leaves the mirror deliveries alone.
     args = _args("--org", "o", "--namespace", "n", "--apply")
     assert args.func(args) == 0
-    assert "3 parked deliveries made due again" in capsys.readouterr().out
-    assert calls == [("count", None, None), ("release", "o", "n")]
+    assert "mirror" not in capsys.readouterr().out
+    assert calls == [
+        ("count", None, None),
+        ("mirrors dry run", None, None),
+        ("release", "o", None),
+        ("mirrors", "o", None),
+        ("release", "o", "n"),
+    ]
 
 
 def test_a_namespace_needs_its_org_and_clickhouse_only_refuses(

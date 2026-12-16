@@ -615,6 +615,11 @@ module ClickHouse
       CODE = "MAPPING_FAILED"
     end
 
+    # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
+    class MirrorBehind < Error
+      CODE = "MIRROR_BEHIND"
+    end
+
     # `MISDIRECTED_REQUEST`: Server code
     class MisdirectedRequest < Error
       CODE = "MISDIRECTED_REQUEST"
@@ -1464,6 +1469,7 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
       "MISSING_REQUIRED_FIELD" => MissingRequiredField,

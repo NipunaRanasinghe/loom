@@ -7086,7 +7086,7 @@
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery workers). The retention sweep workers run whatever it says."
+          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery workers), and of the security mirrors' rows (their senders). Off, what is owed stays owed and reads of a mirror answer MIRROR_BEHIND. The retention sweeps run regardless."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
@@ -7142,6 +7142,12 @@
           "minimum": 0,
           "type": "number",
           "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
+        },
+        "pg_mirror_wait_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING."
         },
         "pg_payload_clear_enabled": {
           "default": false,

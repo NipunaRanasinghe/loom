@@ -552,17 +552,19 @@ async def _pg_ok() -> bool:
 
 async def _postgres_block() -> dict[str, object]:
     """How commits are acknowledged (`pg_profile.standby_now`); the deliveries, audit
-    rows and knowledge document deliveries ClickHouse kept refusing past the attempt cap;
-    and each source's backlog (`_backlog`); each None when unread."""
-    from server.core import pg_profile
+    rows, knowledge document deliveries and security mirror deliveries ClickHouse kept
+    refusing past the attempt cap; and each source's backlog (`_backlog`); each None
+    when unread."""
+    from server.core import pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
-    standby, deliveries, audits, documents, backlog = await asyncio.gather(
+    standby, deliveries, audits, documents, mirrors, backlog = await asyncio.gather(
         _bounded(pg_profile.standby_now(), None),
         _bounded(pg_memory.parked_count(), None),
         _bounded(pg_memory.parked_audits_count(), None),
         _bounded(pg_documents.parked_count(), None),
+        _bounded(pg_mirrors.parked_count(), None),
         _bounded(_backlog(), None),
     )
     return {
@@ -570,6 +572,7 @@ async def _postgres_block() -> dict[str, object]:
         "parked_deliveries": deliveries,
         "parked_audits": audits,
         "parked_knowledge_deliveries": documents,
+        "parked_mirror_deliveries": mirrors,
         "backlog": backlog,
     }
 

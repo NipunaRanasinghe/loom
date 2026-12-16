@@ -6,10 +6,11 @@ where one needs a domain's answer it declares a seam and this module hands
 the answer in: the namespace directory the auth gate and the ledger read,
 the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
-graph's write marks), the retention stamps it puts on each row of a table under
-namespace retention, the writer a Postgres commit's audit row names and a namespace's
-review rule judges, and the reader of the required regression suites a memory commit
-asks.
+graph's write marks), the guard it runs before each statement in Postgres mode
+(the security mirrors' barrier and write guard), the retention stamps it puts on
+each row of a table under namespace retention, the writer a Postgres commit's
+audit row names and a namespace's review rule judges, and the reader of the
+required regression suites a memory commit asks.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -23,7 +24,8 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
-    from server.core.ch import add_insert_observer
+    from server.core import pg, pg_mirrors
+    from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
     from server.erasure.store.consent import ConsentPolicy, use_policy
@@ -55,6 +57,8 @@ def wire() -> None:
 
     add_insert_observer(graph_write_marks.observe_insert)
     add_insert_observer(graph_settle.observe_insert)
+    if pg.enabled():
+        add_statement_guard(pg_mirrors.guard)
     set_row_stamper(retention_stamp.stamp_rows)
     use_directory(IdentityDirectory())
     use_observer(schedule)

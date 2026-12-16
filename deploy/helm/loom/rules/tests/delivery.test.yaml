@@ -164,6 +164,56 @@ tests:
       - eval_time: 5m
         alertname: LoomPublishLaneUnheld
         exp_alerts: []
+  - name: a mirror row owed for 31 s on its sender
+    interval: 1m
+    input_series:
+      - series: loom_pg_mirror_oldest_owed_age_s_seconds{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 31x3 _x3
+      - series: loom_pg_mirror_parked_ratio{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 0x6
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoomMirrorBehind
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: A security mirror in ClickHouse is behind its Postgres head
+              description: "A mirror row has been owed for more than 30 seconds, or one is parked; reads of its org answer 503 MIRROR_BEHIND."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommirrorbehind
+      - eval_time: 6m
+        alertname: LoomMirrorBehind
+        exp_alerts: []
+  - name: a parked mirror row
+    interval: 1m
+    input_series:
+      - series: loom_pg_mirror_oldest_owed_age_s_seconds{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 5x3
+      - series: loom_pg_mirror_parked_ratio{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 1x3
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoomMirrorBehind
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: A security mirror in ClickHouse is behind its Postgres head
+              description: "A mirror row has been owed for more than 30 seconds, or one is parked; reads of its org answer 503 MIRROR_BEHIND."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommirrorbehind
+  - name: a mirror row owed for 29 s
+    interval: 1m
+    input_series:
+      - series: loom_pg_mirror_oldest_owed_age_s_seconds{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 29x3
+      - series: loom_pg_mirror_parked_ratio{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
+        values: 0x3
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoomMirrorBehind
+        exp_alerts: []
   - name: the oldest unconfirmed marker 61 s old
     interval: 1m
     input_series:

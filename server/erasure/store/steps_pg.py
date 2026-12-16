@@ -1445,6 +1445,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
     ),
+    "loom.mirror_deliveries": (
+        "what ClickHouse is owed of the security mirrors: an org, a table name, the owed "
+        "row's key values, lease times and a bounded error text; no content. Deleted once "
+        "the row lands, and with the org."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."

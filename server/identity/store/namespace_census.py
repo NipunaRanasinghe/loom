@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names
+from server.core import ch_names, pg_mirrors
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -155,10 +155,11 @@ async def in_use(
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]
-    row = await ch.query_one(
-        f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
+            params={"org": org, "ns": namespace},
+        )
     return row is not None
 
 
@@ -208,10 +209,13 @@ async def _org_probe(org: str, ch: _CHClient) -> bool:
         for t in names
         if t not in LOG_TABLES
     ]
-    row = await ch.query_one(
-        f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
-        params={"org": org},
-    )
+    # One org's rows: a security mirror among the tables waits for that org's deliveries
+    # alone, so another org's backlog never holds a sign-up.
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
+            params={"org": org},
+        )
     return row is not None
 
 

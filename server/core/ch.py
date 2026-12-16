@@ -86,6 +86,30 @@ def add_insert_observer(fn: Callable[[str, list[dict[str, Any]]], None]) -> None
         _INSERT_OBSERVERS.append(fn)
 
 
+# Called before each statement is sent, with its text ('' for `CHClient.insert`), the table
+# an insert writes (None otherwise) and the statement's own settings; returns the settings
+# to send it with, or raises to refuse it. Registered by server/wiring.py in Postgres mode
+# only: the security mirrors' barrier and write guard (`server.core.pg_mirrors.guard`).
+StatementGuard = Callable[
+    [str, str | None, dict[str, Any] | None], Awaitable[dict[str, Any] | None]
+]
+_STATEMENT_GUARDS: list[StatementGuard] = []
+
+
+def add_statement_guard(fn: StatementGuard) -> None:
+    """Register `fn` once; a second registration of the same function is a no-op."""
+    if fn not in _STATEMENT_GUARDS:
+        _STATEMENT_GUARDS.append(fn)
+
+
+async def _guard_statement(
+    sql: str, table: str | None, extra: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    for guard in _STATEMENT_GUARDS:
+        extra = await guard(sql, table, extra)
+    return extra
+
+
 _QUERY_TAG_MAX = 120
 
 
@@ -1865,6 +1889,7 @@ class CHClient:
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
 
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
@@ -1928,6 +1953,7 @@ class CHClient:
         value), or a `SYSTEM … ON CLUSTER` statement's status rows; read under one pool slot
         like any query. `settings` are this statement's own ClickHouse settings."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
 
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
@@ -1957,6 +1983,7 @@ class CHClient:
             session.closed = True
             raise CoordinationSessionLost()
         bound = driver_params(params)  # refused before the schema guard and the stream slot
+        settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
 
         async def _open() -> Any:
@@ -2006,6 +2033,7 @@ class CHClient:
         each attempt of any statement only once the block's check passes
         (`checked_attempts`)."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
@@ -2060,6 +2088,7 @@ class CHClient:
         block's check passes (`checked_attempts`)."""
         if not rows:
             return
+        await _guard_statement("", table, settings)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")

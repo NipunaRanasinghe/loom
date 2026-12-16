@@ -6729,6 +6729,10 @@ class StorageSettings(BaseModel):
     # then reads on and names `projection` in `skipped`. A write's wait to measure its
     # gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead.
     pg_projection_wait_ms: int = Field(default=2000, ge=0)
+    # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
+    # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
+    # mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING.
+    pg_mirror_wait_s: Annotated[float, LIVE] = Field(default=2.0, gt=0, allow_inf_nan=False)
     # The most deliveries one backlog reading counts per source (`loom.pg.backlog`, health's
     # `postgres.backlog`); past it the reading stops counting and says so (`capped`).
     pg_backlog_count_cap: int = Field(default=10000, ge=1)
@@ -6755,7 +6759,8 @@ class StorageSettings(BaseModel):
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
     # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
-    # workers). The retention sweep workers run whatever it says.
+    # workers), and of the security mirrors' rows (their senders). Off, what is owed stays
+    # owed and reads of a mirror answer MIRROR_BEHIND. The retention sweeps run regardless.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2

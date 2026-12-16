@@ -29,6 +29,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "authority": "mover record",
     "scope_generations": "derived at the switch",
     "cache_generations": "empty by design",
+    "mirror_deliveries": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",

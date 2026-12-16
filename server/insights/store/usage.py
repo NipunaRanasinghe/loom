@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
-from server.core import ch_names, pg
+from server.core import ch_names, pg, pg_mirrors
 from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
@@ -274,13 +274,24 @@ async def write(
 
 async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's bytes in the schema's tables: per table, its rows by org times the
-    table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED."""
+    table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED. A security
+    mirror's count leaves out the orgs still owed rows of it, which the next reading
+    counts."""
     db = ch_names.database()
     held: dict[str, float] = {}
     for t in await ch.query_all(_ORG_TABLES_SQL, {"db": db}):
         per_row = int(t["bytes"]) / int(t["rows"])
         table = f"{ch_names.quote(db)}.{ch_names.quote(str(t['table']))}"
-        for r in await ch.query_all(f"SELECT org, count() AS n FROM {table} GROUP BY org"):
+        mirror = f"{ch_names.SCHEMA}.{t['table']}"
+        with pg_mirrors.reading(pg_mirrors.skip("org")):
+            params: dict[str, Any] = {}
+            where = ""
+            if pg_mirrors.mirrored(mirror):
+                where = " WHERE 1" + await pg_mirrors.behind([mirror], params)
+            counted = await ch.query_all(
+                f"SELECT org, count() AS n FROM {table}{where} GROUP BY org", params or None
+            )
+        for r in counted:
             org = _org(str(r["org"]))
             held[org] = held.get(org, 0.0) + int(r["n"]) * per_row
     return {org: round(n) for org, n in held.items()}

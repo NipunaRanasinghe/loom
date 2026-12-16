@@ -250,6 +250,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ADMISSION_CONTENDED": BackendUnavailable,
     "PROJECTION_BEHIND": BackendUnavailable,
     "PUBLICATION_PENDING": BackendUnavailable,
+    # A security mirror's barrier: a 503 with no SDK class, retryable.
+    "MIRROR_BEHIND": BackendUnavailable,
     # decision.record's edges to its depends_on keys were not written: a 5xx
     "DEPENDS_ON_NOT_LINKED": BackendUnavailable,
     # A retry took over the request's key: a 503 with no SDK class, mapped by status.

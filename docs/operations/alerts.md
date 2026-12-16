@@ -704,6 +704,26 @@ checked`, which names the Postgres error, and their rows in `loom.leases` (`SELE
 holder, renewed_at FROM loom.leases WHERE name LIKE 'publisher/%' OR name LIKE
 'publish_lane/%'`): restart the holder with a presence row and fewer slots than its share.
 
+## LoomMirrorBehind
+
+A security mirror's row has been owed to ClickHouse for more than 30 seconds, or one is
+parked: its table's sender is not landing what the Postgres head committed, and every read
+of the mirror covering that row's org answers 503 `MIRROR_BEHIND` ([storage
+layout](../architecture/storage-layout.md#deliveries)). A row parks after
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals of its own, and stays owed.
+
+First step: the owed rows and their errors, then the sender's holder (`SELECT name, holder,
+renewed_at FROM loom.leases WHERE name LIKE 'mirror_sender/%'`) and its logs for
+`pg_mirrors:`:
+
+```sql
+SELECT tbl, org, row_key, attempts, last_error, lease_until
+FROM loom.mirror_deliveries ORDER BY committed_at LIMIT 20;
+```
+
+Once what refused a parked row is fixed, `loom deliveries release --apply` makes it due
+again.
+
 ## LoomUnconfirmedMarkersOld
 
 The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a

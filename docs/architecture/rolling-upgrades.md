@@ -6956,6 +6956,18 @@ full stop covers it.
      retires it with a 422 `bad_cursor`, after which a client reads the first page again.
      A rollback leaves nothing behind. The mixed-version gate does not check this rule.
 
+359. **Security mirror deliveries** (`loom.mirror_deliveries`, Postgres migration
+     `057_mirror_deliveries.sql`, the 503 code `MIRROR_BEHIND`): under the Postgres
+     authority N sends a security mirror's rows from its Postgres head through this table,
+     with one sender per table in the cell, and refuses a ClickHouse write to a mirror outside
+     that sender. N registers no mirror table yet, so N writes no row, reads nothing behind
+     the barrier and answers no `MIRROR_BEHIND`; the first build that registers one is part
+     of the same full stop after 1.4, so no N-1 process writes a mirror beside it. The table
+     starts empty and nothing is copied. An SDK that predates `MIRROR_BEHIND` maps the 503
+     by its status to its retryable unavailable error. Under the ClickHouse authority N runs
+     no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
+     read the table. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

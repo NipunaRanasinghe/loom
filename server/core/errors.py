@@ -1510,6 +1510,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "MIRROR_BEHIND": ("capacity", True),
     "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),

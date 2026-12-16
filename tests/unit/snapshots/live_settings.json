@@ -430,6 +430,7 @@
  "otel_trust_surge_window_s",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
+ "pg_mirror_wait_s",
  "pg_payload_restore_horizon_minutes",
  "pg_publish_confirm_budget_ms",
  "pg_publish_insert_rows",

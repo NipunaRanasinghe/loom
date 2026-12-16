@@ -33,6 +33,12 @@
   (`server.memory.app.pg_lanes`); `loom.pg.journal_ahead_s` and
   `loom.pg.journal_past_horizon_s` from the journal's partition worker; and
   `loom.pg.database.oldest_snapshot_age_s` {holder} from the retention pass's database read.
+- The security mirrors' readings (`server.core.pg_mirrors`): `loom.pg.mirror_owed`,
+  `loom.pg.mirror_parked`, `loom.pg.mirror_oldest_owed_age_s`, `loom.pg.mirror_sender_held`
+  and `loom.pg.mirror_pass_s` {table} from the lane check of the process holding the
+  table's sender, under the same rule; `loom.mirror.left_out` {site}, the orgs the last
+  `skip` or `patch` read of each call site left out; and `loom.mirror.undeclared` {site},
+  the mirror reads with no declared scope since the process started.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search
@@ -420,6 +426,7 @@ def register(meter: Any) -> None:
     )
     _register_publication(meter)
     _register_retention(meter)
+    _register_mirrors(meter)
 
 
 def _gauge(meter: Any, name: str, unit: str, description: str, points: Any) -> None:
@@ -602,4 +609,68 @@ def _register_retention(meter: Any) -> None:
         "1",
         "Transaction ids since the oldest catalog_xmin a replication slot holds; 0 for none",
         database(lambda r: (r.catalog_xmin_age, {})),
+    )
+
+
+def _register_mirrors(meter: Any) -> None:
+    """The security mirrors' gauges."""
+    from server.core import pg_mirrors
+
+    def senders() -> dict[str, pg_mirrors.SenderReading]:
+        limit = 2 * float(settings.otel_metrics_export_interval_s)
+        now = time.monotonic()
+        return {t: r for t, (r, at) in pg_mirrors.sender_readings().items() if now - at <= limit}
+
+    _gauge(
+        meter,
+        "loom.pg.mirror_owed",
+        "1",
+        "Security mirror deliveries owed and not parked, by table, at the sender's last "
+        "check, counted up to LOOM_PG_BACKLOG_COUNT_CAP",
+        lambda: [(r.backlog.owed, {"table": t}) for t, r in senders().items()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.mirror_parked",
+        "1",
+        "Security mirror deliveries parked after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals, by "
+        "table; their orgs' reads answer MIRROR_BEHIND until `loom deliveries release`",
+        lambda: [(r.backlog.parked, {"table": t}) for t, r in senders().items()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.mirror_oldest_owed_age_s",
+        "s",
+        "Seconds since the oldest security mirror delivery still owed was committed, by "
+        "table; 0 for none",
+        lambda: [(r.backlog.oldest_age_s or 0.0, {"table": t}) for t, r in senders().items()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.mirror_sender_held",
+        "1",
+        "1 for each security mirror table this process sends, by table",
+        lambda: [(1, {"table": t}) for t in senders()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.mirror_pass_s",
+        "s",
+        "Seconds this process's last pass of a security mirror's sender took, by table",
+        lambda: [(r.pass_s, {"table": t}) for t, r in senders().items()],
+    )
+    _gauge(
+        meter,
+        "loom.mirror.left_out",
+        "1",
+        "Orgs the last skip or patch read of a security mirror left out, by call site",
+        lambda: [(n, {"site": site}) for site, n in pg_mirrors.left_out().items()],
+    )
+    _gauge(
+        meter,
+        "loom.mirror.undeclared",
+        "1",
+        "Reads of a security mirror with no declared scope since this process started, by "
+        "call site; each waited on every org's owed rows",
+        lambda: [(n, {"site": site}) for site, n in pg_mirrors.undeclared().items()],
     )

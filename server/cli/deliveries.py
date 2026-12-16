@@ -1,6 +1,8 @@
-"""`loom deliveries release`: in Postgres mode, make parked memory deliveries due again
-once what refused them is fixed, each with its attempts at 0, so the publication lanes
-send them again (docs/operations/postgres.md, "What the boot checks")."""
+"""`loom deliveries release`: in Postgres mode, make parked memory deliveries and parked
+security mirror deliveries due again once what refused them is fixed, each with its
+attempts at 0, so the publication lanes and the mirror senders send them again
+(docs/operations/postgres.md, "What the boot checks"). `--namespace` narrows the memory
+deliveries; a mirror delivery is an org's, so it leaves the mirror deliveries alone."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ def _cmd_release(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(_ch: Any) -> int:
+        from server.core import pg_mirrors
         from server.memory.store import pg_memory
 
         if args.dry_run:
@@ -31,6 +34,12 @@ def _cmd_release(args: argparse.Namespace) -> int:
         else:
             n = await pg_memory.release_parked(args.org, args.namespace)
             print(f"  ✓ {n} parked deliveries made due again")
+        if not args.namespace:
+            m = await pg_mirrors.release_parked(args.org, dry_run=args.dry_run)
+            if args.dry_run:
+                print(f"  {m} parked mirror deliveries would be made due again")
+            else:
+                print(f"  ✓ {m} parked mirror deliveries made due again")
         return 0
 
     return run_connected(
@@ -41,13 +50,14 @@ def _cmd_release(args: argparse.Namespace) -> int:
 
 
 def register_deliveries_cli(sub: Any) -> None:
-    p = sub.add_parser("deliveries", help="Memory deliveries in Postgres mode.")
+    p = sub.add_parser("deliveries", help="Memory and mirror deliveries in Postgres mode.")
     dsub = p.add_subparsers(dest="deliveries_cmd", required=True)
     r = dsub.add_parser(
         "release",
         help="Make parked deliveries due again with their attempts at 0, once what refused "
         "them is fixed. Leaves out those loom reconcile holds and those whose payload was "
-        "cleared. Dry run by default.",
+        "cleared. Without --namespace, parked security mirror deliveries too. Dry run by "
+        "default.",
     )
     r.add_argument("--org", help="only this org's")
     r.add_argument("--namespace", help="only this namespace's (with --org)")

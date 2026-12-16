@@ -1,7 +1,8 @@
 # The Postgres authority's delivery pipeline (docs/operations/monitoring.md, Pipeline
 # SLOs). Every process that runs the delivery workers exports the whole deployment's
 # backlog, and every process that runs publication lanes its own reading of the cell's
-# lane slots and unconfirmed markers, so these gauges are read with max.
+# lane slots and unconfirmed markers, and the process holding a mirror's sender its
+# backlog, so these gauges are read with max.
 groups:
   - name: loom-delivery
     rules:
@@ -54,6 +55,15 @@ groups:
           summary: "A publication lane slot has had no holder for more than 20 seconds"
           description: "Fewer lanes than LOOM_PG_PUBLISH_LANES publish what the writers left: no process takes the slot."
           runbook_url: __RUNBOOK_URL__#loompublishlaneunheld
+      - alert: LoomMirrorBehind
+        expr: max(loom_pg_mirror_oldest_owed_age_s_seconds{job="__JOB__"}) > 30 or max(loom_pg_mirror_parked_ratio{job="__JOB__"}) > 0
+        labels:
+          severity: high
+          job: __JOB__
+        annotations:
+          summary: "A security mirror in ClickHouse is behind its Postgres head"
+          description: "A mirror row has been owed for more than 30 seconds, or one is parked; reads of its org answer 503 MIRROR_BEHIND."
+          runbook_url: __RUNBOOK_URL__#loommirrorbehind
       - alert: LoomUnconfirmedMarkersOld
         expr: max(loom_pg_unconfirmed_oldest_age_s_seconds{job="__JOB__"}) > 60
         labels:
