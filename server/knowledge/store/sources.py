@@ -15,6 +15,11 @@ writes the rest at version + 1; a crawl approval is resealed in place across its
 versions, under the namespace's lease. The sync state is a separate row, so a sync never
 rewrites the row that holds the credential.
 
+In Postgres mode the registry is the Postgres table of `pg_sources`, one row a name, which
+every function here reads and writes in its place. ClickHouse keeps the rows the first
+boot copied (`server/knowledge/app/sources_boot.py`), frozen: only the erasure steps, the
+owner deletions here and `loom secrets reseal` still reach them.
+
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
 with `items_json` beside them. Any other is written with `kind` empty, its kind in
@@ -76,11 +81,13 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    retired,
     state_key,
     stored_config,
     stored_items,
     worker_source_marker,
 )
+from server.knowledge.store import pg_sources
 from server.settings import settings
 
 TABLE = "loom.knowledge_sources"
@@ -111,6 +118,8 @@ async def crawl_approval_page(
 ) -> list[tuple[str, str, str]]:
     if type(maximum) is not int or maximum <= 0:
         raise ValueError("crawl approval page bound refused")
+    if pg.enabled():
+        return await pg_sources.crawl_approval_page(after, limit=maximum)
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT DISTINCT org, namespace, name FROM {TABLE} "
@@ -132,6 +141,11 @@ async def crawl_approval_values(
     maximum: int,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
+    if pg.enabled():
+        rows = await pg_sources.crawl_approval_values(org, namespace, name, limit=maximum + 1)
+        if len(rows) > maximum:
+            raise RuntimeError("crawl_approval_history_bound")
+        return rows
     rows = await ch.query_all(
         f"SELECT DISTINCT toString(source_id) AS source_id, approval_enc FROM {TABLE} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
@@ -152,6 +166,9 @@ async def reseal_crawl_approval(
     *,
     ch: _CHClient,
 ) -> None:
+    if pg.enabled():
+        await pg_sources.reseal_crawl_approval(org, namespace, source_id, before, after)
+        return
     where = (
         "org = {org:String} AND namespace = {ns:String} AND source_id = {id:String} "
         "AND credential_mode = 'crawl' AND approval_enc = {old:String}"
@@ -173,13 +190,10 @@ async def crawl_history(
     """Raw registrations include retired sources and earlier names, not only FINAL rows."""
     if not isinstance(org, str) or not org or type(maximum) is not int or maximum <= 0:
         raise ValueError("crawl history scope refused")
-    with own_write_reads():
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT DISTINCT {_HISTORY_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
-            "AND credential_mode = 'crawl' "
-            "ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
-            params={"org": org, "limit": maximum + 1},
-        )
+    if pg.enabled():
+        rows = await pg_sources.crawl_history(org, limit=maximum + 1)
+    else:
+        rows = await _crawl_history(org, maximum, ch)
     if len(rows) > maximum or any(
         row["org"] != org or row["credential_mode"] != "crawl" for row in rows
     ):
@@ -187,17 +201,30 @@ async def crawl_history(
     return [_source(row) for row in rows]
 
 
+async def _crawl_history(org: str, maximum: int, ch: _CHClient | None) -> list[dict[str, Any]]:
+    with own_write_reads():
+        return await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT {_HISTORY_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
+            "AND credential_mode = 'crawl' "
+            "ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
+            params={"org": org, "limit": maximum + 1},
+        )
+
+
 async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
     """Every org with a crawl registration in raw history, retired ones included."""
     if maximum <= 0:
         raise RestoreRefused("crawl_restore_inventory_unverified")
-    with own_write_reads():
-        rows = await ch.query_all(
-            f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
-            "ORDER BY org LIMIT {limit:UInt32}",
-            params={"limit": maximum + 1},
-        )
-    orgs = [row["org"] for row in rows]
+    if pg.enabled():
+        orgs = await pg_sources.crawl_orgs(limit=maximum + 1)
+    else:
+        with own_write_reads():
+            rows = await ch.query_all(
+                f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
+                "ORDER BY org LIMIT {limit:UInt32}",
+                params={"limit": maximum + 1},
+            )
+        orgs = [row["org"] for row in rows]
     if (
         len(orgs) > maximum
         or orgs != sorted(set(orgs))
@@ -210,6 +237,9 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
 async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
     """A restore never reactivates historical delegated source authority: every raw
     crawl version of the org loses its approval and generation."""
+    if pg.enabled():
+        await pg_sources.invalidate_crawl_approvals(org)
+        return
     where = "org = {org:String} AND credential_mode = 'crawl'"
     stale = " AND (active OR approval_enc != '' OR crawl_generation != '')"
     await ch.execute(
@@ -298,6 +328,8 @@ async def list_sources(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
     """The namespace's active sources, by name."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.in_namespaces(org, [namespace], active=True)]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
@@ -313,6 +345,8 @@ async def reads_through(
     """Whether an active source of the namespace reads through one of the connections."""
     if not connection_ids:
         return False
+    if pg.enabled():
+        return await pg_sources.reads_through(org, namespace, connection_ids)
     row = await (ch or _default_client()).query_one(
         f"SELECT 1 AS present FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
@@ -328,6 +362,8 @@ async def sources_in(
     """Every `(namespace, name)`, active or not, of `namespaces` the registry holds, sorted."""
     if not namespaces:
         return []
+    if pg.enabled():
+        return await pg_sources.names_in(org, namespaces)
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, name FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
@@ -343,6 +379,8 @@ async def active_sources_in(
     """The active sources of `namespaces`, by namespace and name."""
     if not namespaces:
         return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.in_namespaces(org, namespaces, active=True)]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
@@ -358,8 +396,26 @@ async def collection_sources(
     """`(namespace, name, kind)` of at most `limit` active sources of the org's collections,
     personal ones and the `hidden` names aside, in `(namespace, name)` order. The kind is
     the one `knowledge.source.list` answers: `mcp` for a worker row."""
+    if pg.enabled():
+        rows = await pg_sources.collection_sources(
+            org, collection=COLLECTION_PREFIX, personal=PERSONAL_PREFIX, hidden=hidden, limit=limit
+        )
+    else:
+        rows = await _collection_sources(org, hidden, limit, ch)
+    out = []
+    for row in rows:
+        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
+        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
+        kind = "mcp" if worker else source_kind or legacy_kind
+        out.append((str(row["namespace"]), str(row["name"]), kind))
+    return out
+
+
+async def _collection_sources(
+    org: str, hidden: list[str], limit: int, ch: _CHClient | None
+) -> list[dict[str, Any]]:
     not_hidden, bound = ch_params.none_of("namespace", hidden, "hidden")
-    rows = await (ch or _default_client()).query_all(
+    return await (ch or _default_client()).query_all(
         f"SELECT namespace, name, kind, source_kind, credential_mode FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND startsWith(namespace, {collection:String}) "
         "AND NOT startsWith(namespace, {personal:String}) AND active "
@@ -373,13 +429,6 @@ async def collection_sources(
             "lim": limit,
         },
     )
-    out = []
-    for row in rows:
-        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
-        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
-        kind = "mcp" if worker else source_kind or legacy_kind
-        out.append((str(row["namespace"]), str(row["name"]), kind))
-    return out
 
 
 async def connected_sources(
@@ -387,6 +436,12 @@ async def connected_sources(
 ) -> list[KnowledgeSource]:
     """Every native connected source the subject owns, including inactive rows whose
     cleanup may still be owed; worker-marked rows are left out."""
+    if pg.enabled():
+        limit = settings.knowledge_connected_registry_scan_limit
+        rows = await pg_sources.connected_sources(org, subject, limit=limit + 1)
+        if len(rows) > limit:
+            raise RuntimeError("connected_source_owner_bound")
+        return [_source(row) for row in rows]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
         "AND credential_mode = 'connected' AND owner_subject = {subject:String} "
@@ -405,6 +460,8 @@ async def connected_sources(
 async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Every active source of every org, in (org, namespace, name) order: the sync
     worker's work list."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.rows("active")]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active ORDER BY org, namespace, name"
     )
@@ -413,6 +470,8 @@ async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSo
 
 async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Removed sources whose documents an admin asked to retire."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.rows("NOT active AND pending_delete")]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE NOT active AND pending_delete "
         "ORDER BY org, namespace, name"
@@ -459,6 +518,9 @@ async def get_source(
     org: str, namespace: str, name: str, *, ch: _CHClient | None = None
 ) -> KnowledgeSource | None:
     """The active source of that name, or None."""
+    if pg.enabled():
+        found = await pg_sources.by_key(org, namespace, name, active=True)
+        return _source(found) if found else None
     row = await (ch or _default_client()).query_one(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
@@ -472,6 +534,9 @@ async def latest_source(
     org: str, namespace: str, name: str, *, ch: _CHClient | None = None
 ) -> KnowledgeSource | None:
     """The latest row of that name, active or not, or None."""
+    if pg.enabled():
+        found = await pg_sources.by_key(org, namespace, name, active=False)
+        return _source(found) if found else None
     row = await (ch or _default_client()).query_one(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
@@ -492,6 +557,10 @@ async def active_count(
     """The namespace's active sources of one quota class: with `connected`, the sources on a
     person's own account, connected and worker sources alike; otherwise the rest, a
     source assigned to a worker subject among them, which has no owner."""
+    if pg.enabled():
+        return await pg_sources.active_count(
+            org, namespace, connected=connected, owner_subject=owner_subject
+        )
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
@@ -508,6 +577,11 @@ async def connected_owner_namespaces(
 ) -> list[str]:
     """Include historical bindings hidden by a newer source of a different owner."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    if pg.enabled():
+        names = await pg_sources.connected_owner_namespaces(org, subject, kind, limit=maximum + 1)
+        if len(names) > maximum:
+            raise RuntimeError("connected_source_owner_bound")
+        return names
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {TABLE} "
         "WHERE org = {org:String} AND owner_subject = {owner:String} "
@@ -522,7 +596,11 @@ async def connected_owner_namespaces(
 async def erase_connected_owner(
     org: str, namespace: str, subject: str, kind: str, *, ch: _CHClient | None = None
 ) -> None:
-    """The caller holds the stopped account and this namespace's source lease."""
+    """The caller holds the stopped account and this namespace's source lease. In
+    Postgres mode the Postgres rows go first, then main's delete of the ClickHouse rows the
+    first boot copied."""
+    if pg.enabled():
+        await pg_sources.erase_connected_owner(org, namespace, subject, kind)
     await (ch or _default_client()).execute(
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
         f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
@@ -537,6 +615,13 @@ async def worker_owner_namespaces(
     """The namespaces holding a raw worker row `worker_owner_rows(before)` matches,
     read with sequential consistency so a row written on another replica is found."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    if pg.enabled():
+        names = await pg_sources.worker_owner_namespaces(
+            org, subject, before=before, limit=maximum + 1
+        )
+        if len(names) > maximum:
+            raise RuntimeError("worker_source_owner_bound")
+        return names
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT DISTINCT namespace FROM {TABLE} WHERE {worker_owner_rows(before)} "
@@ -553,13 +638,11 @@ async def worker_owner_sources(
 ) -> list[KnowledgeSource]:
     """Each distinct registration, by name and id, among the namespace's raw worker rows
     `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
-    with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
-            "SELECT DISTINCT name, toString(source_id) AS source_id "
-            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
-            "ORDER BY name, source_id",
-            params={"org": org, "ns": namespace, "owner": subject, "before": before},
-        )
+    if pg.enabled():
+        pairs = await pg_sources.worker_owner_sources(org, namespace, subject, before=before)
+        rows = [{"name": name, "source_id": source_id} for name, source_id in pairs]
+    else:
+        rows = await _worker_owner_sources(org, namespace, subject, before, ch)
     return [
         KnowledgeSource(
             org=org,
@@ -576,12 +659,28 @@ async def worker_owner_sources(
     ]
 
 
+async def _worker_owner_sources(
+    org: str, namespace: str, subject: str, before: int | None, ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT DISTINCT name, toString(source_id) AS source_id "
+            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
+            "ORDER BY name, source_id",
+            params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        )
+
+
 async def erase_worker_owner(
     org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> None:
     """Delete every raw version of the owner's worker rows in the namespace that
     `worker_owner_rows(before)` matches. The caller holds this namespace's source lease,
-    after the owner's Postgres worker rows are gone."""
+    after the owner's Postgres worker rows are gone. In Postgres mode the registry's
+    Postgres rows go first, then main's delete of the ClickHouse rows the first boot
+    copied."""
+    if pg.enabled():
+        await pg_sources.erase_worker_owner(org, namespace, subject, before=before)
     await (ch or _default_client()).execute(
         f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
         params={"org": org, "ns": namespace, "owner": subject, "before": before},
@@ -712,6 +811,8 @@ async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | Non
 
 async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject."""
+    if pg.enabled():
+        return await pg_sources.holds_assigned(org, namespace)
     row = await (ch or _default_client()).query_one(
         f"SELECT 1 AS x FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
@@ -739,6 +840,21 @@ async def assigned_in(
     namespace and name, `limit` at most: a read on the sorting key prefix
     `(org, namespace)`, under the predicate of `holds_assigned`. One statement for the
     names one parameter carries (`ch_params`), and one more for each further such list."""
+    if pg.enabled():
+        rows = await pg_sources.assigned_in(org, namespaces, limit=limit)
+    else:
+        rows = await _assigned_in(org, namespaces, limit, ch)
+    return [
+        AssignedStamp(
+            str(r["namespace"]), str(r["name"]), str(r["source_id"]), as_aware_utc(r["created_at"])
+        )
+        for r in rows
+    ]
+
+
+async def _assigned_in(
+    org: str, namespaces: list[str], limit: int, ch: _CHClient | None
+) -> list[dict[str, Any]]:
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []
     for names in ch_params.chunks(namespaces):
@@ -752,12 +868,7 @@ async def assigned_in(
         )
         if len(rows) >= limit:
             break
-    return [
-        AssignedStamp(
-            str(r["namespace"]), str(r["name"]), str(r["source_id"]), as_aware_utc(r["created_at"])
-        )
-        for r in rows
-    ]
+    return rows
 
 
 async def assigned_to(
@@ -765,6 +876,9 @@ async def assigned_to(
 ) -> list[KnowledgeSource]:
     """The namespace's active sources assigned to the worker subject `subject`, by name,
     `limit` at most: one read of the namespace's key range."""
+    if pg.enabled():
+        found = await pg_sources.assigned_to(org, namespace, subject, limit=limit)
+        return [_source(r) for r in found]
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
@@ -799,15 +913,10 @@ async def assigned_across(
     namespace holds them, by namespace and name, SUBJECT_SOURCES_MAX at most: the poll of
     a subject with no namespace of its own. One read on the sorting key prefix `org`
     that answers only rows naming `subject`, and never their items."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, name, version, config_json, toString(source_id) AS source_id "
-        f"FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND active "
-        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-        "AND worker_subject = {subject:String} AND worker_subject != '' "
-        f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}",
-        params={"org": org, "subject": subject},
-    )
+    if pg.enabled():
+        rows = await pg_sources.assigned_across(org, subject, limit=SUBJECT_SOURCES_MAX)
+    else:
+        rows = await _assigned_across(org, subject, ch)
     return [
         SubjectSource(
             str(r["namespace"]),
@@ -818,6 +927,18 @@ async def assigned_across(
         )
         for r in rows
     ]
+
+
+async def _assigned_across(org: str, subject: str, ch: _CHClient | None) -> list[dict[str, Any]]:
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, name, version, config_json, toString(source_id) AS source_id "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject = {subject:String} AND worker_subject != '' "
+        f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}",
+        params={"org": org, "subject": subject},
+    )
 
 
 # Rows one scan of the assigned sources returns; the scan resumes past the last.
@@ -846,16 +967,11 @@ async def assigned_sources_page(
     org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
     retirement worker's discovery, which reads the assignment's pause flag and no other
     part of the config, no item and no subject."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, "
-        "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused "
-        f"FROM {TABLE} FINAL "
-        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-        "AND worker_subject != '' "
-        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
-        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
-        params={"org_hash": after[0], "ns": after[1], "name": after[2], "key": ASSIGNMENT},
-    )
+    if pg.enabled():
+        found = await pg_sources.assigned_page(after, limit=ASSIGNED_PAGE_SIZE)
+        rows = [{**r, "paused": _paused(str(r["config_json"]))} for r in found]
+    else:
+        rows = await _assigned_sources_page(after, ch)
     return [
         AssignedRow(
             str(r["org"]),
@@ -868,6 +984,32 @@ async def assigned_sources_page(
         )
         for r in rows
     ]
+
+
+def _paused(config_json: str) -> bool:
+    """The assignment's pause flag, as ClickHouse reads it:
+    `JSONExtractBool(JSONExtractString(config_json, ASSIGNMENT), 'paused')`."""
+    try:
+        outer = json.loads(config_json)
+        inner = json.loads(outer[ASSIGNMENT]) if isinstance(outer, dict) else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    return isinstance(inner, dict) and inner.get("paused") is True
+
+
+async def _assigned_sources_page(
+    after: tuple[str, str, str], ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    return await (ch or _default_client()).query_all(
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, "
+        "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' "
+        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
+        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
+        params={"org_hash": after[0], "ns": after[1], "name": after[2], "key": ASSIGNMENT},
+    )
 
 
 async def turn_holder(lease_name: str, *, ch: _CHClient | None = None) -> leases.HolderRow | None:
@@ -883,8 +1025,16 @@ async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = N
 
 
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
+    row = _row(src, raw)
+    if pg.enabled():
+        await pg_sources.upsert(row)
+        return
+    await (ch or _default_client()).insert(TABLE, [row])
+
+
+def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
     now = naive_utc_now_seconds()
-    row = {
+    return {
         "org": src.org,
         "namespace": src.namespace,
         "name": src.name,
@@ -908,7 +1058,26 @@ async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | 
         "created_at": src.created_at or now,
         "updated_at": now,
     }
-    await (ch or _default_client()).insert(TABLE, [row])
+
+
+async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
+    """In Postgres mode, the namespace erasure's ClickHouse leg: each row of `namespaces`
+    the first boot copied into Postgres and left here that is still active or holds a
+    credential, written retired (`domain.retired`) as on a ClickHouse-only deployment, so a
+    Postgres restore that copies them again finds them retired. How many."""
+    if not namespaces:
+        return 0
+    client = ch or _default_client()
+    rows = await client.query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
+        "AND (active OR credential_enc != '' OR secret_enc != '' OR approval_enc != '')",
+        params={"org": org, "names": namespaces},
+    )
+    for row in rows:
+        src = retired(_source(row), bool(row.get("pending_delete")))
+        await client.insert(TABLE, [_row(src, _raw_columns(src))])
+    return len(rows)
 
 
 async def read_states(
@@ -1223,21 +1392,11 @@ async def sources_with_gap_above(
     ClickHouse one statement: the registry's active assignments select their state rows
     by the state table's sorting key `(org, namespace, state_key)`, so what it reads
     follows the assigned sources and not the rows the state table holds. In Postgres mode
-    the registry's statement, then one read of those keys' heads. A source whose state
-    holds no gap is left out."""
+    one statement joins the registry's active assignments to their heads. A source whose
+    state holds no gap is left out."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
-        assigned = await (ch or _default_client()).query_all(
-            "SELECT org, namespace, name, toString(source_id) AS source_id "
-            f"FROM {TABLE} FINAL WHERE {_ASSIGNED_WHERE}"
-        )
-        keys = [
-            (str(r["org"]), str(r["namespace"]), str(r["name"]), str(r["source_id"]))
-            for r in assigned
-        ]
-        found, gaps = await pg_cursors.gap_above(
-            SYNC_STATE_CONSUMER, [k for k in keys if not pg.unstorable(k)], bound, limit=limit
-        )
+        found, gaps = await pg_sources.gap_above(SYNC_STATE_CONSUMER, bound, limit=limit)
         return found, [GapSource(*gap) for gap in gaps]
     rows = await (ch or _default_client()).query_all(
         "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, "
@@ -1270,8 +1429,8 @@ _PASSED_STATUSES = ("", "ok", "provider_removed")
 
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
-# removed source stays, so the registry's active row is joined in; a mirror's own state
-# rows and a mirrored or worker source's are left out. `_served_sources_sql` repeats these
+# removed source stays, so the registry's active row is joined in; a mirror's own state rows
+# and a mirrored or worker source's are left out. `pg_sources._failing` repeats these
 # filters for the Postgres read: a filter changed here changes there too.
 def _failing_sources_sql(scope: str) -> str:
     return f"""
@@ -1301,23 +1460,6 @@ LIMIT {{limit:UInt64}}
 """
 
 
-# The registry rows of the sources `_failing_sources_sql` counts, for the Postgres read of
-# their heads: the same filters, on the registry's namespace.
-def _served_sources_sql(scope: str) -> str:
-    return f"""
-SELECT namespace, name, toString(source_id) AS source_id
-FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND active
-  AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
-  AND NOT {WORKER_HISTORY}
-  AND {not_reserved_sql()}{scope}
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
-  )
-"""
-
-
 async def failing_sources(
     org: str,
     *,
@@ -1330,8 +1472,8 @@ async def failing_sources(
     turn failing, and `sample` of them ({namespace, name, status}), the latest first.
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
     the caller cannot read (`collection_clause`), `""` only for a caller that reads
-    every one. In Postgres mode the registry's statement, then one read of those keys'
-    heads."""
+    every one. In Postgres mode the org's inactive namespaces from ClickHouse, then one
+    statement joins the registry to the heads."""
     if pg.enabled():
         return await _pg_failing_sources(org, sample, scope, scope_params, ch)
     rows = await (ch or _default_client()).query_all(
@@ -1362,18 +1504,19 @@ async def _pg_failing_sources(
     await pg_cursors.require_done(SYNC_STATE_COPY)
     if pg.unstorable(org):
         return 0, []
-    served_rows = await (ch or _default_client()).query_all(
-        _served_sources_sql(scope), params={**scope_params, "org": org}
+    # The directory is a ClickHouse table: its inactive names are bound as a parameter.
+    inactive = await (ch or _default_client()).query_all(
+        "SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND active = false",
+        params={"org": org},
     )
-    keys = [(str(r["namespace"]), str(r["name"]), str(r["source_id"])) for r in served_rows]
-    failing, rows = await pg_cursors.failing(
-        SYNC_STATE_CONSUMER,
+    return await pg_sources.failing_sources(
         org,
-        [k for k in keys if not pg.unstorable(k)],
+        SYNC_STATE_CONSUMER,
+        inactive=[str(r["namespace"]) for r in inactive],
+        readable=scope_params if scope else None,
         passed=_PASSED_STATUSES,
         limit=sample,
     )
-    return failing, [{"namespace": ns, "name": name, "status": s} for ns, name, s in rows]
 
 
 async def write_state(
@@ -1451,7 +1594,12 @@ async def sources_changed_since(
 ) -> list[KnowledgeSource]:
     """The active sources whose registry row, exclusion list or sync row (under its name,
     or under its mirror and id) ClickHouse wrote at or after `after`, by org, namespace and
-    name: what a Postgres restore to before then may have lost the full request of."""
+    name: what a Postgres restore to before then may have lost the full request of. In
+    Postgres mode the registry row is in Postgres and rewinds with the restore, so only the
+    ClickHouse rows written since name the sources, which Postgres then answers."""
+    if pg.enabled():
+        names, ids = await _state_written_since(after, ch)
+        return [_source(r) for r in await pg_sources.active_by(names, ids)]
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active AND ("
@@ -1473,6 +1621,35 @@ async def sources_changed_since(
             },
         )
     return [_source(r) for r in rows]
+
+
+async def _state_written_since(
+    after: datetime, ch: _CHClient | None
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
+    """The sources named by an exclusion list or a sync row ClickHouse wrote at or after
+    `after`: (org, namespace, name) by a list or a row under its name, and (org, source id)
+    by a row under its mirror and id."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT org, namespace, state_key FROM {STATE_TABLE} FINAL "
+            "WHERE (startsWith(state_key, {lists:String}) "
+            "OR startsWith(state_key, {states:String})) AND updated_at >= {after:DateTime}",
+            params={
+                "after": to_naive_utc(after),
+                "lists": EXCLUSIONS_PREFIX,
+                "states": STATE_KEY_PREFIX,
+            },
+        )
+    names: list[tuple[str, str, str]] = []
+    ids: list[tuple[str, str]] = []
+    for r in rows:
+        org, namespace, key = str(r["org"]), str(r["namespace"]), str(r["state_key"])
+        if key.startswith(EXCLUSIONS_PREFIX):
+            names.append((org, namespace, key.removeprefix(EXCLUSIONS_PREFIX)))
+        else:
+            names.append((org, namespace, key.removeprefix(STATE_KEY_PREFIX)))
+            ids.append((org, key.removeprefix(STATE_KEY_PREFIX)))
+    return names, ids
 
 
 async def source_documents(
@@ -2025,16 +2202,23 @@ async def worker_restore_inventory(*, ch: _CHClient | None = None) -> list[tuple
     a version a merge has not replaced and a row another replica wrote count; a larger
     set than the registry scan bound refuses rather than truncates."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    if pg.enabled():
+        rows = await pg_sources.worker_restore_inventory(limit=maximum + 1)
+    else:
+        rows = await _worker_restore_inventory(maximum, ch)
+    if len(rows) > maximum:
+        raise RestoreRefused(_WORKER_RESTORE_BOUND)
+    return [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
+
+
+async def _worker_restore_inventory(maximum: int, ch: _CHClient | None) -> list[dict[str, Any]]:
     with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
+        return await (ch or _default_client()).query_all(
             f"SELECT org, connection_id, countIf({WORKER_UNVERIFIABLE}) AS unreadable "
             f"FROM {TABLE} WHERE {WORKER_RESTORE_ROWS} "
             "GROUP BY org, connection_id ORDER BY org, connection_id LIMIT {limit:UInt64}",
             params={"limit": maximum + 1},
         )
-    if len(rows) > maximum:
-        raise RestoreRefused(_WORKER_RESTORE_BOUND)
-    return [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
 
 
 async def worker_account_sources(
@@ -2045,6 +2229,11 @@ async def worker_account_sources(
     retirement needs to find its copies. Past the registry scan bound it refuses."""
     maximum = settings.knowledge_connected_registry_scan_limit
     found: dict[tuple[str, str, str], KnowledgeSource] = {}
+    if pg.enabled():
+        keys = await pg_sources.worker_account_sources(org, connections, limit=maximum + 1)
+        if len(keys) > maximum:
+            raise RestoreRefused(_WORKER_RESTORE_BOUND)
+        return [_account_source(org, *key) for key in keys]
     with sequential_reads():
         for part in ch_params.chunks(list(connections)):
             rows = await (ch or _default_client()).query_all(
@@ -2063,17 +2252,21 @@ async def worker_account_sources(
                     str(row["name"]),
                     str(row["source_id"]),
                 )
-                found[namespace, name, source_id] = KnowledgeSource(
-                    org=org,
-                    namespace=namespace,
-                    name=name,
-                    kind="mcp",
-                    source_id=source_id,
-                    access=MIRRORED_ACCESS,
-                    credential_mode="worker",
-                    active=False,
-                )
+                found[namespace, name, source_id] = _account_source(org, namespace, name, source_id)
     return list(found.values())
+
+
+def _account_source(org: str, namespace: str, name: str, source_id: str) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=org,
+        namespace=namespace,
+        name=name,
+        kind="mcp",
+        source_id=source_id,
+        access=MIRRORED_ACCESS,
+        credential_mode="worker",
+        active=False,
+    )
 
 
 async def erase_worker_accounts(
@@ -2081,7 +2274,10 @@ async def erase_worker_accounts(
 ) -> None:
     """Delete every raw version, active or not, of the namespace's worker rows bound to
     `connections` (`WORKER_ACCOUNT_ROWS`). The caller holds this namespace's source
-    lease."""
+    lease. In Postgres mode the Postgres rows go first, then main's delete of the
+    ClickHouse rows the first boot copied."""
+    if pg.enabled():
+        await pg_sources.erase_worker_accounts(org, namespace, connections)
     for part in ch_params.chunks(list(connections)):
         await (ch or _default_client()).execute(
             f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {WORKER_ACCOUNT_ROWS}",
@@ -2097,6 +2293,11 @@ async def worker_history_owners(
     without FINAL, so an older version a merge has not yet replaced counts too; a larger
     set than the registry scan bound refuses rather than truncates."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    if pg.enabled():
+        owners = await pg_sources.worker_history_owners(org=org, limit=maximum + 1)
+        if len(owners) > maximum:
+            raise RuntimeError("worker_source_owner_bound")
+        return owners
     where = WORKER_HISTORY
     params: dict[str, Any] = {"limit": maximum + 1}
     if org is not None:
@@ -2118,17 +2319,11 @@ async def connected_history(
 ) -> list[KnowledgeSource]:
     """Metadata of every historical native connected source id, including replaced
     names; worker-marked rows are left out."""
-    where = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
-    if owner:
-        where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
     maximum = settings.knowledge_connected_registry_scan_limit
-    rows = await (ch or _default_client()).query_all(
-        "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, "
-        f"connection_id FROM {TABLE} WHERE {where} "
-        "ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id "
-        "LIMIT {limit:UInt64}",
-        params={"owner": owner or ("", "", ""), "limit": maximum + 1},
-    )
+    if pg.enabled():
+        rows = await pg_sources.connected_history(owner=owner or None, limit=maximum + 1)
+    else:
+        rows = await _connected_history(owner, maximum, ch)
     if len(rows) > maximum:
         raise RestoreRefused("connected_restore_inventory_bound")
     return [
@@ -2145,3 +2340,18 @@ async def connected_history(
         )
         for row in rows
     ]
+
+
+async def _connected_history(
+    owner: tuple[str, str, str] | None, maximum: int, ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    where = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
+    if owner:
+        where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
+    return await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, "
+        f"connection_id FROM {TABLE} WHERE {where} "
+        "ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id "
+        "LIMIT {limit:UInt64}",
+        params={"owner": owner or ("", "", ""), "limit": maximum + 1},
+    )

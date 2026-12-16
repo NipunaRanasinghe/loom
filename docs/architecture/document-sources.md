@@ -2374,9 +2374,10 @@ by the five-statement proof above and records it with the marker in one statemen
 the process serves (`server/knowledge/app/latch_boot.py`); a marked boot sends nothing to
 ClickHouse. An eraser sets the marker as it clears `set_at`, so no boot copies a KeeperMap
 latch back over an erasure. A Postgres restore takes back a latch set after its point, which
-no other store keeps: `loom reconcile --restored postgres --apply` sets it again while
-ClickHouse holds a live mirror (one in `loom.knowledge_mirrors` not written `deleted`), and
-a process with its switch on sets it again at its boot
+no other store keeps: `loom reconcile --restored postgres --apply` sets it again while a
+mirror is live (one in `loom.knowledge_mirrors` not written `deleted`) or ClickHouse holds a
+document under a mirror's name, which the restore did not take back with the registry, and a
+process with its switch on sets it again at its boot
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 ### The permission list
@@ -3060,10 +3061,10 @@ deletes it, and a registration names its account, so `loom reconcile` queues the
 of a registration whose account is absent and deletes its rows, and keeps one whose
 account exists. After a Postgres restore it is the directory's deleted user and the
 owner's revocation, the inputs of the deletion itself: the reconcile deletes that owner's
-worker accounts, challenges and reader links again by the same cutoff rule, and asks no
-worker. After a ClickHouse restore a row that names no owner or no account refuses the
-reconcile, and `loom restore-cleanup`, which has no second store, refuses any row that
-names an owner
+worker accounts, challenges, reader links and worker source rows, which the registry, a
+Postgres table, brought back too, again by the same cutoff rule, and asks no worker.
+After a ClickHouse restore a row that names no owner or no account refuses the reconcile,
+and `loom restore-cleanup`, which has no second store, refuses any row that names an owner
 ([backup and recovery](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
 Native rows go because the cleanup deletes every connected row. Local completion precedes
 bounded
@@ -3087,8 +3088,10 @@ machinery (heads under the Postgres authority, deliveries, originals, the blob s
 applies unchanged. Each new table is placed in [storage layout](storage-layout.md) by
 its placement rule, in the pull request that adds it: `loom.knowledge_mirrors` and
 `loom.connected_accounts` are registrations read by key, so they follow
-`knowledge_sources` to Postgres in wave 3; the listing and members rows are read by the
-mirror legs beside the lists in `loom.documents`, so they stay in ClickHouse. An
+`knowledge_sources` to Postgres in wave 3 (under the Postgres authority the registry, its
+push setup and the mirrors are Postgres tables, [storage
+layout](storage-layout.md#the-postgres-tables)); the listing and members rows are read
+by the mirror legs beside the lists in `loom.documents`, so they stay in ClickHouse. An
 implementing pull request that needs another table (for a stopped source's cleanup, or a
 crawl's exclusions) adds it with its placement and erasure classification.
 

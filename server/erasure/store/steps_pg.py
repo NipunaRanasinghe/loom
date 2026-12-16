@@ -84,6 +84,7 @@ from server.erasure.domain.scopes import ERASED, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
 from server.knowledge.domain.conversations import THREAD_PUBLISH_KIND
+from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.knowledge.domain.sweep_cursors import SWEEP_POSITIONS
@@ -1351,6 +1352,76 @@ async def delete_pg_document_catalog_by_user(
     return n
 
 
+# The document-source registry, push setup and mirrors under the Postgres authority
+# (server/knowledge/store/pg_sources.py, pg_source_push.py, pg_mirrors.py). The ClickHouse
+# steps beside these reach the rows the first boot copied and left in ClickHouse.
+_SOURCES = "loom.knowledge_sources"
+_PUSH = "loom.knowledge_source_push"
+_MIRRORS = "loom.knowledge_mirrors"
+
+
+async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """After `retire_sources_of` retired the namespaces' sources under their leases, each
+    registry row of theirs that is still active or holds a credential retired as a
+    retirement leaves it (`domain.retired`), and the step marked in the same transaction.
+    A Postgres restore's replay runs this alone, on the rows the restore brought back."""
+    names = _storable(namespace)
+    if pg.unstorable(org) or not names:
+        return 0
+    crawl = "credential_mode = 'crawl'"
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        status = await conn.execute(
+            f"UPDATE {_SOURCES} SET active = false, credential_enc = '', secret_enc = '', "
+            f"approval_enc = CASE WHEN {crawl} THEN '' ELSE approval_enc END, "
+            f"registrant_subject = CASE WHEN {crawl} THEN '' ELSE registrant_subject END, "
+            f"options_json = CASE WHEN {crawl} THEN '{{}}' ELSE options_json END, "
+            "updated_at = now(), version = version + 1 "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) "
+            f"AND (active OR credential_enc <> '' OR secret_enc <> '' OR ({crawl} "
+            "AND (approval_enc <> '' OR registrant_subject <> '')))",
+            org,
+            names,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
+
+
+async def delete_pg_source_push_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' push setup in Postgres, each namespace under its writer fence, as
+    `knowledge_source_push.delete` deletes the ClickHouse rows."""
+    if pg.unstorable(org):
+        return 0
+    total = 0
+    for ns in _storable(namespace):
+        async with lease_writes.fenced(push_writer_lease_name(org, ns)) as uncertain:
+            uncertain(True)
+            async with pg.transaction() as conn:
+                status = await conn.execute(
+                    f"DELETE FROM {_PUSH} WHERE org = $1 AND namespace = $2", org, ns
+                )
+                await _mark_step(conn, org)
+            total += int(status.split()[-1])
+            uncertain(False)
+    return total
+
+
+async def forget_pg_mirrors_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' live mirrors in Postgres written `deleted`, so the name registered
+    again gets a new one; a mirror's own scope forgets none (it has no mirror)."""
+    names = _storable(namespace)
+    if pg.unstorable(org) or not names:
+        return 0
+    async with pg.transaction() as conn:
+        status = await conn.execute(
+            f"UPDATE {_MIRRORS} SET deleted = true, written_at = now() "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) AND NOT deleted",
+            org,
+            names,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
+
+
 def _pg_names_user(key: str, param: str) -> str:
     """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
     their spellings (`param`, lower-cased)."""
@@ -2169,10 +2240,13 @@ PG_CENSUS: dict[str, str] = {
     # user scope counts only their upload records.
     f"pg:{_CATALOG}": "pg_document_catalog.delete",
     f"pg:{_UPLOADERS}": "pg_document_catalog.delete",
+    # Sealed provider setup is namespace configuration. Its user_id names who configured it
+    # and no user step deletes it, so only a namespace scope counts it.
+    f"pg:{_PUSH}": "pg_source_push.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
-    "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG)
+    "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG, _PUSH)
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
 # jobs, since its other rows are ClickHouse's under either authority, and its
@@ -2418,38 +2492,57 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
+    _SOURCES: (
+        "the document-source registry: names, ids, upstream item ids, options, the admin and "
+        "owner subjects and sealed credentials; no memory or document content; retired with "
+        "its credentials cleared by the namespace erasure (`pg_knowledge_sources.retire`), "
+        "deleted by an owner's deletion and with the org."
+    ),
+    _MIRRORS: (
+        "which `acl-` namespaces hold a namespace's mirrored documents: names only, no "
+        "content; written `deleted` by the namespace erasure (`pg_knowledge_mirrors.forget`) "
+        "and deleted with the org."
+    ),
 }
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
-# jobs, learnings queue, thread heads or working-memory blocks live in, which the in-use
-# check reads. A redaction's row is not among them: it would hold the namespace in use for
-# the journal's horizon after its last memory went. The journal is: a namespace whose
-# memories all left their heads holds its revisions there alone, and a read of it plans and
-# locks every hourly partition (storage-authority.md, "The journal and the vector stage").
-PG_IN_USE_TABLES = (
-    "loom.memory_current",
-    "loom.memory_journal",
-    "loom.memory_revisions",
-    "loom.memory_vector_stage",
-    "loom.knowledge_heads",
-    "loom.knowledge_deliveries",
-    "loom.knowledge_jobs",
-    "loom.knowledge_uploads",
-    *_PG_WORKER_METADATA,
-    "loom.knowledge_datasets",
-    *_PG_SUITES,
-    "loom.knowledge_schema_checks",
-    _CATALOG,
-    _UPLOADERS,
-    "loom.jobs",
-    "loom.learning_candidates",
-    "loom.learning_supporters",
-    "loom.conversation_threads",
-    "loom.tasks",
-    "loom.working_memory",
-)
+# document sources, push setup, mirrors, jobs, learnings queue, thread heads or
+# working-memory blocks live in, which the in-use check reads, each with the condition that
+# makes its row hold the name ('' for every row). A redaction's row is not among them: it
+# would hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md, "The
+# journal and the vector stage").
+PG_IN_USE_TABLES: dict[str, str] = {
+    "loom.memory_current": "",
+    "loom.memory_journal": "",
+    "loom.memory_revisions": "",
+    "loom.memory_vector_stage": "",
+    "loom.knowledge_heads": "",
+    "loom.knowledge_deliveries": "",
+    "loom.knowledge_jobs": "",
+    "loom.knowledge_uploads": "",
+    **dict.fromkeys(_PG_WORKER_METADATA, ""),
+    "loom.knowledge_datasets": "",
+    **dict.fromkeys(_PG_SUITES, ""),
+    "loom.knowledge_schema_checks": "",
+    _CATALOG: "",
+    _UPLOADERS: "",
+    # A removed source and a forgotten mirror keep their rows, as on ClickHouse
+    # (namespace_census.STATE_TABLES); the push setup holds the name with every row, as its
+    # census row does.
+    _SOURCES: " AND active",
+    _PUSH: "",
+    _MIRRORS: " AND NOT deleted",
+    "loom.jobs": "",
+    "loom.learning_candidates": "",
+    "loom.learning_supporters": "",
+    "loom.conversation_threads": "",
+    "loom.tasks": "",
+    "loom.working_memory": "",
+}
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
 # (a schema check's is '-'), with the column that holds the user's label actor
@@ -2467,13 +2560,17 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog row,
     a source worker enrollment challenge, approval, account or reader row, a schema-check
-    definition, an original's catalog row or upload record, a job, a learning candidate or
-    supporter, a task, a conversation thread head, or a working-memory block of (org,
-    namespace): one committed but not yet delivered to ClickHouse is in no census table
-    there, and a block is in none."""
+    definition, an original's catalog row or upload record, an active document source, a
+    push setup, a live mirror, a job, a learning candidate or supporter, a task, a
+    conversation thread head, or a working-memory block of (org, namespace): one committed
+    but not yet delivered to ClickHouse is in no census table there, and a block is in
+    none."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
-    branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
+    branches = [
+        f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2{live}"
+        for t, live in PG_IN_USE_TABLES.items()
+    ]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org, namespace)
     return row is not None
 
@@ -2682,13 +2779,13 @@ async def pg_residue(
     return out
 
 
-# Each PG_CENSUS table a write lands in, with the column that dates the write; the jobs
-# count by their enqueue (`jobs.NAMESPACE_ENQUEUED_AFTER`). Every other table the steps
-# delete is written with one of these, or holds nothing a writer would miss (a redaction, an
-# unconfirmed marker). Approvals keep no write time (the failover runbook in
-# docs/operations/backup-and-recovery.md). A commit writes the journal; the revisions hold
-# what an older build or the authority mover wrote. A candidate dates from its proposal or
-# its decision, whichever is later.
+# Each PG_CENSUS or `_STEP_ONLY` table a write lands in, with the column that dates the
+# write; the jobs count by their enqueue (`jobs.NAMESPACE_ENQUEUED_AFTER`). Every other
+# table the steps delete is written with one of these, or holds nothing a writer would miss
+# (a redaction, an unconfirmed marker). Approvals keep no write time (the failover runbook
+# in docs/operations/backup-and-recovery.md). A commit writes the journal; the revisions
+# hold what an older build or the authority mover wrote. A candidate dates from its
+# proposal or its decision, whichever is later.
 _WRITE_TIMES = {
     "loom.memory_journal": "committed_at",
     "loom.memory_revisions": "committed_at",
@@ -2708,6 +2805,9 @@ _WRITE_TIMES = {
     "loom.working_memory": "updated_at",
     _CATALOG: "written_at",
     _UPLOADERS: "created_at",
+    _PUSH: "updated_at",
+    _SOURCES: "updated_at",
+    _MIRRORS: "written_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the
@@ -2720,6 +2820,9 @@ _NOT_A_COPY = (
     " AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
     "AND (r.namespace, r.seq) = (t.namespace, t.seq) AND r.committed_at <= $3)"
 )
+# The PG_NO_MEMORY_CONTENT tables a namespace step rewrites, with that step, whose later
+# writes count as a census row's do.
+_STEP_ONLY = {_SOURCES: "pg_knowledge_sources.retire", _MIRRORS: "pg_knowledge_mirrors.forget"}
 
 
 async def pg_written_after(
@@ -2751,7 +2854,10 @@ async def pg_written_after(
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
     counted, by_actor = [], []
     for table, at in _WRITE_TIMES.items():
-        if census.get(f"pg:{table}") not in steps or table in skip:
+        step = census.get(f"pg:{table}")
+        if scope_type == "namespace":
+            step = step or _STEP_ONLY.get(table)
+        if step not in steps or table in skip:
             continue
         if scope_type != "namespace" and table in _BY_ACTOR:
             by_actor.append(

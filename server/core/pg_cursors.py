@@ -218,62 +218,6 @@ async def entries(consumer: str, wanted: Sequence[tuple[str, str, str, str, str]
     return [Member(r["org"], r["namespace"], r["scope"], r["map"], r["member"]) for r in rows]
 
 
-_FAILING = """
-SELECT c.namespace, c.scope, c.status, count(*) OVER () AS found
-FROM unnest($3::text[], $4::text[], $5::text[]) AS k(namespace, scope, source_id)
-JOIN loom.cursors c ON c.org = $1 AND c.consumer = $2 AND c.namespace = k.namespace
-    AND c.scope = k.scope AND c.source_id = k.source_id
-WHERE c.status <> ALL($6::text[])
-ORDER BY c.last_synced_at DESC NULLS LAST, c.namespace, c.scope
-LIMIT $7
-"""
-
-
-async def failing(
-    consumer: str,
-    org: str,
-    keys: Sequence[tuple[str, str, str]],
-    *,
-    passed: Sequence[str],
-    limit: int,
-) -> tuple[int, list[tuple[str, str, str]]]:
-    """How many heads of `keys`, each `(namespace, scope, source_id)` of `org`, hold a
-    status not in `passed`, and `limit` of them as `(namespace, scope, status)`, the
-    latest `last_synced_at` first and those with none last: one probe of the primary key
-    a key."""
-    if not keys:
-        return 0, []
-    columns = [list(column) for column in zip(*keys, strict=True)]
-    rows = await pg.fetch(_FAILING, org, consumer, *columns, list(passed), limit)
-    found = int(rows[0]["found"]) if rows else 0
-    return found, [(r["namespace"], r["scope"], r["status"]) for r in rows]
-
-
-_GAP_ABOVE = """
-SELECT c.org, c.namespace, c.scope, c.verified_gap_s, count(*) OVER () AS found
-FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS k(org, namespace, scope, source_id)
-JOIN loom.cursors c ON c.org = k.org AND c.consumer = $1 AND c.namespace = k.namespace
-    AND c.scope = k.scope AND c.source_id = k.source_id
-WHERE c.verified_gap_s > $6
-ORDER BY c.org, c.namespace, c.scope
-LIMIT $7
-"""
-
-
-async def gap_above(
-    consumer: str, keys: Sequence[tuple[str, str, str, str]], bound: int, *, limit: int
-) -> tuple[int, list[tuple[str, str, str, int]]]:
-    """How many heads of `keys`, each `(org, namespace, scope, source_id)`, hold a
-    `verified_gap_s` above `bound`, and `limit` of them as `(org, namespace, scope, gap)`
-    in key order: one probe of the primary key a key."""
-    if not keys:
-        return 0, []
-    columns = [list(column) for column in zip(*keys, strict=True)]
-    rows = await pg.fetch(_GAP_ABOVE, consumer, *columns, bound, limit)
-    found = int(rows[0]["found"]) if rows else 0
-    return found, [(r["org"], r["namespace"], r["scope"], int(r["verified_gap_s"])) for r in rows]
-
-
 _COPY_HEADS = """
 INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, value, detail, status,
     last_synced_at, verified_gap_s)
@@ -373,8 +317,6 @@ __all__ = [
     "copy_position",
     "delete_namespaces",
     "entries",
-    "failing",
-    "gap_above",
     "get_many",
     "members",
     "put",

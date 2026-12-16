@@ -10,6 +10,7 @@ from server.core.naming import new_mirror_name
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.store.mirrors import (
     add_mirror,
+    forget_frozen,
     forget_mirrors,
     mirrors_of,
 )
@@ -45,4 +46,4 @@ async def _register_mirror(org: str, namespace: str) -> str:
     return mirror
 
 
-__all__ = ["ensure_mirror", "forget_mirrors", "live_mirror", "mirrors_of"]
+__all__ = ["ensure_mirror", "forget_frozen", "forget_mirrors", "live_mirror", "mirrors_of"]

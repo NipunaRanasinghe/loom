@@ -90,38 +90,6 @@ class Cursors:
                 out.append(pg_cursors.Member(org, ns, scope, name, text))
         return out
 
-    async def failing(
-        self,
-        consumer: str,
-        org: str,
-        keys: list[tuple[str, str, str]],
-        *,
-        passed: tuple[str, ...],
-        limit: int,
-    ) -> tuple[int, list[tuple[str, str, str]]]:
-        self.statements.append("failing")
-        found = []
-        for ns, scope, source_id in keys:
-            row = self.heads.get((org, consumer, ns, scope))
-            if row and row.source_id == source_id and row.status not in passed:
-                found.append((row.last_synced_at, ns, scope, row.status))
-        never = datetime.min.replace(tzinfo=UTC)
-        found.sort(key=lambda f: (-(f[0] or never).timestamp(), f[1], f[2]))
-        return len(found), [(ns, scope, status) for _, ns, scope, status in found[:limit]]
-
-    async def gap_above(
-        self, consumer: str, keys: list[tuple[str, str, str, str]], bound: int, *, limit: int
-    ) -> tuple[int, list[tuple[str, str, str, int]]]:
-        self.statements.append("gap_above")
-        found = []
-        for org, ns, scope, source_id in keys:
-            row = self.heads.get((org, consumer, ns, scope))
-            gap = row.verified_gap_s if row and row.source_id == source_id else None
-            if gap is not None and gap > bound:
-                found.append((org, ns, scope, gap))
-        found.sort()
-        return len(found), found[:limit]
-
 
 class RefusingCH:
     """A ClickHouse client that fails the test on any statement."""
@@ -142,7 +110,7 @@ def cursors(monkeypatch: pytest.MonkeyPatch) -> Cursors:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
     monkeypatch.setattr(pg_cursors, "_done", set())
-    for name in ("put", "get_many", "members", "failing", "gap_above"):
+    for name in ("put", "get_many", "members"):
         monkeypatch.setattr(pg_cursors, name, getattr(fake, name))
     monkeypatch.setattr(pg_cursors, "entries", fake.entries_of)
     monkeypatch.setattr(store, "_default_client", RefusingCH)
@@ -311,55 +279,6 @@ async def test_nothing_reads_writes_or_erases_before_the_copy(
     await store.read_states(ORG, NS, {"drive": SID})
     await store.read_states(ORG, NS, {"drive": SID})
     assert cursors.statements == ["record", "get_many", "get_many"]
-
-
-class RegistryCH:
-    """The registry's rows for the two admin reads: answers their ClickHouse statement and
-    records it."""
-
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
-        self.sent: list[tuple[str, dict[str, Any]]] = []
-
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        assert "loom.code_index_state" not in sql, sql
-        self.sent.append((sql, params or {}))
-        return self.rows
-
-
-async def test_failing_sources_reads_the_registry_then_the_heads(cursors: Cursors) -> None:
-    at = "2026-11-0{}T10:00:00+00:00"
-    states = {
-        "a": ("failed", at.format(2), SID),
-        "b": ("ok", at.format(3), SID),
-        "c": ("", at.format(3), SID),
-        "d": ("provider_removed", at.format(3), SID),
-        "e": ("auth_failed", at.format(4), SID),
-        "f": ("failed", "", SID),
-        "g": ("failed", at.format(5), OTHER),  # an earlier source of the name left it
-    }
-    for name, (status, synced, source_id) in states.items():
-        await _write(name, {"status": status, "last_synced_at": synced}, source_id=source_id)
-    ch = RegistryCH([{"namespace": NS, "name": n, "source_id": SID} for n in states])
-    failing, sample = await store.failing_sources(ORG, sample=2, scope="", scope_params={}, ch=ch)
-    assert failing == 3
-    assert sample == [
-        {"namespace": NS, "name": "e", "status": "auth_failed"},
-        {"namespace": NS, "name": "a", "status": "failed"},
-    ]
-    [(sql, params)] = ch.sent
-    assert "Array" not in sql and params == {"org": ORG}
-    assert cursors.statements.count("failing") == 1
-
-
-async def test_sources_with_gap_above_reads_the_registry_then_the_heads(cursors: Cursors) -> None:
-    for name, gap, source_id in (("a", 50, SID), ("b", 10, SID), ("c", 99, OTHER), ("d", 70, SID)):
-        await _write(name, {"status": "ok", "verified_gap_s": gap}, source_id=source_id)
-    ch = RegistryCH([{"org": ORG, "namespace": NS, "name": n, "source_id": SID} for n in "abcd"])
-    found, rows = await store.sources_with_gap_above(20, limit=1, ch=ch)
-    assert found == 2 and rows == [store.GapSource(ORG, NS, "a", 50)]
-    [(sql, _params)] = ch.sent
-    assert "Array" not in sql
 
 
 def test_typed_columns_come_from_the_detail() -> None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg_mirrors
+from server.core import ch_names, pg, pg_mirrors
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -121,6 +121,12 @@ STATE_TABLES: dict[str, str] = {
     f" AND {LIVE_SESSION_ROWS}",
 }
 
+# Under the Postgres authority these are Postgres tables, whose live rows
+# `steps_pg.PG_IN_USE_TABLES` reads; their ClickHouse rows stay as the copy left them.
+PG_HELD: frozenset[str] = frozenset(
+    {"loom.knowledge_sources", "loom.knowledge_source_push", "loom.knowledge_mirrors"}
+)
+
 # The census tables a request writes a row about itself in, under the name it names,
 # registered or not: a latency reading, an exposure, a search's trace. They record that
 # a request ran, not what the namespace holds, so a workload trust makes an agent's
@@ -149,12 +155,18 @@ async def in_use(
     each branch reads to the end of its range: the name's (org, namespace) range, or the
     org's rows for the few tables keyed by org alone (listed in the sort-key test), and
     never another org's. On a replicated or shared table, each table read under
-    `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
+    `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
+    Under the Postgres authority the tables of `PG_HELD` are left out."""
     ch = ch or _default_client()
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
+    held = PG_HELD if pg.enabled() else frozenset()
+    branches = [
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in held
+    ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
-    branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]
+    branches += [
+        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in held
+    ]
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await ch.query_one(
             f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",

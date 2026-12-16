@@ -1269,7 +1269,7 @@ Raised in `server/knowledge/app/sources.py`.
 
 #### `SOURCE_EXISTS`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/sources.py`, `server/knowledge/store/pg_sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_FROM_CONFIG`
 

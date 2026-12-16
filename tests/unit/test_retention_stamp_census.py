@@ -73,9 +73,15 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_uploaders"): "the Postgres upload records",
+    ("server/knowledge/store/pg_mirrors.py", "write"): "the Postgres mirror registry",
+    ("server/knowledge/store/pg_mirrors.py", "copy"): "the Postgres mirror registry",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),
+    ("server/knowledge/store/pg_source_push.py", "put"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_source_push.py", "copy"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
+    ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -725,6 +725,17 @@ def is_worker_source(src: KnowledgeSource) -> bool:
 # The migration that adds `worker_subject`: an assigned source is written only once
 # every live process runs it.
 ASSIGNED_SOURCE_MIGRATION = 124
+
+
+def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
+    """The inactive row a retired source leaves. It holds no credential, and a crawl's
+    selected addresses, approval and registrant go with it: retirement needs none."""
+    row = replace(
+        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+    )
+    if src.credential_mode == "crawl":
+        row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
+    return row
 
 
 def is_assigned(src: KnowledgeSource) -> bool:

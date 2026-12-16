@@ -2364,7 +2364,7 @@ async def handle_knowledge_source_remove(
             # those until they are tombstoned.
             pending_delete = await _queue_retirement(src)
         copies = await _removed_copies(src, queued=pending_delete) if worker else ""
-        retired = _retired(src, pending_delete)
+        retired = domain.retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
@@ -2889,24 +2889,11 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         owns_copies = src.access == domain.MIRRORED_ACCESS or domain.is_assigned(src)
         pending = await _queue_retirement(src) if owns_copies else False
         await retire(src)
-        await store.insert_source(_retired(src, pending or src.pending_delete))
+        await store.insert_source(domain.retired(src, pending or src.pending_delete))
         await _drop_exclusions(src)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
     return sorted(src.name for src in found)
-
-
-def _retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential, and a crawl's
-    selected addresses, approval and registrant go with it: retirement needs none."""
-    retired = dataclasses.replace(
-        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
-    )
-    if src.credential_mode == "crawl":
-        retired = dataclasses.replace(
-            retired, crawl_options={}, approval_enc="", registrant_subject=""
-        )
-    return retired
 
 
 async def retire_owner_inactive(src: KnowledgeSource) -> None:
@@ -2916,7 +2903,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     from server.knowledge.app.source_push import retire
 
     await retire(src)
-    await store.insert_source(_retired(src, pending or src.pending_delete))
+    await store.insert_source(domain.retired(src, pending or src.pending_delete))
     await store.write_state(
         src.org,
         src.namespace,
@@ -2995,6 +2982,17 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
     # write them again.
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
+    return retired
+
+
+async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
+    """Under the Postgres authority, the namespace erasure's ClickHouse leg, once
+    `retire_sources_of` has retired the Postgres rows: the registry rows the first boot
+    copied and left in ClickHouse retired (`store.retire_frozen`), then the retention
+    controls, changes and kept items of the namespaces' sources, which a ClickHouse restore
+    would bring back. How many rows were retired."""
+    retired = await store.retire_frozen(org, namespaces)
+    await controls_store.delete_namespaces(org, namespaces)
     return retired
 
 

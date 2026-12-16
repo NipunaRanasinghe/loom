@@ -51,19 +51,40 @@ _NAMING = (
 # as `scim.any_deactivated` reads them.
 _DEACTIVATED = "SELECT id FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} AND active = 0"
 PG_PAGE = 5000  # not a setting: rows per Postgres read; every size reads the same rows
+
+
 # A knowledge source's copy that a source registered there writes again, or one removed
 # with its copies retires: it keeps only its own copies, those its `source:<name>` tag
 # (`source_tag`) marks (`source_sync.ours`), of a source of {orgs} that is registered or
 # removed with its copies to retire. A recording source lists its last weeks only and its
 # transcripts are settled when written, so its copies move, as do those of a source removed
 # with its copies kept, which no source writes again.
-_RESYNCED = (
-    "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
-    "AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), "
+def _resynced(tags: str) -> str:
+    return (
+        "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
+        f"AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), {tags})"
+    )
+
+
+_RESYNCED = _resynced(
     "(SELECT groupArray(concat(org, '/', namespace, '/source:', name)) "
     "FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} "
-    "AND (active OR pending_delete)))"
+    "AND (active OR pending_delete))"
 )
+# Under the Postgres authority the registry is a Postgres table, so its tags are read there
+# and bound as {resynced}.
+_PG_RESYNCED = _resynced("{resynced:Array(String)}")
+
+
+async def _resynced_tags(orgs: list[str]) -> dict[str, Any]:
+    """The {resynced} parameter of `_PG_RESYNCED`, under the Postgres authority only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return {}
+    from server.knowledge.store import pg_sources
+
+    return {"resynced": await pg_sources.resynced_tags(orgs)}
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -460,6 +481,8 @@ async def _documents(
     originals: list[tuple[str, str, str, str]] = []
     with w.section("documents") as sink:
         for org, names in selected.items():
+            resynced = await _resynced_tags([org])
+            synced = _PG_RESYNCED if resynced else _RESYNCED
             for ns in names:
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
@@ -469,8 +492,8 @@ async def _documents(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    f"AND NOT ({_RESYNCED})",
-                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org]},
+                    f"AND NOT ({synced})",
+                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
@@ -603,7 +626,8 @@ async def _left_behind(
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     # An org's own settings (namespace '') reach each of its namespaces.
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in [*names, ""]]
-    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
+    resynced = await _resynced_tags(orgs)
+    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR, **resynced}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
@@ -612,11 +636,17 @@ async def _left_behind(
         "AND active",
         params=p,
     )
-    to_register = await ch.query_all(
-        "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
-        f"WHERE {scope} AND active AND NOT pending_delete",
-        params=p,
-    )
+    if resynced:
+        from server.knowledge.store import pg_sources
+
+        to_register = await pg_sources.to_register(orgs, keys if only is not None else None)
+    else:
+        to_register = await ch.query_all(
+            "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
+            f"WHERE {scope} AND active AND NOT pending_delete",
+            params=p,
+        )
+    synced = _PG_RESYNCED if resynced else _RESYNCED
     from server.core import pg
     from server.memory.store import pg_working_memory
 
@@ -624,7 +654,8 @@ async def _left_behind(
     moved = {"working_memory"} if pg.enabled() else set()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
+        f"WHERE {scope} AND {live.replace(_SCOPE, scope).replace(_RESYNCED, synced)} "
+        "GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
         if kind not in moved
     )

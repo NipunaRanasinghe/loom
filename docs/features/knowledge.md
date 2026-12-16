@@ -507,6 +507,16 @@ takes the lease too: it reads each row again under it, leaves one that was erase
 its scan, so it never brings back an erased row, and writes the rest at that row's
 version + 1.
 
+Under the Postgres authority a namespace's sources, their push setup and its mirrors are
+Postgres rows, one row a name, which the first boot copies from ClickHouse once
+([storage layout](../architecture/storage-layout.md#the-postgres-tables)). A write
+rewrites its row in place, and an `add` that finds the name held by another active
+source answers `SOURCE_EXISTS` from the write itself, whatever the checks before it read.
+The namespace erasure retires the Postgres rows first
+(`pg_knowledge_sources.retire`), then `knowledge_sources.retire` retires the rows the copy
+left in ClickHouse. `loom secrets reseal` writes a Postgres row only while it still holds
+the value read, and reseals the rows left in ClickHouse as above.
+
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no
 document is counted yet (a sync turn running at that moment may still write one); the

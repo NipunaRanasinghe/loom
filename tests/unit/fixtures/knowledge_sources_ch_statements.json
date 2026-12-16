@@ -1,0 +1,879 @@
+{
+ "crawl_approval_page": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, namespace, name FROM loom.knowledge_sources WHERE (org, namespace, name) > {after:Tuple(String, String, String)} AND approval_enc != '' ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+   "",
+   {
+    "after": [
+     "",
+     "",
+     ""
+    ],
+    "limit": 5
+   }
+  ]
+ ],
+ "crawl_approval_values": [
+  [
+   "query_all",
+   "SELECT DISTINCT toString(source_id) AS source_id, approval_enc FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND credential_mode = 'crawl' AND approval_enc != '' LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 6,
+    "name": "docs",
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "reseal_crawl_approval": [
+  [
+   "execute",
+   "ALTER TABLE loom.knowledge_sources UPDATE approval_enc = {new:String} WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {id:String} AND credential_mode = 'crawl' AND approval_enc = {old:String}",
+   "",
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "new": "new",
+    "ns": "team",
+    "old": "old",
+    "org": "acme"
+   }
+  ],
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {id:String} AND credential_mode = 'crawl' AND approval_enc = {old:String}",
+   "",
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "new": "new",
+    "ns": "team",
+    "old": "old",
+    "org": "acme"
+   }
+  ]
+ ],
+ "crawl_history": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at FROM loom.knowledge_sources WHERE org = {org:String} AND credential_mode = 'crawl' ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 6,
+    "org": "acme"
+   }
+  ]
+ ],
+ "crawl_orgs": [
+  [
+   "query_all",
+   "SELECT DISTINCT org FROM loom.knowledge_sources WHERE credential_mode = 'crawl' ORDER BY org LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 6
+   }
+  ]
+ ],
+ "invalidate_crawl_approvals": [
+  [
+   "execute",
+   "ALTER TABLE loom.knowledge_sources UPDATE active = 0, approval_enc = '', crawl_generation = '' WHERE org = {org:String} AND credential_mode = 'crawl'",
+   "",
+   {
+    "org": "acme"
+   }
+  ],
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND credential_mode = 'crawl' AND (active OR approval_enc != '' OR crawl_generation != '')",
+   "",
+   {
+    "org": "acme"
+   }
+  ]
+ ],
+ "list_sources": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active ORDER BY name",
+   "",
+   {
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "reads_through": [
+  [
+   "query_one",
+   "SELECT 1 AS present FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND connection_id IN {ids:Array(String)} LIMIT 1",
+   "",
+   {
+    "ids": [
+     "c1"
+    ],
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "sources_in": [
+  [
+   "query_all",
+   "SELECT namespace, name FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} ORDER BY namespace, name",
+   "",
+   {
+    "names": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "active_sources_in": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name",
+   "",
+   {
+    "names": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "collection_sources": [
+  [
+   "query_all",
+   "SELECT namespace, name, kind, source_kind, credential_mode FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND startsWith(namespace, {collection:String}) AND NOT startsWith(namespace, {personal:String}) AND active AND namespace NOT IN {hidden:Array(String)} ORDER BY namespace, name LIMIT {lim:UInt32}",
+   "",
+   {
+    "collection": "col-",
+    "hidden": [
+     "c/x"
+    ],
+    "lim": 5,
+    "org": "acme",
+    "personal": "col-me-"
+   }
+  ]
+ ],
+ "connected_sources": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND credential_mode = 'connected' AND owner_subject = {subject:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace, name LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097,
+    "org": "acme",
+    "subject": "sub"
+   }
+  ]
+ ],
+ "all_active_sources": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE active ORDER BY org, namespace, name",
+   "",
+   {}
+  ]
+ ],
+ "pending_delete_sources": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE NOT active AND pending_delete ORDER BY org, namespace, name",
+   "",
+   {}
+  ]
+ ],
+ "get_source": [
+  [
+   "query_one",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND active LIMIT 1",
+   "",
+   {
+    "name": "docs",
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "latest_source": [
+  [
+   "query_one",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
+   "",
+   {
+    "name": "docs",
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "active_count": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND (credential_mode IN ('connected', 'worker') AND owner_subject != '') = {connected:Bool} AND ({owner:String} = '' OR owner_subject = {owner:String})",
+   "",
+   {
+    "connected": false,
+    "ns": "team",
+    "org": "acme",
+    "owner": ""
+   }
+  ]
+ ],
+ "active_count_owner": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND (credential_mode IN ('connected', 'worker') AND owner_subject != '') = {connected:Bool} AND ({owner:String} = '' OR owner_subject = {owner:String})",
+   "",
+   {
+    "connected": true,
+    "ns": "team",
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "connected_owner_namespaces": [
+  [
+   "query_all",
+   "SELECT DISTINCT namespace FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND credential_mode = 'connected' AND source_kind = {kind:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace LIMIT {limit:UInt64}",
+   "",
+   {
+    "kind": "gdrive",
+    "limit": 4097,
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "erase_connected_owner": [
+  [
+   "execute",
+   "DELETE FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND owner_subject = {owner:String} AND credential_mode = 'connected' AND source_kind = {kind:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')",
+   "",
+   {
+    "kind": "gdrive",
+    "ns": "team",
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "worker_owner_namespaces": [
+  [
+   "query_all",
+   "SELECT DISTINCT namespace FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace LIMIT {limit:UInt64}",
+   "",
+   {
+    "before": null,
+    "limit": 4097,
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "worker_owner_namespaces_before": [
+  [
+   "query_all",
+   "SELECT DISTINCT namespace FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND toUnixTimestamp(created_at) < {before:Int64} ORDER BY namespace LIMIT {limit:UInt64}",
+   "",
+   {
+    "before": 100,
+    "limit": 4097,
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "worker_owner_sources": [
+  [
+   "query_all",
+   "SELECT DISTINCT name, toString(source_id) AS source_id FROM loom.knowledge_sources WHERE namespace = {ns:String} AND org = {org:String} AND owner_subject = {owner:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND toUnixTimestamp(created_at) < {before:Int64} ORDER BY name, source_id",
+   "",
+   {
+    "before": 100,
+    "ns": "team",
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "erase_worker_owner": [
+  [
+   "execute",
+   "DELETE FROM loom.knowledge_sources WHERE namespace = {ns:String} AND org = {org:String} AND owner_subject = {owner:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')",
+   "",
+   {
+    "before": null,
+    "ns": "team",
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "holds_assigned": [
+  [
+   "query_one",
+   "SELECT 1 AS x FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '' LIMIT 1",
+   "",
+   {
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "assigned_in": [
+  [
+   "query_all",
+   "SELECT namespace, name, toString(source_id) AS source_id, created_at FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '' ORDER BY namespace, name LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 5,
+    "names": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "assigned_to": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY name LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 5,
+    "ns": "team",
+    "org": "acme",
+    "subject": "w"
+   }
+  ]
+ ],
+ "assigned_across": [
+  [
+   "query_all",
+   "SELECT namespace, name, version, config_json, toString(source_id) AS source_id FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY namespace, name LIMIT 2000",
+   "",
+   {
+    "org": "acme",
+    "subject": "w"
+   }
+  ]
+ ],
+ "assigned_sources_page": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
+   "",
+   {
+    "key": "worker_assignment",
+    "name": "",
+    "ns": "",
+    "org_hash": ""
+   }
+  ]
+ ],
+ "insert_source": [
+  [
+   "insert",
+   "",
+   "loom.knowledge_sources",
+   {},
+   [
+    {
+     "access": "namespace",
+     "active": true,
+     "approval_enc": "",
+     "config_json": "{\"folder_ids\": [\"f1\"], \"include\": [\"docs\", \"slides\", \"pdf\", \"pptx\"]}",
+     "connection_id": "",
+     "crawl_credential_hash": "",
+     "crawl_customer_id": "",
+     "crawl_generation": "",
+     "created_at": "2026-01-02T03:04:05",
+     "created_by": "ana",
+     "credential_enc": "sealed",
+     "credential_mode": "shared",
+     "items_json": "[{\"id\": \"f1\", \"type\": \"folder\"}]",
+     "kind": "gdrive",
+     "name": "docs",
+     "namespace": "team",
+     "options_json": "{}",
+     "org": "acme",
+     "owner_subject": "",
+     "pending_delete": false,
+     "registrant_subject": "",
+     "secret_enc": "",
+     "source_id": "00000000-0000-4000-8000-000000000001",
+     "source_kind": "gdrive",
+     "updated_at": "2026-01-02T03:04:05",
+     "worker_subject": ""
+    }
+   ]
+  ]
+ ],
+ "sources_with_gap_above": [
+  [
+   "query_all",
+   "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found FROM loom.code_index_state FINAL WHERE (org, namespace, state_key) IN (SELECT org, namespace, concat({prefix:String}, name) FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '') AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
+   "",
+   {
+    "bound": 5,
+    "limit": 3,
+    "prefix": "knowledge_source:",
+    "start": 18
+   }
+  ]
+ ],
+ "failing_sources": [
+  [
+   "query_all",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "",
+   {
+    "limit": 3,
+    "org": "acme",
+    "passed": [
+     "",
+     "ok",
+     "provider_removed"
+    ],
+    "prefix": "knowledge_source:",
+    "start": 18
+   }
+  ]
+ ],
+ "sources_changed_since": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE active AND (updated_at >= {after:DateTime} OR (org, namespace, concat({lists:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {lists:String}) AND updated_at >= {after:DateTime}) OR (org, namespace, concat({states:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}) OR (org, concat({states:String}, toString(source_id))) IN (SELECT org, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime})) ORDER BY org, namespace, name",
+   "",
+   {
+    "after": "2026-01-02T03:04:05",
+    "lists": "knowledge_source_exclusions:",
+    "states": "knowledge_source:"
+   }
+  ]
+ ],
+ "worker_restore_inventory": [
+  [
+   "query_all",
+   "SELECT org, connection_id, countIf((owner_subject = '' OR toUUIDOrZero(connection_id) = toUUID('00000000-0000-0000-0000-000000000000') OR toString(toUUIDOrZero(connection_id)) != connection_id)) AS unreadable FROM loom.knowledge_sources WHERE (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND NOT (owner_subject = '' AND credential_mode = 'worker') GROUP BY org, connection_id ORDER BY org, connection_id LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097
+   }
+  ]
+ ],
+ "worker_account_sources": [
+  [
+   "query_all",
+   "SELECT namespace, name, toString(source_id) AS source_id FROM loom.knowledge_sources WHERE org = {org:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND owner_subject != '' AND connection_id IN {connections:Array(String)} GROUP BY namespace, name, source_id ORDER BY namespace, name, source_id LIMIT {limit:UInt64}",
+   "",
+   {
+    "connections": [
+     "c1"
+    ],
+    "limit": 4097,
+    "org": "acme"
+   }
+  ]
+ ],
+ "erase_worker_accounts": [
+  [
+   "execute",
+   "DELETE FROM loom.knowledge_sources WHERE namespace = {ns:String} AND org = {org:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND owner_subject != '' AND connection_id IN {connections:Array(String)}",
+   "",
+   {
+    "connections": [
+     "c1"
+    ],
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "worker_history_owners": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources WHERE (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND owner_subject != '' ORDER BY org, owner_subject LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097
+   }
+  ]
+ ],
+ "worker_history_owners_org": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources WHERE (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND org = {org:String} AND owner_subject != '' ORDER BY org, owner_subject LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097,
+    "org": "acme"
+   }
+  ]
+ ],
+ "connected_history": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, connection_id FROM loom.knowledge_sources WHERE credential_mode = 'connected' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097,
+    "owner": [
+     "",
+     "",
+     ""
+    ]
+   }
+  ]
+ ],
+ "connected_history_owner": [
+  [
+   "query_all",
+   "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, connection_id FROM loom.knowledge_sources WHERE credential_mode = 'connected' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)} ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id LIMIT {limit:UInt64}",
+   "",
+   {
+    "limit": 4097,
+    "owner": [
+     "acme",
+     "sub",
+     "gdrive"
+    ]
+   }
+  ]
+ ],
+ "push_get": [
+  [
+   "query_one",
+   "SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {source:String} LIMIT 1",
+   "",
+   {
+    "ns": "team",
+    "org": "acme",
+    "source": "00000000-0000-4000-8000-000000000001"
+   }
+  ]
+ ],
+ "push_put": [
+  [
+   "insert",
+   "",
+   "loom.knowledge_source_push",
+   {},
+   [
+    {
+     "actor": "",
+     "agent": "-",
+     "fingerprint": "fp",
+     "generation": "g1",
+     "name": "docs",
+     "namespace": "team",
+     "org": "acme",
+     "provider": "gdrive",
+     "provider_id": "",
+     "secret_enc": "",
+     "session_id": "-",
+     "source_class": "derived",
+     "source_id": "00000000-0000-4000-8000-000000000001",
+     "status": "pending",
+     "user_id": "-"
+    }
+   ]
+  ]
+ ],
+ "push_drive_page": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE provider = 'gdrive' AND status = 'active' AND (org, namespace, source_id) > {after:Tuple(String, String, String)} ORDER BY org, namespace, source_id LIMIT 20",
+   "",
+   {
+    "after": [
+     "",
+     "",
+     ""
+    ]
+   }
+  ]
+ ],
+ "push_sealed_page": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE secret_enc != '' AND (org, namespace, source_id) > {after:Tuple(String, String, String)} ORDER BY org, namespace, source_id LIMIT 100",
+   "",
+   {
+    "after": [
+     "",
+     "",
+     ""
+    ]
+   }
+  ]
+ ],
+ "mirrors_of": [
+  [
+   "query_all",
+   "SELECT mirror, namespace FROM loom.knowledge_mirrors FINAL WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} ORDER BY mirror",
+   "",
+   {
+    "namespaces": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "mirrors_of_live": [
+  [
+   "query_all",
+   "SELECT mirror, namespace FROM loom.knowledge_mirrors FINAL WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} AND NOT deleted ORDER BY mirror",
+   "",
+   {
+    "namespaces": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "mirrors_any_live": [
+  [
+   "query_one",
+   "SELECT 1 AS live FROM loom.knowledge_mirrors FINAL WHERE NOT deleted LIMIT 1",
+   "",
+   {}
+  ]
+ ],
+ "forget_mirrors": [
+  [
+   "insert",
+   "",
+   "loom.knowledge_mirrors",
+   {},
+   [
+    {
+     "deleted": true,
+     "mirror": "acl-1",
+     "namespace": "team",
+     "org": "acme"
+    }
+   ]
+  ]
+ ],
+ "add_mirror": [
+  [
+   "insert",
+   "",
+   "loom.knowledge_mirrors",
+   {},
+   [
+    {
+     "deleted": false,
+     "mirror": "acl-1",
+     "namespace": "team",
+     "org": "acme"
+    }
+   ]
+  ]
+ ],
+ "active_sources": [
+  [
+   "query_all",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace, name",
+   "",
+   {
+    "names": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "active_sources_workers": [
+  [
+   "query_all",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only')) ORDER BY namespace, name",
+   "",
+   {
+    "names": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "connected_source_residue": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND owner_subject = {owner:String} AND credential_mode = 'connected' AND source_kind = {kind:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')",
+   "",
+   {
+    "kind": "gdrive",
+    "ns": "team",
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "worker_source_residue": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')",
+   "",
+   {
+    "before": null,
+    "org": "acme",
+    "owner": "sub"
+   }
+  ]
+ ],
+ "worker_account_residue": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') AND owner_subject != '' AND connection_id IN {connections:Array(String)}",
+   "",
+   {
+    "connections": [
+     "c1"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "connected_restore_residue": [
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.connected_accounts WHERE 1",
+   "",
+   {}
+  ],
+  [
+   "query_one",
+   "SELECT count() AS n FROM loom.knowledge_sources WHERE credential_mode = 'connected' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')",
+   "",
+   {}
+  ]
+ ],
+ "namespace_in_use": [
+  [
+   "query_one",
+   "SELECT 1 AS in_use FROM ((SELECT 1 FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL AND status = 'active' LIMIT 1) UNION ALL (SELECT 1 FROM loom.memory_webhooks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.task_inboxes FINAL WHERE org = {org:String} AND owner_namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.query_history_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_mirrors FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.qa_sources FINAL WHERE org = {org:String} AND active AND JSONHas(namespaces_json, {ns:String}) LIMIT 1) UNION ALL (SELECT 1 FROM loom.collections FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.sso_links FINAL WHERE email IN (SELECT email FROM loom.sso_links WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND linked = 1 LIMIT 1) UNION ALL (SELECT 1 FROM loom.sql_access FINAL WHERE user_name IN (SELECT user_name FROM loom.sql_access WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND granted LIMIT 1) UNION ALL (SELECT 1 FROM loom.erasure_requests FINAL WHERE id IN (SELECT id FROM loom.erasure_requests WHERE org = {org:String} AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))) AND org = {org:String} AND status != 'completed' AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) AND (scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY) LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_source_push WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)) LIMIT 1",
+   "",
+   {
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "export_left_behind": [
+  [
+   "query_all",
+   "SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE org IN {orgs:Array(String)} AND active",
+   "",
+   {
+    "keys": [],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ],
+  [
+   "query_all",
+   "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} AND active AND NOT pending_delete",
+   "",
+   {
+    "keys": [],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ],
+  [
+   "query_all",
+   "SELECT * FROM (SELECT 'conversations' AS kind, org, namespace, count() AS n FROM loom.conversations WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'session_briefs' AS kind, org, namespace, count() AS n FROM loom.session_briefs FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'tasks' AS kind, org, namespace, count() AS n FROM loom.tasks FINAL WHERE org IN {orgs:Array(String)} AND is_deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'shared' AS kind, org, namespace, count() AS n FROM loom.shared FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_records' AS kind, org, namespace, count() AS n FROM loom.memory_records FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_evidence' AS kind, org, namespace, count() AS n FROM loom.memory_evidence WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'working_memory' AS kind, org, namespace, count() AS n FROM loom.working_memory FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_links' AS kind, org, namespace, count() AS n FROM loom.operator_edges FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_categories' AS kind, org, namespace, count() AS n FROM loom.memory_categories FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'entity_types' AS kind, org, namespace, count() AS n FROM loom.entity_type_rows FINAL WHERE org IN {orgs:Array(String)} AND (memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.entity_type_rows WHERE org IN {orgs:Array(String)}) AND tombstoned_at IS NULL AND status IN ('active', 'duplicate', 'conflicted') AND (expires_at IS NULL OR expires_at > now()) AND sensitivity != 'high') GROUP BY org, namespace UNION ALL SELECT 'documents_of_end_users' AS kind, org, namespace, count() AS n FROM loom.documents FINAL WHERE org IN {orgs:Array(String)} AND superseded_at IS NULL AND user_id != '-' GROUP BY org, namespace UNION ALL SELECT 'documents_of_sources' AS kind, org, namespace, count() AS n FROM loom.documents FINAL WHERE org IN {orgs:Array(String)} AND superseded_at IS NULL AND user_id = '-' AND actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), (SELECT groupArray(concat(org, '/', namespace, '/source:', name)) FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} AND (active OR pending_delete))) GROUP BY org, namespace UNION ALL SELECT 'extraction_policies' AS kind, org, namespace, count() AS n FROM loom.extraction_policies FINAL WHERE org IN {orgs:Array(String)} AND deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'conflict_allowlist' AS kind, org, namespace, count() AS n FROM loom.conflict_allowlist FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'namespace_ontology' AS kind, org, namespace, count() AS n FROM loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)} AND true GROUP BY org, namespace UNION ALL SELECT 'profile_schemas' AS kind, org, namespace, count() AS n FROM loom.profile_schemas FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_webhooks' AS kind, org, namespace, count() AS n FROM loom.memory_webhooks FINAL WHERE org IN {orgs:Array(String)} AND is_deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'categories' AS kind, org, namespace, count() AS n FROM loom.categories FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_schemas' AS kind, org, namespace, count() AS n FROM loom.memory_schemas FINAL WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL AND status != 'tombstoned' GROUP BY org, namespace UNION ALL SELECT 'dataset_approvals' AS kind, org, namespace, count() AS n FROM loom.datasets FINAL WHERE org IN {orgs:Array(String)} AND approved_at IS NOT NULL GROUP BY org, namespace) ORDER BY kind, org, namespace",
+   "",
+   {
+    "keys": [],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ]
+ ],
+ "export_left_behind_only": [
+  [
+   "query_all",
+   "SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND active",
+   "",
+   {
+    "keys": [
+     "acme/team",
+     "acme/"
+    ],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ],
+  [
+   "query_all",
+   "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND active AND NOT pending_delete",
+   "",
+   {
+    "keys": [
+     "acme/team",
+     "acme/"
+    ],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ],
+  [
+   "query_all",
+   "SELECT * FROM (SELECT 'conversations' AS kind, org, namespace, count() AS n FROM loom.conversations WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'session_briefs' AS kind, org, namespace, count() AS n FROM loom.session_briefs FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'tasks' AS kind, org, namespace, count() AS n FROM loom.tasks FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND is_deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'shared' AS kind, org, namespace, count() AS n FROM loom.shared FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_records' AS kind, org, namespace, count() AS n FROM loom.memory_records FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_evidence' AS kind, org, namespace, count() AS n FROM loom.memory_evidence WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'working_memory' AS kind, org, namespace, count() AS n FROM loom.working_memory FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_links' AS kind, org, namespace, count() AS n FROM loom.operator_edges FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_categories' AS kind, org, namespace, count() AS n FROM loom.memory_categories FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'entity_types' AS kind, org, namespace, count() AS n FROM loom.entity_type_rows FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND (memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.entity_type_rows WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)}) AND tombstoned_at IS NULL AND status IN ('active', 'duplicate', 'conflicted') AND (expires_at IS NULL OR expires_at > now()) AND sensitivity != 'high') GROUP BY org, namespace UNION ALL SELECT 'documents_of_end_users' AS kind, org, namespace, count() AS n FROM loom.documents FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND superseded_at IS NULL AND user_id != '-' GROUP BY org, namespace UNION ALL SELECT 'documents_of_sources' AS kind, org, namespace, count() AS n FROM loom.documents FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND superseded_at IS NULL AND user_id = '-' AND actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), (SELECT groupArray(concat(org, '/', namespace, '/source:', name)) FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} AND (active OR pending_delete))) GROUP BY org, namespace UNION ALL SELECT 'extraction_policies' AS kind, org, namespace, count() AS n FROM loom.extraction_policies FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'conflict_allowlist' AS kind, org, namespace, count() AS n FROM loom.conflict_allowlist FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'namespace_ontology' AS kind, org, namespace, count() AS n FROM loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND true GROUP BY org, namespace UNION ALL SELECT 'profile_schemas' AS kind, org, namespace, count() AS n FROM loom.profile_schemas FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_webhooks' AS kind, org, namespace, count() AS n FROM loom.memory_webhooks FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND is_deleted = 0 GROUP BY org, namespace UNION ALL SELECT 'categories' AS kind, org, namespace, count() AS n FROM loom.categories FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL GROUP BY org, namespace UNION ALL SELECT 'memory_schemas' AS kind, org, namespace, count() AS n FROM loom.memory_schemas FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND tombstoned_at IS NULL AND status != 'tombstoned' GROUP BY org, namespace UNION ALL SELECT 'dataset_approvals' AS kind, org, namespace, count() AS n FROM loom.datasets FINAL WHERE org IN {orgs:Array(String)} AND concat(org, '/', namespace) IN {keys:Array(String)} AND approved_at IS NOT NULL GROUP BY org, namespace) ORDER BY kind, org, namespace",
+   "",
+   {
+    "keys": [
+     "acme/team",
+     "acme/"
+    ],
+    "orgs": [
+     "acme"
+    ],
+    "sync": "worker:knowledge-source-sync"
+   }
+  ]
+ ],
+ "reseal_credentials": [
+  [
+   "query_all",
+   "SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE credential_enc != '' ORDER BY org, namespace, name",
+   "",
+   {}
+  ]
+ ],
+ "reseal_push": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE secret_enc != '' AND (org, namespace, source_id) > {after:Tuple(String, String, String)} ORDER BY org, namespace, source_id LIMIT 100",
+   "",
+   {
+    "after": [
+     "",
+     "",
+     ""
+    ]
+   }
+  ]
+ ]
+}

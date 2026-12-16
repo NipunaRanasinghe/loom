@@ -18,6 +18,7 @@ from server.core import pg
 from server.core.errors import OverloadedError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
+from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_credentials, mirrors, worker_restore
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.restore import RestoreRefused
@@ -258,8 +259,10 @@ class _Directory:
             "deactivated": None,
         }
         self.erased: list[tuple[str, str, int | None]] = []
+        self.sources_erased: list[tuple[str, str, int | None]] = []
         monkeypatch.setattr(worker_accounts, "owner_identities", self.owners)
         monkeypatch.setattr(worker_accounts, "erase_subject", self.erase)
+        monkeypatch.setattr(accounts, "_erase_worker_sources", self.erase_sources)
         monkeypatch.setattr(aliases, "verified_spellings", self.verified)
         monkeypatch.setattr(scim, "deleted_subjects", self.named)
         monkeypatch.setattr(revocation, "cutoffs", self.revoked)
@@ -282,6 +285,9 @@ class _Directory:
         self.erased.append((org, subject, before))
         return 4
 
+    async def erase_sources(self, org: str, subject: str, before: int | None) -> None:
+        self.sources_erased.append((org, subject, before))
+
     async def forbidden(self, *a: Any, **k: Any) -> Any:
         raise AssertionError("a replay asked a worker to delete a token")
 
@@ -295,7 +301,7 @@ async def test_a_postgres_restore_deletes_again_the_rows_of_deleted_revoked_owne
     directory = _Directory(monkeypatch)
     await world.run("postgres", apply=False)
     assert world.lines == ["worker rows of deleted owners, to delete again: 3 owners"]
-    assert directory.erased == []
+    assert directory.erased == directory.sources_erased == []
 
     world.lines.clear()
     await world.run("postgres", apply=True)
@@ -305,8 +311,8 @@ async def test_a_postgres_restore_deletes_again_the_rows_of_deleted_revoked_owne
         (ORG, "spelled", None),
     ]
     assert world.lines == ["worker rows of deleted owners, deleted again: 12 of 3 owners"]
-    # The live registry is neither read nor written.
-    assert world.calls == []
+    # The registry is a Postgres table, so the owners' worker sources came back too.
+    assert directory.sources_erased == directory.erased
 
 
 async def test_more_owners_than_the_scan_bound_refuse_a_postgres_restore(

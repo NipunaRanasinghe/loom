@@ -15,7 +15,7 @@ from server import boot
 from server.core import pg
 from server.identity.app import transfers_boot
 from server.knowledge.app import latch_boot, source_states_boot, suites_boot
-from server.knowledge.store import mirror_latch, pg_mirror_latch
+from server.knowledge.store import mirror_latch, pg_mirror_latch, pg_mirrors
 from server.settings import settings
 from tests.unit.lifespan_calls import lifespan_calls
 from tests.unit.pg_latch_fake import Table, installed
@@ -160,11 +160,12 @@ async def test_a_postgres_restore_sets_the_latch_again_beside_a_live_mirror(
     """Fails when a Postgres restore to before the first `ensure` leaves the latch absent
     while ClickHouse holds a mirror's documents."""
     table.row = {"set_at": None, "copied": "earlier"}
+    # The restore took the mirror's registry row back with the latch.
+    monkeypatch.setattr(pg_mirrors, "any_live", AsyncMock(return_value=False))
 
     class CH:
         async def query_one(self, sql: str, params: object = None) -> object:
-            assert sql.startswith("SELECT 1 AS live FROM loom.knowledge_mirrors FINAL")
-            assert "WHERE NOT deleted" in sql
+            assert sql.startswith("SELECT 1 AS live FROM loom.documents WHERE match(namespace")
             return {"live": 1} if live else None
 
     assert await latch_boot.reassert_after_restore(CH()) is live

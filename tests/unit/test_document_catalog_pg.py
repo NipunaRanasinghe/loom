@@ -829,8 +829,10 @@ def test_the_uploaders_copy_ends_when_its_table_does(monkeypatch: pytest.MonkeyP
     assert written == [(ORG, "ana", NS, SHA, "", at)] and last is None
 
 
-def test_the_first_boot_runs_both_copies_last() -> None:
-    assert list(boot.MODE_STEPS)[-2:] == [
+def test_the_first_boot_runs_both_copies_in_order() -> None:
+    steps = list(boot.MODE_STEPS)
+    at = steps.index("heads_copied:document_catalog")
+    assert steps[at : at + 2] == [
         "heads_copied:document_catalog",
         "heads_copied:document_uploaders",
     ]

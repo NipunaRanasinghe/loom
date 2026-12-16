@@ -211,19 +211,20 @@ check counts it, and it is left as restored. Every other source worker row is ve
 against the store the restore did not touch
 ([document sources](../architecture/document-sources.md)):
 
-- `loom reconcile --restored clickhouse` reads, for each registration in the restored
-  registry, whether Postgres holds its worker account. An account row stays, active or
-  revoked, until an erasure deletes it, so a registration whose account Postgres does not
-  hold is ended for good: its copies are queued for retirement and every version of its
-  registry rows is deleted, in the cleanup step, before any erasure runs again and before
-  publication. A registration whose account exists is kept untouched. A row left after
-  the delete fails the step with publication held, and a rerun finishes it.
-- `loom reconcile --restored postgres` neither reads nor changes the registry. For each
-  owner the identity provider deleted over SCIM who holds a worker account, an enrollment
-  challenge or a reader link in the restored copy, it deletes those rows again by the
-  rule the deletion ran under: an outright revocation deletes every row, a cutoff the
-  rows written before it. An owner who was only deactivated, and one with no revocation,
-  keeps every row. No worker is asked to delete a token.
+- `loom reconcile --restored clickhouse` reads, for each registration in the registry,
+  whether Postgres holds its worker account. An account row stays, active or revoked,
+  until an erasure deletes it, so a registration whose account Postgres does not hold is
+  ended for good: its copies are queued for retirement and every version of its registry
+  rows is deleted, in the cleanup step, before any erasure runs again and before
+  publication. A registration whose account exists is kept untouched. A row left after the
+  delete fails the step with publication held, and a rerun finishes it.
+- `loom reconcile --restored postgres`: for each owner the identity provider deleted over
+  SCIM who holds a worker account, an enrollment challenge or a reader link in the
+  restored copy, it deletes those rows again, and the owner's worker source rows, which
+  the registry, a Postgres table, brought back too, by the rule the deletion ran under: an
+  outright revocation deletes every row, a cutoff the rows written before it. An owner who
+  was only deactivated, and one with no revocation, keeps every row. No worker is asked to
+  delete a token.
 - `loom restore-cleanup` has no second store, so it refuses, dry run included, a
   deployment that holds a worker row naming an owner, and no rerun clears it. Under the
   Postgres authority run `loom reconcile`.
@@ -522,8 +523,8 @@ says; then:
    restore, `--apply` first empties `loom.leases`, since no process holds a lease across the
    restore, and moves its token sequence above every token drawn before it
    ([leases](../architecture/storage-layout.md#leases)). It then sets the knowledge mirror
-   latch again while ClickHouse holds a live mirror, since the restore may have taken back
-   a latch set after its point
+   latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
+   restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
@@ -667,6 +668,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
   sync state before it has ended;
+- after a Postgres restore, then (step `source_registry`): runs the first boot's copies of
+  the document-source registry, its push setups and the mirrors, which after a restore to
+  a point before one passed copy the frozen ClickHouse rows again, so the steps below find
+  the sources;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a

@@ -152,9 +152,11 @@ async def test_a_mirror_named_in_the_scope_is_erased_and_has_no_mirror_looked_up
 def test_the_mirrors_are_forgotten_after_every_step_that_erases_their_rows(
     registry: list[Any],
 ) -> None:
-    # Only the copy rules step follows: no rule names a mirror at either end.
-    assert [name for name, _ in saga_steps.NAMESPACE_STEPS[-2:]] == [
+    # Only the Postgres rows' forget and the copy rules step follow: no rule names a mirror
+    # at either end.
+    assert [name for name, _ in saga_steps.NAMESPACE_STEPS[-3:]] == [
         "knowledge_mirrors.forget",
+        "pg_knowledge_mirrors.forget",
         "copy_rules.delete",
     ]
     assert asyncio.run(saga_steps._step_forget_mirrors_by_ns(ORG, "team")) == 1

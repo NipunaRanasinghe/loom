@@ -561,6 +561,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/legal_holds.py": "hold",
+    # After a Postgres restore, whether any document under a mirror's name is left.
+    "server/knowledge/store/mirrors.py": "count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -10,6 +11,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_bindings import WORKER_HISTORY
 from server.knowledge.domain.source_fields import DATE_KEY, dated_at
+from server.knowledge.store import pg_sources
 from server.knowledge.store.pg_documents import decode_row
 
 # Content and arbitrary metadata are read only after admission, at the checked version.
@@ -49,6 +51,21 @@ _COPIED_WORKER = (
 )
 
 
+def _copied_worker(config_json: str) -> bool:
+    """`_COPIED_WORKER` over a worker row's config, read in Python for the Postgres rows."""
+    try:
+        outer = json.loads(config_json)
+        raw = outer.get("worker_registration") if isinstance(outer, dict) else None
+        registration = json.loads(raw) if isinstance(raw, str) else None
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(registration, dict)
+        and registration.get("mode") in ("snapshot", "selected_refresh")
+        and registration.get("reader_policy") == "owner_only"
+    )
+
+
 # The one key of a head's metadata read before admission: the source's date, for the
 # `dated_at` a ClickHouse row carries as a column (`metadata`).
 _PG_SOURCE_DATE = (
@@ -77,6 +94,13 @@ async def active_sources(
     trusts one. A live worker row has no copy, so it is left out here."""
     if not namespaces:
         return []
+    if pg.enabled():
+        found = await pg_sources.mirrored_registrations(org, namespaces, workers=workers)
+        return [
+            {k: v for k, v in r.items() if k != "config_json"}
+            for r in found
+            if r["credential_mode"] != "worker" or _copied_worker(str(r["config_json"]))
+        ]
     native = f"NOT {WORKER_HISTORY}"
     rows = f"({native} OR {_COPIED_WORKER})" if workers else native
     return await (ch or _default_client()).query_all(

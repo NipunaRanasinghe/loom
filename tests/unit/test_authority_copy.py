@@ -329,6 +329,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
                 "knowledge_source_listings.delete",
                 "knowledge_group_members.delete",
                 "knowledge_mirrors.forget",
+                "pg_knowledge_mirrors.forget",
                 "copy_rules.delete",
             ]
         )

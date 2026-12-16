@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fifteen steps:
+     the start runs them first. N names eighteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6554,12 +6554,14 @@ those tables in ClickHouse as before.
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
-     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
-     abandoned projection failures (rule 423). A step may be added only by a release whose
-     upgrade is a full stop: a process of the build before it would run sagas while the step
-     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
-     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
+     abandoned projection failures (rule 423), and `heads_copied:knowledge_sources`,
+     `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
+     document-source registry's copies (rule 424). A step may be added only by a release
+     whose upgrade is a full stop: a process of the build before it would run sagas while
+     the step copies. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no step
+     and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8277,6 +8279,31 @@ those tables in ClickHouse as before.
      full stop's restore; N-1 ignores the jobs, so a failure recorded on N is not replayed
      by N-1. `tests/unit/test_projection_repair_jobs.py` and
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+424. **The document-source registry, its push setup and the mirrors live in Postgres under
+     the Postgres authority** (`loom.knowledge_sources`, `loom.knowledge_source_push` and
+     `loom.knowledge_mirrors`, Postgres migration `088_knowledge_sources.sql`): N keeps one
+     Postgres row per source name, per source's push setup and per mirror, rewritten in
+     place, and reads them there; an `add` that would replace an active source with another
+     answers `SOURCE_EXISTS` from its upsert. A namespace erasure retires the Postgres rows
+     in `pg_knowledge_sources.retire`, deletes the push setup in `pg_source_push.delete`
+     and forgets the mirrors in `pg_knowledge_mirrors.forget`. N's first boot runs the
+     steps `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     `heads_copied:knowledge_mirrors`, which copy each key's newest ClickHouse row into
+     Postgres and leave the ClickHouse rows in place, read by no request and still reached
+     by the ClickHouse erasure steps, an owner's deletion and `loom secrets reseal`. A
+     Postgres restore takes the registry back with it, so
+     `loom reconcile --restored postgres` runs the three steps again when the restore took
+     back their records, deletes again the worker source rows of each deleted owner whose
+     accounts it deletes again, and sets the mirror latch again while ClickHouse holds a
+     document under a mirror's name. N-1 writes these tables in ClickHouse alone, where N
+     does not read them: N is the first release after 1.4, whose upgrade is a full stop, so
+     no N-1 process runs beside N. Under the ClickHouse authority N sends the statements
+     N-1 sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables, so
+     a source added on N is not seen by N-1. `tests/unit/test_knowledge_sources_pg.py`,
+     `tests/unit/test_knowledge_sources_ch_path.py` and
+     `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
 ## What checks them

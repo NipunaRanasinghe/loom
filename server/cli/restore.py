@@ -333,6 +333,7 @@ async def reconcile(
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
+            await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
         return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
@@ -389,6 +390,17 @@ async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
     print(f"source sync states: {step.rows} copied from ClickHouse")
 
 
+async def _copy_source_registry(ch: Any, steps: list[StepTime]) -> None:
+    """The first boot's copies of the document-source registry, its push setups and the
+    mirrors, before anything reads them: after a restore to before one passed, it runs
+    again."""
+    from server.knowledge.app import sources_boot
+
+    with _timed(steps, "source_registry") as step:
+        step.rows = await sources_boot.copy_after_restore(ch)
+    print(f"source registry: {step.rows} rows copied from ClickHouse")
+
+
 async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After a Postgres restore, a full listing for each source ClickHouse shows changed
     since `after`, whose full request the restore lost; the dry run counts them."""
@@ -407,9 +419,9 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
 
     with _timed(steps, "mirror_latch"):
         if await latch_boot.reassert_after_restore(ch):
-            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+            print("knowledge mirror latch: set, since a mirror's documents may remain")
         else:
-            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
+            print("knowledge mirror latch: as restored; no mirror is live or left documents")
 
 
 async def _rewind_link_cursors(steps: list[StepTime]) -> None:

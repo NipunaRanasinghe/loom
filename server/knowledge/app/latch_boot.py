@@ -12,8 +12,9 @@ release after 1.4 being a full stop (docs/architecture/rolling-upgrades.md, "The
 latch in Postgres").
 
 A Postgres restore takes back a latch set after the restore point, and no other store
-keeps that set. `loom reconcile --restored postgres --apply` sets the latch again while
-ClickHouse holds a live mirror, the content the latch protects (`reassert_after_restore`).
+keeps that set. `loom reconcile --restored postgres --apply` sets the latch again while a
+mirror is live or ClickHouse holds a mirror's documents, the content the latch protects
+(`reassert_after_restore`).
 """
 
 from __future__ import annotations
@@ -51,9 +52,9 @@ async def copy_at_boot(ch: Any) -> bool:
 
 
 async def reassert_after_restore(ch: Any) -> bool:
-    """After a Postgres restore, set the latch again while ClickHouse holds a live mirror;
-    whether it did. A latch that protected no mirror stays as restored: a process with its
-    switch on sets it again at its boot."""
+    """After a Postgres restore, set the latch again while a mirror is live or ClickHouse
+    holds a mirror's documents (`mirrors.any_live`); whether it did. A latch that protected
+    no mirror stays as restored: a process with its switch on sets it again at its boot."""
     if not await mirrors.any_live(ch=ch):
         return False
     await pg_mirror_latch.set_latch()

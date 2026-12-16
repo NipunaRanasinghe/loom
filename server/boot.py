@@ -555,6 +555,24 @@ def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
     return projection_repair_boot.mode_step(ch, unfinished)
 
 
+def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.sources_step(ch, unfinished)
+
+
+def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.push_step(ch, unfinished)
+
+
+def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.mirrors_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -588,6 +606,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
+    "heads_copied:knowledge_sources": _knowledge_sources,
+    "heads_copied:knowledge_source_push": _knowledge_source_push,
+    "heads_copied:knowledge_mirrors": _knowledge_mirrors,
 }
 
 

@@ -676,6 +676,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
     "server/observability/events.py",  # `write_private_event`
 }

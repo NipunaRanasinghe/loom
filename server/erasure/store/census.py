@@ -1385,7 +1385,19 @@ async def connected_source_residue(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Canonical-owner deletion includes historical bindings, without matching user_id."""
+    """Canonical-owner deletion includes historical bindings, without matching user_id.
+    Under the Postgres authority the registry's Postgres rows count with the frozen
+    ClickHouse ones."""
+    held = 0
+    if pg.enabled():
+        held = await _pg_registry_count(
+            "org = $1 AND namespace = $2 AND owner_subject = $3 "
+            f"AND credential_mode = 'connected' AND source_kind = $4 AND NOT {WORKER_HISTORY}",
+            org,
+            namespace,
+            subject,
+            kind,
+        )
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -1394,14 +1406,24 @@ async def connected_source_residue(
     )
     if row is None or "n" not in row:
         raise RuntimeError("connected_source_census_unavailable")
-    return int(row["n"])
+    return held + int(row["n"])
 
 
 async def worker_source_residue(
     org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> int:
     """An owner's worker rows in every namespace, counted raw with sequential
-    consistency, so a namespace the erasure's listing missed still counts."""
+    consistency, so a namespace the erasure's listing missed still counts. Under the
+    Postgres authority the registry's Postgres rows count with the frozen ClickHouse ones."""
+    held = 0
+    if pg.enabled():
+        registered = "" if before is None else " AND floor(extract(epoch FROM created_at)) < $3"
+        held = await _pg_registry_count(
+            f"org = $1 AND owner_subject = $2 AND {WORKER_HISTORY}{registered}",
+            org,
+            subject,
+            *([] if before is None else [before]),
+        )
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
@@ -1409,7 +1431,7 @@ async def worker_source_residue(
         )
     if row is None or "n" not in row:
         raise RuntimeError("worker_source_census_unavailable")
-    return int(row["n"])
+    return held + int(row["n"])
 
 
 async def worker_account_residue(
@@ -1417,8 +1439,16 @@ async def worker_account_residue(
 ) -> int:
     """The org's raw worker rows bound to `connections` in every namespace
     (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
-    replica wrote still counts."""
+    replica wrote still counts. Under the Postgres authority the registry's Postgres
+    rows count with the frozen ClickHouse ones."""
     total = 0
+    if pg.enabled():
+        total = await _pg_registry_count(
+            f"org = $1 AND {WORKER_HISTORY} AND owner_subject <> '' "
+            "AND connection_id = ANY($2::text[])",
+            org,
+            list(connections),
+        )
     with sequential_reads():
         for part in ch_params.chunks(list(connections)):
             row = await (ch or _default_client()).query_one(
@@ -1429,6 +1459,15 @@ async def worker_account_residue(
                 raise RuntimeError("worker_source_census_unavailable")
             total += int(row["n"])
     return total
+
+
+async def _pg_registry_count(where: str, *args: Any) -> int:
+    """The Postgres registry rows `where` matches; none holds text Postgres cannot store."""
+    if pg.unstorable(list(args)):
+        return 0
+    return int(
+        await pg.fetchval(f"SELECT count(*) FROM loom.knowledge_sources WHERE {where}", *args)
+    )
 
 
 def _pg_census(scope_type: str) -> dict[str, str]:
@@ -1878,10 +1917,14 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()
     total = 0
+    connected = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
+    if pg.enabled():
+        # The registry's Postgres rows, with the frozen ClickHouse ones counted below.
+        total = await _pg_registry_count(connected)
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", connected),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

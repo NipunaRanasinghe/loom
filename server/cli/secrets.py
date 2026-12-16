@@ -258,33 +258,52 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     if not pg.enabled():
         return counts, lost
     for table, keys, column, purpose, row_filter in PG_SEALED:
-        named = ", ".join(f"{k}::text AS {k}" for k in keys)
-        rows = await pg.fetch(
-            f"SELECT {named}, {column} FROM {table} WHERE {column} != ''"
-            + (f" AND {row_filter}" if row_filter else "")
-            + f" ORDER BY {', '.join(keys)}"
+        counts[f"{table}.{column}"], unopened = await _reseal_pg_column(
+            table, keys, column, purpose, row_filter, dry_run=dry_run
         )
-        changes: list[tuple[str, ...]] = []
-        unopened: list[str] = []
-        for row in rows:
-            key = tuple(str(row[k]) for k in keys)
-            new, opens = _resealed_value(str(row[column]), (), purpose)
-            if not opens:
-                unopened.append("/".join(key))
-            if new is not None:
-                changes.append((*key, new, str(row[column])))
-        counts[f"{table}.{column}"] = len(changes)
         if unopened:
             lost[f"{table}.{column}"] = unopened
-        if dry_run or not changes:
-            continue
-        by_key = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
-        n = len(keys)
-        update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {by_key} AND {column} = ${n + 2}"
-        for start in range(0, len(changes), _PG_BATCH):
-            async with pg.transaction() as conn:
-                await conn.executemany(update, changes[start : start + _PG_BATCH])
     return counts, lost
+
+
+async def _reseal_pg_column(
+    table: str,
+    keys: tuple[str, ...],
+    column: str,
+    purpose: str,
+    row_filter: str = "",
+    *,
+    dry_run: bool,
+) -> tuple[int, list[str]]:
+    """One Postgres column's values that open only with the previous root, sealed again
+    (unless `dry_run`) where the row still holds the value read: how many, and the keys of
+    the rows neither root opens."""
+    from server.core import pg
+
+    named = ", ".join(f"{k}::text AS {k}" for k in keys)
+    rows = await pg.fetch(
+        f"SELECT {named}, {column} FROM {table} WHERE {column} != ''"
+        + (f" AND {row_filter}" if row_filter else "")
+        + f" ORDER BY {', '.join(keys)}"
+    )
+    changes: list[tuple[str, ...]] = []
+    unopened: list[str] = []
+    for row in rows:
+        key = tuple(str(row[k]) for k in keys)
+        new, opens = _resealed_value(str(row[column]), (), purpose)
+        if not opens:
+            unopened.append("/".join(key))
+        if new is not None:
+            changes.append((*key, new, str(row[column])))
+    if dry_run or not changes:
+        return len(changes), unopened
+    by_key = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
+    n = len(keys)
+    update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {by_key} AND {column} = ${n + 2}"
+    for start in range(0, len(changes), _PG_BATCH):
+        async with pg.transaction() as conn:
+            await conn.executemany(update, changes[start : start + _PG_BATCH])
+    return len(changes), unopened
 
 
 async def _reseal_registry(
@@ -292,55 +311,82 @@ async def _reseal_registry(
 ) -> tuple[int, list[str]] | None:
     """The tables a physical erasure can delete from are resealed row by row under their
     own leases: how many were resealed and the keys neither root opens, or None for a
-    table resealed in one scan."""
-    if table == "loom.knowledge_sources" and column == "approval_enc":
-        # Every raw version, under each source's lease, bound to its exact scope.
-        from server.knowledge.app import crawl_reseal
+    table resealed in one scan. Under the Postgres authority the document-source registry
+    and its push setup are Postgres rows, and the rows the first boot's copy left in
+    ClickHouse are resealed too (`_reseal_clickhouse`)."""
+    from server.core import pg
 
-        return await crawl_reseal.approvals(dry_run=dry_run, ch=ch)
-    if table == "loom.knowledge_sources":
-        return await _reseal_sources(column, purpose, dry_run=dry_run, ch=ch)
     if table == "loom.connected_accounts":
         from server.knowledge.app.connected_accounts import reseal_registry as reseal_accounts
 
         return await reseal_accounts(column, purpose, dry_run=dry_run, ch=ch)
-    if table == "loom.knowledge_source_push":
-        # This registry is physically erased. Its writer fence and re-read
-        # under the source lease prevent a scanned row from reviving it.
-        from server.knowledge.app.source_push import reseal_registry
-
-        return await reseal_registry(dry_run=dry_run, ch=ch)
     if table == "loom.query_history_sources":
         from server.knowledge.app.query_history_sources import reseal_registry as reseal_history
 
         return await reseal_history(dry_run=dry_run, ch=ch)
-    return None
+    if table == "loom.knowledge_sources" and column == "approval_enc":
+        # Every raw version, under each source's lease, bound to its exact scope.
+        from server.knowledge.app import crawl_reseal
+
+        found = await crawl_reseal.approvals(dry_run=dry_run, ch=ch)
+    elif table == "loom.knowledge_sources" and pg.enabled():
+        # Each row written only while it holds the value read, so neither an edit nor an
+        # owner's deletion made meanwhile is undone.
+        found = await _reseal_pg_column(table, _KEYS[table], column, purpose, dry_run=dry_run)
+    elif table == "loom.knowledge_sources":
+        return await _reseal_clickhouse(table, column, purpose, dry_run=dry_run, ch=ch)
+    elif table == "loom.knowledge_source_push":
+        # This registry is physically erased. Its writer fence and re-read
+        # under the source lease prevent a scanned row from reviving it.
+        from server.knowledge.app.source_push import reseal_registry
+
+        found = await reseal_registry(dry_run=dry_run, ch=ch)
+    else:
+        return None
+    if not pg.enabled():
+        return found
+    # The frozen ClickHouse rows stay openable, so that a boot after a Postgres restore to
+    # before its copy passed copies them again with values the current root opens. A frozen
+    # value neither root opens is not listed: no request reads it, and entering the
+    # credential again writes the Postgres row.
+    frozen, _ = await _reseal_clickhouse(table, column, purpose, dry_run=dry_run, ch=ch)
+    return found[0] + frozen, found[1]
 
 
-async def _reseal_sources(
-    column: str, purpose: str, *, dry_run: bool, ch: Any
+async def _reseal_clickhouse(
+    table: str, column: str, purpose: str, *, dry_run: bool, ch: Any
 ) -> tuple[int, list[str]]:
     """Owner erasure deletes registry rows physically, so each row is resealed under its
     namespace's source lease from a re-read: a row erased since the scan is left, and any
-    other is resealed from its newest version. A lease held past its wait answers
-    `OVERLOADED` and stops the reseal; run it again. How many were resealed, and the keys
-    of those neither root opens."""
+    other is resealed from its newest version. A push setup's row is re-read and written
+    under its namespace's push writer fence too, which the push setup's erasure takes. A
+    lease held past its wait answers `OVERLOADED` and stops the reseal; run it again. How
+    many were resealed, and the keys of those neither root opens."""
     from server.core.ch import sequential_reads
+    from server.core.lease_writes import fenced
     from server.knowledge.app.sources import sources_lease
+    from server.knowledge.domain.source_push import writer_lease_name
 
+    keys = _KEYS[table]
+    k = keys[-1]
     scanned = await ch.query_all(
-        "SELECT org, namespace, name FROM loom.knowledge_sources FINAL "
-        f"WHERE {column} != '' ORDER BY org, namespace, name"
+        f"SELECT org, namespace, {k} FROM {table} FINAL "
+        f"WHERE {column} != '' ORDER BY org, namespace, {k}"
     )
     count = 0
     lost: list[str] = []
     for seen in scanned:
-        key = {"org": seen["org"], "ns": seen["namespace"], "name": seen["name"]}
-        async with sources_lease(seen["org"], seen["namespace"], ch=ch):
+        key = {"org": seen["org"], "ns": seen["namespace"], k: seen[k]}
+        async with contextlib.AsyncExitStack() as held:
+            await held.enter_async_context(sources_lease(seen["org"], seen["namespace"], ch=ch))
+            uncertain = None
+            if table == "loom.knowledge_source_push":
+                lease = writer_lease_name(seen["org"], seen["namespace"])
+                uncertain = await held.enter_async_context(fenced(lease, ch=ch))
             with sequential_reads():
                 row = await ch.query_one(
-                    "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} "
-                    "AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
+                    f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} "
+                    f"AND namespace = {{ns:String}} AND {k} = {{{k}:String}} LIMIT 1",
                     params=key,
                 )
             # Under the lease this read is the newest row, so it is resealed whatever wrote
@@ -349,17 +395,21 @@ async def _reseal_sources(
                 continue
             new, opens = _resealed_value(str(row[column]), (), purpose)
             if not opens:
-                lost.append("/".join(str(row[k]) for k in _KEYS["loom.knowledge_sources"]))
+                lost.append("/".join(str(row[c]) for c in keys))
             if new is None:
                 continue
             count += 1
             if not dry_run:
                 # The lease orders this write after every other write of the row.
+                if uncertain is not None:
+                    uncertain(True)
                 await ch.insert(
-                    "loom.knowledge_sources",
+                    table,
                     [{**row, column: new, "version": int(row["version"]) + 1}],
                     settings={"async_insert": 0},
                 )
+                if uncertain is not None:
+                    uncertain(False)
     return count, lost
 
 
