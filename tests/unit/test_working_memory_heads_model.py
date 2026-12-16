@@ -19,9 +19,9 @@ alone, statement by statement under read committed, as Postgres runs them:
       deleted row is skipped (no row) and an updated one followed and locked.
 
 A Postgres write: its lock statements, then the change (an append adds its piece; a
-delete of the placeholder is a 404 and rolls back), then UPDATE or DELETE, then COMMIT,
-which may land with its answer lost. A writer may stop before COMMIT. Up to three
-Postgres writers.
+delete that finds the placeholder rolls back and answers `deleted: false`), then UPDATE
+or DELETE, then COMMIT, which may land with its answer lost. A writer may stop before
+COMMIT. Up to three Postgres writers.
 
 Guarantees: no writer's lock statements end with no row to change (NOROW), and at rest
 the block Postgres holds is the replay, in commit order, of every write that committed in
@@ -176,7 +176,7 @@ def _explore(variant: str, start: tuple | None, old_log: tuple) -> tuple[bool, s
                     after = (version + 1, pieces | {op[1]})
                     put("commit", head, wid, "upd", after)
                 elif version == 0:
-                    put(owner2=None, kind2=None, tent2=None)  # 404: rolls back
+                    put(owner2=None, kind2=None, tent2=None)  # deleted: false, rolls back
                 else:
                     put("commit", head, wid, "del", None)
             elif stage == "commit":  # lands, its answer heard or lost

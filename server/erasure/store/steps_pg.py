@@ -44,8 +44,8 @@ rows per transaction under the org's definition lock (docs/architecture/storage-
 the Postgres tables).
 
 `pg_working_memory.delete` removes the scope's working-memory blocks in pages, each under
-the same refusal locks a memory page takes. ClickHouse holds none of the blocks it
-removes, so it waits for nothing.
+the same refusal locks a memory page takes. No publisher sends a block to ClickHouse, so
+it waits for nothing.
 """
 
 from __future__ import annotations
@@ -918,30 +918,32 @@ SELECT count(*) FROM gone
 """
 
 
-async def _erase_working_memory(org: str, parts: list[tuple[str, Any]], user_id: str | None) -> int:
-    """The scope's working-memory blocks out of Postgres, in pages of at most
-    `pg_erasure_page_rows`, each its own transaction under the erasure's refusal locks
-    (`lock_erasure`, then a namespace's own lock), so a write of the scope answers
-    `RefusalLocked` while a page runs and none commits beside it. `parts` are the scope's
-    predicates, each with its argument; a page that deleted fewer than it asked for ends
-    its part, and only the last part's marks the step."""
+async def _erase_working_memory(
+    org: str, pred: str, values: Sequence[str], user_id: str | None
+) -> int:
+    """The working-memory blocks matching `pred` ($2) for each of `values` out of Postgres,
+    in pages of at most `pg_erasure_page_rows`, each its own transaction under the
+    erasure's refusal locks: `lock_erasure`, and with no `user_id` (a namespace scope,
+    `values` its namespaces) each namespace's own lock. So a write of the scope answers
+    `RefusalLocked` while a page runs and none commits beside it. A page that deleted
+    fewer than it asked for ends its value, and only the last value's marks the step."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
     limit = settings.pg_erasure_page_rows
+    sql = _DELETE_BLOCKS.format(pred=pred)
     removed = 0
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated(session_class="long") as conn:
-        for n, (pred, arg) in enumerate(parts):
+        for n, value in enumerate(values):
             deleted = limit
             while deleted == limit:
                 async with conn.transaction():
                     await refusals.lock_erasure(conn, org, user_id)
                     if user_id is None:
-                        await refusals.lock_namespaces(conn, org, [arg])
-                    sql = _DELETE_BLOCKS.format(pred=pred)
-                    deleted = int(await conn.fetchval(sql, org, arg, limit))
-                    if deleted < limit and n == len(parts) - 1:
+                        await refusals.lock_namespaces(conn, org, [value])
+                    deleted = int(await conn.fetchval(sql, org, value, limit))
+                    if deleted < limit and n == len(values) - 1:
                         await _mark_step(conn, org)
                 removed += deleted
     return removed
@@ -958,14 +960,14 @@ async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Seque
     )
     if pg.unstorable(org) or not names:
         return 0
-    return await _erase_working_memory(org, [("namespace = $2", ns) for ns in names], None)
+    return await _erase_working_memory(org, "namespace = $2", names, None)
 
 
 async def delete_pg_working_memory_by_user(org: str, user_id: str) -> int:
     """The user's blocks in every namespace of the org."""
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
-    return await _erase_working_memory(org, [("user_id = $2", user_id)], user_id)
+    return await _erase_working_memory(org, "user_id = $2", [user_id], user_id)
 
 
 def _pg_names_user(key: str, param: str) -> str:

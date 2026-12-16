@@ -110,10 +110,14 @@ class _Conn:
         self.store._run(sql)
         key = tuple(args[:7])
         if sql == pg_working_memory._LOCK:
-            self.rows.setdefault(
-                key,
-                {"content": "", "char_limit": 1, "version": 0, "created_at": AT, "updated_at": AT},
-            )
+            placeholder = {
+                "content": "",
+                "char_limit": 1,
+                "version": pg_working_memory._PLACEHOLDER_VERSION,
+                "created_at": AT,
+                "updated_at": AT,
+            }
+            self.rows.setdefault(key, placeholder)
         elif sql == pg_working_memory._UPDATE:
             content, char_limit, version = args[7:]
             self.rows[key].update(content=content, char_limit=char_limit, version=version)
@@ -312,9 +316,13 @@ async def test_a_bounded_read_scope_narrows_every_scratchpad_read(
     own = ReadFilters(scope="own_session", user_id="u", session_id="s")
     monkeypatch.setattr(scratchpad, "request_scope", lambda: own)
     await scratchpad.run_rows(None, "o", "n", "r", limit=5)
-    (sql,) = store.statements
-    assert "AND user_id = $4 AND session_id = $5 ORDER BY" in sql
-    assert store.fetched == ("o", "n", "r", "u", "s", 5)
+    run, fetched = store.statements[-1], store.fetched
+    await scratchpad._session_rows(None, "o", "n", agent="a", user_id="", session_id="-", limit=20)
+    session = store.statements[-1]
+    assert "AND user_id = $4 AND session_id = $5 ORDER BY" in run
+    assert fetched == ("o", "n", "r", "u", "s", 5)
+    assert "AND agent = $4 AND user_id = $5 AND session_id = $6 ORDER BY" in session
+    assert store.fetched == ("o", "n", "-", "a", "u", "s", 20)
 
 
 async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(

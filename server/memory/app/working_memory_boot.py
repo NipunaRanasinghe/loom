@@ -1,20 +1,12 @@
 """The one-time step `working_memory_copy` of the first boot under the Postgres authority
-(`boot.MODE_STEPS`, `server/core/mode_steps.py`).
+(`boot.MODE_STEPS`, `server/core/mode_steps.py`): it copies the live blocks of ClickHouse's
+loom.working_memory into Postgres (`server/memory/store/pg_working_memory.py`), each with
+its version, and keeps the ClickHouse rows. Why it keeps them and which erasures' blocks
+it leaves out: docs/architecture/storage-layout.md, "How a table moves".
 
-Under the Postgres authority the working-memory blocks are Postgres's
-(`server/memory/store/pg_working_memory.py`). A deployment upgraded from 1.4, or moved
-from the ClickHouse authority, holds them in ClickHouse's loom.working_memory. The step
-copies the live blocks a page at a time in the table's key order (`boot_copies.walk`),
-each with its version. A tombstone is not copied: it keeps the text a delete or an older
-erasure removed, and no Postgres reader needs it. A block of an erasure the ledger has not
-completed is left out, by its namespace or its user: the session is not passed, since a
-session erasure deletes raw turns alone, never a block. A block whose key Postgres cannot
-store is left out, since no request under the Postgres authority can address it; a text it
-cannot store is copied with U+FFFD in its place. Both are counted in the log.
-
-The step clears nothing: the ClickHouse rows stay, unread under the Postgres authority,
-and erasure and org deletion still delete them there. A Postgres restore to a point
-before the step passed runs it again from them.
+A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
+Postgres cannot store is left out, since no request under the Postgres authority can
+address it; a text it cannot store is copied with U+FFFD in its place.
 """
 
 from __future__ import annotations
@@ -35,28 +27,32 @@ _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 def _storable_text(text: str) -> str:
     """`text` with U+FFFD for each NUL and lone surrogate."""
-    return _UNSTORABLE.sub("�", text)
+    return _UNSTORABLE.sub("\ufffd", text)
 
 
 def _copied(row: dict[str, Any]) -> dict[str, Any]:
-    # A limit outside the range Postgres keeps reads as the default, as a ClickHouse read
-    # of 0 does, or as the most a write may set.
+    # 0 reads as the default, as get does; above MAX_CHAR_LIMIT is capped.
     limit = int(row["char_limit"]) or DEFAULT_CHAR_LIMIT
     return {
         **row,
         "content": _storable_text(str(row["content"])),
         "char_limit": min(limit, MAX_CHAR_LIMIT),
+        # A block copied at version 0, the placeholder's (`pg_working_memory`), would read
+        # as missing.
+        "version": max(int(row["version"]), 1),
     }
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """The step, refused before its first page while the erasure ledger holds a scope it
-    cannot read: left out, that org's blocks would be hidden for good."""
+    """The step, refused before its first page while the erasure ledger holds a namespace
+    list it cannot read or a scope type it does not know: left out, that org's blocks
+    would be hidden for good. A session scope it cannot read reaches no block."""
     if unfinished.orgs:
         raise RuntimeError(
-            "the erasure ledger holds an unfinished erasure whose scope cannot be read, of "
-            f"org(s) {sorted(unfinished.orgs)!r}; correct it before this build serves "
-            "(docs/operations/upgrades.md, the full stop from 1.4)"
+            "the erasure ledger holds an unfinished erasure whose namespace list cannot be "
+            f"read or whose scope type is unknown, of org(s) {sorted(unfinished.orgs)!r}; "
+            "correct it before this build serves (docs/operations/upgrades.md, the full "
+            "stop from 1.4)"
         )
 
     async def page(after: Any) -> mode_steps.Page:

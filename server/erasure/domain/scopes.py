@@ -217,13 +217,16 @@ def names_purge(scope_value: str) -> bool:
 class Unfinished:
     """The scopes of the sagas the erasure ledger has not completed, abandoned ones
     included: the rows a one-time copy of the first Postgres-mode boot leaves out, so a
-    saga resumed after it meets none it brought back. An org whose scope cannot be read
-    is left out whole."""
+    saga resumed after it meets none it brought back. `orgs` holds the orgs of a
+    namespace list that cannot be read or a scope type no build knows, which may reach
+    any row of the org; `session_orgs` those of a session scope that cannot be read,
+    which may reach the rows of any session of the org, never a row outside one."""
 
     orgs: frozenset[str] = frozenset()
     namespaces: frozenset[tuple[str, str]] = frozenset()
     users: frozenset[tuple[str, str]] = frozenset()
     sessions: frozenset[tuple[str, str, str]] = frozenset()
+    session_orgs: frozenset[str] = frozenset()
 
     def covers(self, org: str, namespace: str, user_id: str, session_id: str = "-") -> bool:
         """Whether a row of this identity is in one of the scopes."""
@@ -232,6 +235,7 @@ class Unfinished:
             or (org, namespace) in self.namespaces
             or (org, user_id) in self.users
             or (org, namespace, session_id) in self.sessions
+            or (org in self.session_orgs and named(session_id) is not None)
         )
 
 
@@ -241,20 +245,31 @@ def unfinished(rows: Iterable[Mapping[str, Any]]) -> Unfinished:
     namespaces: set[tuple[str, str]] = set()
     users: set[tuple[str, str]] = set()
     sessions: set[tuple[str, str, str]] = set()
+    session_orgs: set[str] = set()
     for row in rows:
         org, scope_type, value = str(row["org"]), row["scope_type"], str(row["scope_value"])
-        try:
-            if scope_type == "user_id":
-                users.add((org, value))
-            elif scope_type == "namespace":
-                namespaces.add((org, value))
-            elif scope_type == "namespace_list":
+        if scope_type == "user_id":
+            users.add((org, value))
+        elif scope_type == "namespace":
+            namespaces.add((org, value))
+        elif scope_type == "namespace_list":
+            try:
                 namespaces.update((org, ns) for ns in parse_namespace_list(value))
-            elif scope_type == "session":
-                session = parse_session_scope(value)
-                sessions.add((org, session.namespace, session.session_id))
-            else:
+            except ValueError:
                 orgs.add(org)
-        except ValueError:
+        elif scope_type == "session":
+            try:
+                session = parse_session_scope(value)
+            except ValueError:
+                session_orgs.add(org)
+            else:
+                sessions.add((org, session.namespace, session.session_id))
+        else:
             orgs.add(org)
-    return Unfinished(frozenset(orgs), frozenset(namespaces), frozenset(users), frozenset(sessions))
+    return Unfinished(
+        orgs=frozenset(orgs),
+        namespaces=frozenset(namespaces),
+        users=frozenset(users),
+        sessions=frozenset(sessions),
+        session_orgs=frozenset(session_orgs),
+    )

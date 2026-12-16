@@ -7,7 +7,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
-from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, pg_scope_and, scope_and
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store.reads import _SERVED_ROWS
@@ -92,7 +92,7 @@ async def live_heads(
             settings.capacity_scope_max_rows + 1,
             list(SERVED_STATUSES),
         ]
-        where = pg_memory._scope_sql(scope, args)
+        where = pg_scope_and(scope, args)
         # A positive native deadline rounds up to at least PostgreSQL's 1 ms unit.
         statement_ms = math.ceil(native_deadline_s() * 1000)
         try:

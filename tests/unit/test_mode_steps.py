@@ -255,8 +255,12 @@ def test_the_unfinished_scopes_of_the_ledger() -> None:
     )
     assert found.users == {("o", "u")}
     assert found.namespaces == {("o", "a"), ("o", "b")}
-    # An unreadable or unknown scope leaves its whole org out.
-    assert found.orgs == {"o", "p", "q"}
+    # An unreadable namespace list or an unknown scope leaves its whole org out.
+    assert found.orgs == {"p", "q"}
+    # An unreadable session scope leaves out its org's session rows alone.
+    assert found.session_orgs == {"o"}
+    assert found.covers("o", "a", "kept", "-") and found.covers("o", "c", "kept", "s1")
+    assert not found.covers("o", "c", "kept", "-")
     assert Unfinished(users=frozenset({("o", "u")})).covers("o", "any", "u")
     assert not Unfinished(users=frozenset({("o", "u")})).covers("p", "any", "u")
 

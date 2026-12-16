@@ -87,7 +87,9 @@ its commit wrote nothing and answers 503 `POSTGRES_UNAVAILABLE`; one whose commi
 was lost answers 503 with `outcome_unknown` true, and the block can be read at once. A
 delete removes the row, so the next write to the key starts a new block. While an erasure
 of the block's namespace or user deletes a page of blocks, a write of that scope answers
-503 and wrote nothing.
+503 and wrote nothing. Postgres stores less than ClickHouse does: a write whose content or
+key holds a NUL character or a lone surrogate, or whose key (the identity's fields and
+`block_key` together) is over 2,560 bytes in UTF-8, answers 422 and wrote nothing.
 
 ## Profiles
 

@@ -5,9 +5,9 @@ live block, written in one transaction and read by key (schemas/pg_migrations/
 A write takes the refusal locks of the block's namespace and user (`refusals.lock_postgres`,
 so an erasure running a page refuses it at once), then holds the block's row lock from its
 read to its commit: concurrent writes to one block each build on the last. A missing block
-is first inserted as a placeholder (version 0), so two first writes find one row to lock,
-and a write queued behind a delete inserts it again. The placeholder never commits: the
-write replaces it, or rolls back with it.
+is first inserted as a placeholder (`_PLACEHOLDER_VERSION`), so two first writes find one
+row to lock, and a write queued behind a delete inserts it again. The placeholder never
+commits: the write replaces it, or rolls back with it.
 """
 
 from __future__ import annotations
@@ -30,13 +30,18 @@ COLUMNS = (*KEY, "content", "char_limit", "created_at", "updated_at", "version")
 # not a setting: Postgres's btree entry limit fixes it
 _KEY_MAX_BYTES = 2560
 
+# The version of the placeholder a write inserts for a missing block, which no committed row
+# holds: a copied block is stored at version 1 at least.
+_PLACEHOLDER_VERSION = 0
+
 _KEY_WHERE = " AND ".join(f"{c} = ${i}" for i, c in enumerate(KEY, start=1))
 # A missing block inserted as a placeholder, or the stored one locked, in one statement:
 # `WHERE false` updates nothing but locks the conflicting row, and a row deleted while the
-# statement waited for it sends the statement back to the insert.
+# statement waited for it sends the statement back to the insert. The placeholder's
+# char_limit of 1 only passes the table's CHECK.
 _LOCK = (
     f"INSERT INTO loom.working_memory ({', '.join(COLUMNS)}) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7, '', 1, now(), now(), 0) "
+    f"VALUES ($1, $2, $3, $4, $5, $6, $7, '', 1, now(), now(), {_PLACEHOLDER_VERSION}) "
     f"ON CONFLICT ({', '.join(KEY)}) DO UPDATE SET version = EXCLUDED.version WHERE false"
 )
 _HEAD = (
@@ -48,8 +53,8 @@ _UPDATE = (
 )
 _DELETE = f"DELETE FROM loom.working_memory WHERE {_KEY_WHERE}"
 
-# A change: the new content and char_limit from the live head (None for a missing block),
-# raising to write nothing.
+# A change: the new content and char_limit from the live head (None for a missing or
+# deleted block), raising to write nothing. Both stores' writes take one.
 Change = Callable[[dict[str, Any] | None], tuple[str, int]]
 
 
@@ -79,7 +84,7 @@ async def write(
         await refusals.lock_postgres(conn, [identity])
         await conn.execute(_LOCK, *key)
         stored = await conn.fetchrow(_HEAD, *key)
-        head = None if stored["version"] == 0 else dict(stored)
+        head = None if stored["version"] == _PLACEHOLDER_VERSION else dict(stored)
         content, char_limit = change(head)
         row = {
             "block_key": block_key,

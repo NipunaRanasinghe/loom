@@ -51,7 +51,7 @@ async def walk(
     live: str = "",
 ) -> tuple[list[dict[str, Any]], str | None]:
     """The page of `table` past the cursor `after` (None at the start) in the order of its
-    sort key `key`, every column a String, the table partitioned by `key`'s leading
+    sort key `key`, whose columns are Strings, the table partitioned by `key`'s leading
     columns `partition`: the `columns` of its rows read FINAL that match `live`, and the
     cursor of the next page, None once the page was the table's tail. The cursor is JSON
     text, which escapes a NUL in a key: the last key read, or a partition's columns alone

@@ -146,6 +146,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
             return [{"org": "o", "scope_type": "user_id", "scope_value": "u"}]
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
+        # This step alone: the boot's other steps read their own tables.
+        step = boot.MODE_STEPS[delete_checks_boot.STEP]
+        monkeypatch.setattr(boot, "MODE_STEPS", {delete_checks_boot.STEP: step})
         monkeypatch.setattr(pg, "transaction", db.transaction)
         monkeypatch.setattr(pg, "migration_session", db.session)
         monkeypatch.setattr(mode_steps, "open_steps", open_steps)

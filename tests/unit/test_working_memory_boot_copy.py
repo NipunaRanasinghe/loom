@@ -1,8 +1,8 @@
 """The one-time step `working_memory_copy` (server/memory/app/working_memory_boot.py): it
 walks the live blocks of ClickHouse's loom.working_memory and copies them into Postgres
 with their versions, leaves out the blocks of an unfinished user or namespace erasure and
-those whose key Postgres cannot store, refuses to start while the ledger holds a scope it
-cannot read, and keeps the ClickHouse rows."""
+those whose key Postgres cannot store, refuses to start while the ledger holds a namespace
+list it cannot read, and keeps the ClickHouse rows."""
 
 from __future__ import annotations
 
@@ -140,13 +140,33 @@ def test_a_scope_the_ledger_cannot_read_stops_the_step_before_any_page(
         working_memory_boot.mode_step(object(), unfinished(ledger))
 
 
+def test_a_session_scope_the_ledger_cannot_read_stops_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A session saga deletes raw turns alone, so no session scope reaches a block.
+    ledger = [
+        {
+            "org": "o",
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": "n", "session_id": "-"}),
+        }
+    ]
+    inserted, _ = _page(monkeypatch, [_block(), _block(block_key="b", session_id="-")], ledger)
+    assert [r[6] for r in inserted] == ["notes", "b"]
+
+
+def test_a_block_at_version_0_is_copied_at_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    inserted, _ = _page(monkeypatch, [_block(version=0)], [])
+    assert [r[-1] for r in inserted] == [1]
+
+
 def test_the_step_keeps_the_clickhouse_rows() -> None:
     step = working_memory_boot.mode_step(object(), unfinished([]))
     assert step.clear is None
 
 
 def test_the_boot_names_the_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert list(boot.MODE_STEPS) == ["working_memory_copy"]
+    assert "working_memory_copy" in boot.MODE_STEPS
     step = boot.MODE_STEPS["working_memory_copy"](object(), unfinished([]))
     assert isinstance(step, mode_steps.Step)
 

@@ -1,20 +1,23 @@
 """working_memory.* under the Postgres authority, against Postgres, on a database of the
 test's own (LOOM_PG_DSN): a write reads back field by field, concurrent appends keep every
 piece, a write queued behind a delete starts the block again, a write updates its row in
-place (HOT), the run and session reads use their indexes, and an erasure page refuses the
-scope's writes and deletes its blocks in pages (server/memory/store/pg_working_memory.py,
-server/erasure/store/steps_pg.py)."""
+place (HOT), the run and session reads use their indexes, an erasure page refuses the
+scope's writes and deletes its blocks in pages, and the first boot's copy inserts its rows
+and resumes from a key holding a NUL (server/memory/store/pg_working_memory.py,
+server/erasure/store/steps_pg.py, server/memory/app/working_memory_boot.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import boot_copies, mode_steps, pg
+from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
 from server.erasure.store.consent import current_policy
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -24,6 +27,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemorySetInput,
 )
 from server.memory.app import working_memory as wm
+from server.memory.app import working_memory_boot
 from server.memory.store import pg_working_memory
 from server.memory.store.refusals import RefusalLocked
 from server.settings import settings
@@ -154,16 +158,15 @@ async def _plan(sql: str, args: list[Any]) -> str:
 async def test_the_run_and_session_reads_use_their_indexes(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Ten thousand users' notes outside any session and run, beside one session's blocks.
+    # Ten thousand users' notes outside any session and run, beside one run's blocks.
     async with pg.transaction() as conn:
         await conn.execute(
             "INSERT INTO loom.working_memory SELECT 'o', 'n', 'a', 'user-' || i, '-', '-', "
             "'notes', 'x', 100, now(), now(), i FROM generate_series(1, 10000) AS i"
         )
         await conn.execute(
-            "INSERT INTO loom.working_memory SELECT 'o', 'n', 'a', 'u', 's', run, "
-            "'k' || i, 'x', 100, now(), now(), i "
-            "FROM generate_series(1, 20) AS i, unnest(ARRAY['-', 'r']) AS run"
+            "INSERT INTO loom.working_memory SELECT 'o', 'n', 'a', 'u', 's', 'r', "
+            "'k' || i, 'x', 100, now(), now(), i FROM generate_series(1, 20) AS i"
         )
         await conn.execute("ANALYZE loom.working_memory")
     reads: list[tuple[str, list[Any]]] = []
@@ -174,13 +177,17 @@ async def test_the_run_and_session_reads_use_their_indexes(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", recorded)
+    # Session '-' naming a user and no agent, as memory.search and context.pack read it.
     session = await pg_working_memory.session_blocks(
-        "o", "n", "s", agent="a", user_id="u", scope=WHOLE_NAMESPACE, limit=20
+        "o", "n", "-", agent="", user_id="user-5", scope=WHOLE_NAMESPACE, limit=20
     )
     run = await pg_working_memory.run_blocks("o", "n", "r", scope=WHOLE_NAMESPACE, limit=20)
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert len(session) == len(run) == 20
-    assert "working_memory_by_session" in await _plan(*reads[0])
+    assert len(session) == 1 and len(run) == 20
+    plan = await _plan(*reads[0])
+    assert "working_memory_by_session" in plan
+    (cond,) = [line for line in plan.splitlines() if "Index Cond" in line]
+    assert "user_id" in cond
     assert "working_memory_by_run" in await _plan(*reads[1])
 
 
@@ -219,3 +226,78 @@ async def test_the_erasure_steps_delete_their_scope_in_pages(
         "SELECT namespace, user_id FROM loom.working_memory ORDER BY namespace, user_id"
     )
     assert [tuple(r) for r in left] == [("kept", "v")] * 3
+
+
+async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 2, 3, 4, 5)
+    walked = [
+        {
+            **IDENTITY,
+            "block_key": "notes",
+            "content": "text",
+            "char_limit": 100,
+            "created_at": at,
+            "updated_at": at + timedelta(seconds=1),
+            "version": 7,
+        },
+        {
+            **IDENTITY,
+            "block_key": "zero",
+            "content": "a\x00b",
+            "char_limit": 0,
+            "created_at": at,
+            "updated_at": at,
+            "version": 0,
+        },
+    ]
+    cursor = json.dumps([*IDENTITY.values(), "nul\x00key"])
+    afters: list[Any] = []
+
+    async def walk(*args: Any, **_: Any) -> tuple[list[dict[str, Any]], str | None]:
+        afters.append(args[4])
+        if len(afters) == 1:
+            return walked, cursor
+        if len(afters) == 2:
+            raise ConnectionError("stopped")
+        return [], None
+
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    with pytest.raises(ConnectionError):
+        await mode_steps.run_once(
+            "working_memory_copy", working_memory_boot.mode_step(None, unfinished([]))
+        )
+    step = working_memory_boot.mode_step(None, unfinished([]))
+    assert await mode_steps.run_once("working_memory_copy", step) == 0
+    # The cursor went into the step's jsonb record and came back as it was.
+    assert afters == [None, cursor, cursor]
+
+    rows = await pg.fetch("SELECT * FROM loom.working_memory ORDER BY block_key")
+    utc = at.replace(tzinfo=UTC)
+    assert [dict(r) for r in rows] == [
+        {
+            **IDENTITY,
+            "block_key": "notes",
+            "content": "text",
+            "char_limit": 100,
+            "created_at": utc,
+            "updated_at": utc + timedelta(seconds=1),
+            "version": 7,
+        },
+        {
+            **IDENTITY,
+            "block_key": "zero",
+            "content": "a\ufffdb",
+            "char_limit": 4096,
+            "created_at": utc,
+            "updated_at": utc,
+            "version": 1,
+        },
+    ]
+    # Copied at version 1, the block reads as stored, not as the write's placeholder.
+    await wm.handle_working_memory_append(
+        WorkingMemoryAppendInput(**IDENTITY, block_key="zero", addition="more")
+    )
+    got = await wm.handle_working_memory_get(WorkingMemoryGetInput(**IDENTITY, block_key="zero"))
+    assert got.content == "a\ufffdb\nmore"

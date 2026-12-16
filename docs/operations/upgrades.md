@@ -808,19 +808,19 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
 1. While the old build serves, run steps 1 and 2 of the
    [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
-   unfinished erasures whose scope is a namespace list or a session:
+   unfinished erasures whose scope is a namespace list or of another type:
 
    ```sql
    SELECT org, id, scope_type, scope_value
    FROM loom.erasure_ledger
-   WHERE completed_at IS NULL AND scope_type NOT IN ('user_id', 'namespace')
+   WHERE completed_at IS NULL AND scope_type NOT IN ('user_id', 'namespace', 'session')
    ```
 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
-   `namespaces` array, and a `session` value an object of `namespace` and `session_id`. The
-   new build's first boot does not copy the working-memory blocks while an unfinished row
-   holds another scope type or a value that does not read so, and its log names the row's
-   org: correct the row's scope before step 3.
+   `namespaces` array. While an unfinished row holds another scope type or a value that
+   does not read so, the new build's first boot stops before it copies the working-memory
+   blocks, its log naming the row's org, and nothing serves until the row is corrected:
+   correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

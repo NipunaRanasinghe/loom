@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Callable
 from html import escape
 from typing import Any
 
@@ -177,11 +176,6 @@ def _lease_name(input: Any) -> str:
     return "working_memory/" + hashlib.sha256(encoded).hexdigest() + "/0"
 
 
-# The new content and char_limit from the live head (None for a missing or deleted
-# block). It raises to write nothing.
-Change = Callable[[dict[str, Any] | None], tuple[str, int]]
-
-
 class _NoBlock(Exception):
     """Raised by `delete`'s change when the block has no live head."""
 
@@ -190,7 +184,9 @@ class _NoBlock(Exception):
 _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block before resending"
 
 
-async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -> dict[str, Any]:
+async def _write_block(
+    input: Any, change: pg_working_memory.Change, *, tombstone: bool = False
+) -> dict[str, Any]:
     """Write one version row of the block from its live head, with the block's lease held
     from the read to the end of the insert, so concurrent writes to one block each build
     on the last. Returns the row written.
@@ -237,7 +233,9 @@ async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -
         raise
 
 
-async def _write_pg(input: Any, change: Change, *, delete: bool) -> dict[str, Any]:
+async def _write_pg(
+    input: Any, change: pg_working_memory.Change, *, delete: bool
+) -> dict[str, Any]:
     """The write under the Postgres authority: one transaction that locks the block's row
     from the read to the commit, with no lease and no ClickHouse statement
     (`pg_working_memory.write`). A failure before the commit wrote nothing, so the same
