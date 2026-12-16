@@ -1358,6 +1358,12 @@ async def delete_pg_document_catalog_by_user(
 _SOURCES = "loom.knowledge_sources"
 _PUSH = "loom.knowledge_source_push"
 _MIRRORS = "loom.knowledge_mirrors"
+_CRAWL = "credential_mode = 'crawl'"
+# A registry row a retirement still changes: active, or holding a credential.
+_UNRETIRED = (
+    f"(active OR credential_enc <> '' OR secret_enc <> '' OR ({_CRAWL} "
+    "AND (approval_enc <> '' OR registrant_subject <> '')))"
+)
 
 
 async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1368,17 +1374,14 @@ async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str
     names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
-    crawl = "credential_mode = 'crawl'"
-    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+    async with pg.transaction() as conn:
         status = await conn.execute(
             f"UPDATE {_SOURCES} SET active = false, credential_enc = '', secret_enc = '', "
-            f"approval_enc = CASE WHEN {crawl} THEN '' ELSE approval_enc END, "
-            f"registrant_subject = CASE WHEN {crawl} THEN '' ELSE registrant_subject END, "
-            f"options_json = CASE WHEN {crawl} THEN '{{}}' ELSE options_json END, "
+            f"approval_enc = CASE WHEN {_CRAWL} THEN '' ELSE approval_enc END, "
+            f"registrant_subject = CASE WHEN {_CRAWL} THEN '' ELSE registrant_subject END, "
+            f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' ELSE options_json END, "
             "updated_at = now(), version = version + 1 "
-            "WHERE org = $1 AND namespace = ANY($2::text[]) "
-            f"AND (active OR credential_enc <> '' OR secret_enc <> '' OR ({crawl} "
-            "AND (approval_enc <> '' OR registrant_subject <> '')))",
+            f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {_UNRETIRED}",
             org,
             names,
         )
@@ -2820,9 +2823,13 @@ _NOT_A_COPY = (
     " AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
     "AND (r.namespace, r.seq) = (t.namespace, t.seq) AND r.committed_at <= $3)"
 )
-# The PG_NO_MEMORY_CONTENT tables a namespace step rewrites, with that step, whose later
-# writes count as a census row's do.
-_STEP_ONLY = {_SOURCES: "pg_knowledge_sources.retire", _MIRRORS: "pg_knowledge_mirrors.forget"}
+# The PG_NO_MEMORY_CONTENT tables a namespace step rewrites, with that step and the rows it
+# changes, whose later writes count as a census row's do: a source retired or a mirror
+# forgotten since is one a replay leaves as it is.
+_STEP_ONLY = {
+    _SOURCES: ("pg_knowledge_sources.retire", _UNRETIRED),
+    _MIRRORS: ("pg_knowledge_mirrors.forget", "NOT deleted"),
+}
 
 
 async def pg_written_after(
@@ -2854,9 +2861,10 @@ async def pg_written_after(
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
     counted, by_actor = [], []
     for table, at in _WRITE_TIMES.items():
-        step = census.get(f"pg:{table}")
-        if scope_type == "namespace":
-            step = step or _STEP_ONLY.get(table)
+        step, changed = census.get(f"pg:{table}"), ""
+        if scope_type == "namespace" and step is None and table in _STEP_ONLY:
+            step, acted_on = _STEP_ONLY[table]
+            changed = f" AND {acted_on}"
         if step not in steps or table in skip:
             continue
         if scope_type != "namespace" and table in _BY_ACTOR:
@@ -2866,7 +2874,7 @@ async def pg_written_after(
             )
         else:
             counted.append(
-                f"(SELECT count(*) FROM {table} t WHERE org = $1 AND {pred} AND {at} > $3"
+                f"(SELECT count(*) FROM {table} t WHERE org = $1 AND {pred} AND {at} > $3{changed}"
                 + (_NOT_A_COPY if table == "loom.memory_journal" else "")
                 + ")"
             )

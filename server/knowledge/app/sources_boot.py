@@ -7,7 +7,14 @@ are Postgres rows (`server/knowledge/store/pg_sources.py`, `pg_source_push.py`,
 `pg_mirrors.py`). Each step walks its ClickHouse table in key order and writes each key's
 newest row to Postgres, retired sources and forgotten mirrors included: a retired name
 still holds its source id, and a forgotten mirror its name, until the namespace's erasure.
-A row holding text Postgres cannot store is left in ClickHouse and counted in the log.
+A row holding text Postgres cannot store is left in ClickHouse and counted in the log. A
+copied mirror keeps its ClickHouse version's time as its `written_at`, so a restore's
+replay does not count it as written after an erasure.
+
+Each step copies the rows of an unfinished erasure's scope too, an abandoned one's
+included: a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
+`pg_knowledge_mirrors.forget` reach them in Postgres, so a copy that left them out would
+free a name that saga has not retired yet.
 
 None clears anything. Under the Postgres authority no request reads the copied rows
 again; the erasure steps still retire, delete or forget them there, and a Postgres restore
@@ -20,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import mode_steps, pg
@@ -32,12 +40,7 @@ log = logging.getLogger("loom.knowledge.sources_boot")
 _PAGE = 1000  # not a setting: a one-time copy's page
 
 
-def _unused(unfinished: Unfinished) -> None:
-    """Each step copies the rows of an unfinished erasure's scope too, an abandoned one's
-    included: a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
-    `pg_knowledge_mirrors.forget` reach them in Postgres, so a copy that left them out
-    would free a name that saga has not retired yet."""
-    del unfinished
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _step(
@@ -77,13 +80,23 @@ async def _copy_push(conn: Any, rows: list[dict[str, Any]]) -> int:
 
 
 async def _copy_mirrors(conn: Any, rows: list[dict[str, Any]]) -> int:
-    found = [(r["org"], r["namespace"], r["mirror"], bool(r["deleted"])) for r in rows]
+    # A mirror's version is its write time in nanoseconds since the epoch.
+    found = [
+        (
+            r["org"],
+            r["namespace"],
+            r["mirror"],
+            bool(r["deleted"]),
+            _EPOCH + timedelta(microseconds=int(r["version"]) // 1000),
+        )
+        for r in rows
+    ]
     return await pg_mirrors.copy(conn, found)
 
 
 def sources_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_sources`: each source name's newest registry row."""
-    _unused(unfinished)
+    del unfinished  # copied too: see the module's docstring
     return _step(
         "document sources", registry_copies.SOURCES, pg_sources.storable, pg_sources.copy, ch
     )
@@ -91,7 +104,7 @@ def sources_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
 def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_source_push`: each source's newest push setup."""
-    _unused(unfinished)
+    del unfinished  # copied too: see the module's docstring
     columns = (*pg_source_push.COLUMNS, "source_class")
     return _step(
         "source push setups",
@@ -104,7 +117,7 @@ def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
 def mirrors_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_mirrors`: each mirror's newest row, live or forgotten."""
-    _unused(unfinished)
+    del unfinished  # copied too: see the module's docstring
     return _step(
         "mirrors",
         registry_copies.MIRRORS,

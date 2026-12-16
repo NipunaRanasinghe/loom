@@ -41,7 +41,7 @@ PUSH = Table(
     "source_id",
     ", ".join((*pg_source_push.COLUMNS, "source_class", "updated_at")),
 )
-MIRRORS = Table("loom.knowledge_mirrors", "mirror", "org, namespace, mirror, deleted")
+MIRRORS = Table("loom.knowledge_mirrors", "mirror", "org, namespace, mirror, deleted, version")
 
 
 async def page(table: Table, after: Key, limit: int, *, ch: _CHClient | None = None) -> CopyPage:

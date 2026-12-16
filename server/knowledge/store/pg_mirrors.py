@@ -6,6 +6,7 @@ binding text Postgres cannot store answers as for no row; a write refuses it wit
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
@@ -51,14 +52,14 @@ async def write(org: str, mirrors: Mapping[str, str], *, deleted: bool) -> None:
     )
 
 
-async def copy(conn: Any, found: Sequence[tuple[str, str, str, bool]]) -> int:
-    """Rows (org, namespace, mirror, deleted) Postgres does not hold yet."""
+async def copy(conn: Any, found: Sequence[tuple[str, str, str, bool, datetime]]) -> int:
+    """Rows (org, namespace, mirror, deleted, written_at) Postgres does not hold yet."""
     if not found:
         return 0
     columns = [list(c) for c in zip(*found, strict=True)]
     inserted = await conn.fetch(
-        f"INSERT INTO {TABLE} (org, namespace, mirror, deleted) SELECT * FROM unnest("
-        "$1::text[], $2::text[], $3::text[], $4::boolean[]) "
+        f"INSERT INTO {TABLE} (org, namespace, mirror, deleted, written_at) SELECT * FROM "
+        "unnest($1::text[], $2::text[], $3::text[], $4::boolean[], $5::timestamptz[]) "
         "ON CONFLICT (org, namespace, mirror) DO NOTHING RETURNING 1",
         *columns,
     )

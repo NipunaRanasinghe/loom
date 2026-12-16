@@ -42,8 +42,19 @@ MIRROR = "acl-" + "0" * 24
 # The calls with nothing to read in Postgres: the in-use probe's ClickHouse tables, and the
 # sources changed since a restore point when ClickHouse wrote no sync row since.
 NO_POSTGRES_READ = {"namespace_in_use", "sources_changed_since"}
-# The calls that also delete, count or reseal the rows the first boot left in ClickHouse.
+# The calls that also list, delete, count or reseal the rows the first boot left in
+# ClickHouse: an owner's deletion and a restore's cleanup reach every one of them.
 FROZEN_LEGS = {
+    "connected_owner_namespaces",
+    "worker_owner_namespaces",
+    "worker_owner_namespaces_before",
+    "worker_owner_sources",
+    "worker_restore_inventory",
+    "worker_account_sources",
+    "worker_history_owners",
+    "worker_history_owners_org",
+    "connected_history",
+    "connected_history_owner",
     "erase_connected_owner",
     "erase_worker_owner",
     "erase_worker_accounts",
@@ -214,8 +225,10 @@ def _run(step: mode_steps.Step) -> tuple[list[Any], Any]:
 def test_the_copy_walks_from_its_cursor_and_leaves_what_postgres_cannot_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    good = {"org": ORG, "namespace": NS, "mirror": "acl-1", "deleted": False}
-    bad = {"org": ORG, "namespace": "a\x00b", "mirror": "acl-2", "deleted": True}
+    at = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
+    version = int(at.timestamp()) * 10**9 + 123456789
+    good = {"org": ORG, "namespace": NS, "mirror": "acl-1", "deleted": False, "version": version}
+    bad = {"org": ORG, "namespace": "a\x00b", "mirror": "acl-2", "deleted": True, "version": 1}
     pages = {
         ("", "", ""): registry_copies.CopyPage([good], (ORG, NS, "acl-1")),
         (ORG, NS, "acl-1"): registry_copies.CopyPage([bad], None),
@@ -237,7 +250,8 @@ def test_the_copy_walks_from_its_cursor_and_leaves_what_postgres_cannot_store(
 
     inserted, last = _run(sources_boot.mirrors_step(object(), Unfinished()))
 
-    assert copied == [(ORG, NS, "acl-1", False)]
+    # The row keeps its ClickHouse version's time, to the microsecond.
+    assert copied == [(ORG, NS, "acl-1", False, at)]
     assert inserted == [1, 0]
     assert json.loads(last) == [ORG, NS, "acl-1"]
     assert [(name, after) for name, after, _ in read] == [
@@ -369,7 +383,7 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
     async def fence(*_: Any, **__: Any) -> AsyncIterator[Any]:
         yield lambda _uncertain: None
 
-    monkeypatch.setattr(steps_pg, "fenced", fence)
+    monkeypatch.setattr(steps_pg.lease_writes, "fenced", fence)
     monkeypatch.setattr(
         mutations, "current_saga", lambda: ("00000000-0000-4000-8000-000000000009", "step")
     )
@@ -389,12 +403,14 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
         steps_pg.pg_written_after(ORG, "namespace", [NS], datetime(2026, 1, 1, tzinfo=UTC), steps)
     )
     (count,) = [sql for _, sql, _ in fake_pg.calls]
-    for table, at in (
-        ("loom.knowledge_sources", "updated_at"),
-        ("loom.knowledge_source_push", "updated_at"),
-        ("loom.knowledge_mirrors", "written_at"),
+    # A source retired or a mirror forgotten since is no write a replay would undo.
+    for table, at, changed in (
+        ("loom.knowledge_sources", "updated_at", f" AND {steps_pg._UNRETIRED}"),
+        ("loom.knowledge_source_push", "updated_at", ""),
+        ("loom.knowledge_mirrors", "written_at", " AND NOT deleted"),
     ):
-        assert f"FROM {table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in count
+        where = f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3{changed})"
+        assert f"FROM {table} {where}" in count
 
 
 def test_the_in_use_check_reads_the_three_tables_in_postgres(fake_pg: FakePG) -> None:
@@ -412,6 +428,99 @@ def test_the_residue_counts_add_the_postgres_rows_to_the_frozen_ones(fake_pg: Fa
     assert asyncio.run(census.worker_account_residue(ORG, ["c1"], ch=ch)) == 3
     (_, sql, args) = fake_pg.calls[1]
     assert "floor(extract(epoch FROM created_at)) < $3" in sql and args == (ORG, "sub", 5)
+
+
+def test_the_listings_join_the_frozen_rows_to_the_postgres_ones(fake_pg: FakePG) -> None:
+    """The copy kept each name's newest row alone, so the frozen ClickHouse rows may name
+    an owner, a binding or an account Postgres no longer holds: each listing an owner's
+    deletion or a restore's cleanup reads takes both stores' rows, each once."""
+    row = {
+        "org": ORG,
+        "namespace": NS,
+        "name": "docs",
+        "source_id": ch_path.SOURCE.source_id,
+        "source_kind": "gdrive",
+        "owner_subject": "sub",
+        "connection_id": "c1",
+    }
+    fake_pg.on("WHERE credential_mode = 'connected'", [row])
+    fake_pg.on(
+        "GROUP BY org, connection_id", [{"org": ORG, "connection_id": "c1", "unreadable": 1}]
+    )
+    fake_pg.on("SELECT DISTINCT org, owner_subject", [{"org": ORG, "owner_subject": "b"}])
+    fake_pg.on("SELECT DISTINCT namespace", [{"namespace": NS}])
+    ch = (
+        RecordingCH()
+        .on("connection_id FROM loom.knowledge_sources", [row, {**row, "name": "old"}])
+        .on(
+            "GROUP BY org, connection_id",
+            [
+                {"org": ORG, "connection_id": "c1", "unreadable": 1},
+                {"org": ORG, "connection_id": "c2", "unreadable": 0},
+            ],
+        )
+        .on("SELECT DISTINCT org, owner_subject", [{"org": ORG, "owner_subject": "a"}])
+        .on("SELECT DISTINCT namespace", [{"namespace": "old"}, {"namespace": NS}])
+    )
+
+    history = asyncio.run(sources.connected_history(ch=ch))
+    assert [s.name for s in history] == ["docs", "old"]
+    # A row both stores hold counts in each.
+    assert asyncio.run(sources.worker_restore_inventory(ch=ch)) == [(ORG, "c1", 2), (ORG, "c2", 0)]
+    assert asyncio.run(sources.worker_history_owners(ch=ch)) == [(ORG, "a"), (ORG, "b")]
+    assert asyncio.run(sources.worker_owner_namespaces(ORG, "sub", before=None, ch=ch)) == [
+        "old",
+        NS,
+    ]
+    assert asyncio.run(sources.connected_owner_namespaces(ORG, "sub", "gdrive", ch=ch)) == [
+        "old",
+        NS,
+    ]
+
+
+def test_an_owner_s_deletion_reaches_a_frozen_row_postgres_does_not_tie_to_them(
+    fake_pg: FakePG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres holds the owner's worker rows in one namespace, and ClickHouse a frozen row
+    of theirs in another, an older binding the copy did not keep: both namespaces are
+    deleted under their leases, so the residue, which counts the frozen rows, ends at 0
+    and the deletion ends instead of asking for a retry it can never clear."""
+    from server.knowledge.app import connected_accounts
+    from server.knowledge.app import sources as source_ops
+
+    fake_pg.on("SELECT DISTINCT namespace", [{"namespace": NS}])
+    ch = RecordingCH()
+
+    def frozen_left(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        erased = {s.params["ns"] for s in ch.calls if s.kind == "execute"}
+        return [{"n": 0 if "old" in erased else 1}]
+
+    (
+        ch.on("SELECT DISTINCT namespace", [{"namespace": "old"}])
+        .on("SELECT DISTINCT name", [{"name": "docs", "source_id": ch_path.SOURCE.source_id}])
+        .on("count() AS n", frozen_left)
+        .install(monkeypatch)
+    )
+    leased: list[str] = []
+    queued: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str) -> AsyncIterator[None]:
+        leased.append(namespace)
+        yield
+
+    async def queue(src: Any) -> bool:
+        queued.append(src.namespace)
+        return True
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "_queue_retirement", queue)
+
+    asyncio.run(connected_accounts.erase_worker_sources(ORG, "sub", None))
+
+    assert leased == queued == ["old", NS]
+    assert [s.params["ns"] for s in ch.calls if s.kind == "execute"] == ["old", NS]
+    assert [args[2] for _, sql, args in fake_pg.calls if sql.startswith("DELETE")] == ["old", NS]
 
 
 def test_an_export_reads_the_registry_in_postgres(

@@ -18,7 +18,10 @@ rewrites the row that holds the credential.
 In Postgres mode the registry is the Postgres table of `pg_sources`, one row a name, which
 every function here reads and writes in its place. ClickHouse keeps the rows the first
 boot copied (`server/knowledge/app/sources_boot.py`), frozen: only the erasure steps, the
-owner deletions here and `loom secrets reseal` still reach them.
+owner deletions here and `loom secrets reseal` still reach them. The listings an owner's
+deletion or a restore's cleanup works from read both stores: the copy kept each name's
+newest row alone, so a frozen row Postgres no longer ties to its owner (an older binding,
+a row the copy left as unstorable) is found, deleted and counted like the rest.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -34,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
@@ -575,22 +579,22 @@ async def active_count(
 async def connected_owner_namespaces(
     org: str, subject: str, kind: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """Include historical bindings hidden by a newer source of a different owner."""
+    """Include historical bindings hidden by a newer source of a different owner. In
+    Postgres mode with the frozen ClickHouse rows' namespaces (the module docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
-    if pg.enabled():
-        names = await pg_sources.connected_owner_namespaces(org, subject, kind, limit=maximum + 1)
-        if len(names) > maximum:
-            raise RuntimeError("connected_source_owner_bound")
-        return names
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {TABLE} "
         "WHERE org = {org:String} AND owner_subject = {owner:String} "
         f"AND {NATIVE_ACCOUNT_BINDING} ORDER BY namespace LIMIT {{limit:UInt64}}",
         params={"org": org, "owner": subject, "kind": kind, "limit": maximum + 1},
     )
-    if len(rows) > maximum:
+    names = [str(row["namespace"]) for row in rows]
+    if pg.enabled():
+        held = await pg_sources.connected_owner_namespaces(org, subject, kind, limit=maximum + 1)
+        names = sorted({*names, *held})
+    if len(names) > maximum:
         raise RuntimeError("connected_source_owner_bound")
-    return [str(row["namespace"]) for row in rows]
+    return names
 
 
 async def erase_connected_owner(
@@ -613,49 +617,50 @@ async def worker_owner_namespaces(
     org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces holding a raw worker row `worker_owner_rows(before)` matches,
-    read with sequential consistency so a row written on another replica is found."""
+    read with sequential consistency so a row written on another replica is found. In
+    Postgres mode with the frozen ClickHouse rows' namespaces (the module docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
-    if pg.enabled():
-        names = await pg_sources.worker_owner_namespaces(
-            org, subject, before=before, limit=maximum + 1
-        )
-        if len(names) > maximum:
-            raise RuntimeError("worker_source_owner_bound")
-        return names
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT DISTINCT namespace FROM {TABLE} WHERE {worker_owner_rows(before)} "
             "ORDER BY namespace LIMIT {limit:UInt64}",
             params={"org": org, "owner": subject, "before": before, "limit": maximum + 1},
         )
-    if len(rows) > maximum:
+    names = [str(row["namespace"]) for row in rows]
+    if pg.enabled():
+        held = await pg_sources.worker_owner_namespaces(
+            org, subject, before=before, limit=maximum + 1
+        )
+        names = sorted({*names, *held})
+    if len(names) > maximum:
         raise RuntimeError("worker_source_owner_bound")
-    return [str(row["namespace"]) for row in rows]
+    return names
 
 
 async def worker_owner_sources(
     org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
     """Each distinct registration, by name and id, among the namespace's raw worker rows
-    `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
+    `worker_owner_rows(before)` matches: what retirement needs to find its copies. In
+    Postgres mode with the frozen ClickHouse rows' (the module docstring)."""
+    rows = await _worker_owner_sources(org, namespace, subject, before, ch)
+    pairs = [(str(row["name"]), str(row["source_id"])) for row in rows]
     if pg.enabled():
-        pairs = await pg_sources.worker_owner_sources(org, namespace, subject, before=before)
-        rows = [{"name": name, "source_id": source_id} for name, source_id in pairs]
-    else:
-        rows = await _worker_owner_sources(org, namespace, subject, before, ch)
+        held = await pg_sources.worker_owner_sources(org, namespace, subject, before=before)
+        pairs = sorted({*pairs, *held})
     return [
         KnowledgeSource(
             org=org,
             namespace=namespace,
-            name=str(row["name"]),
+            name=name,
             kind="mcp",
-            source_id=str(row["source_id"]),
+            source_id=source_id,
             access=MIRRORED_ACCESS,
             credential_mode="worker",
             owner_subject=subject,
             active=False,
         )
-        for row in rows
+        for name, source_id in pairs
     ]
 
 
@@ -1074,10 +1079,13 @@ async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None
         "AND (active OR credential_enc != '' OR secret_enc != '' OR approval_enc != '')",
         params={"org": org, "names": namespaces},
     )
+    written = []
     for row in rows:
         src = retired(_source(row), bool(row.get("pending_delete")))
-        await client.insert(TABLE, [_row(src, _raw_columns(src))])
-    return len(rows)
+        written.append(_row(src, _raw_columns(src)))
+    if written:
+        await client.insert(TABLE, written)
+    return len(written)
 
 
 async def read_states(
@@ -1501,6 +1509,10 @@ async def failing_sources(
 async def _pg_failing_sources(
     org: str, sample: int, scope: str, scope_params: dict[str, Any], ch: _CHClient | None
 ) -> tuple[int, list[dict[str, str]]]:
+    # The Postgres statement spells `collection_clause`'s scope again from its two
+    # parameters; any other scope refuses rather than reading past it.
+    if scope and scope_params.keys() != {"col_prefix", "col_readable"}:
+        raise ValueError("failing_sources takes collection_clause's scope alone")
     await pg_cursors.require_done(SYNC_STATE_COPY)
     if pg.unstorable(org):
         return 0, []
@@ -2200,15 +2212,19 @@ async def worker_restore_inventory(*, ch: _CHClient | None = None) -> list[tuple
     (`WORKER_RESTORE_ROWS`), with the number of its raw rows no worker account can vouch
     for (`WORKER_UNVERIFIABLE`). Read without FINAL and with sequential consistency, so
     a version a merge has not replaced and a row another replica wrote count; a larger
-    set than the registry scan bound refuses rather than truncates."""
+    set than the registry scan bound refuses rather than truncates. In Postgres mode the
+    frozen ClickHouse rows count with the Postgres ones (the module docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    rows = await _worker_restore_inventory(maximum, ch)
+    found = [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
     if pg.enabled():
-        rows = await pg_sources.worker_restore_inventory(limit=maximum + 1)
-    else:
-        rows = await _worker_restore_inventory(maximum, ch)
-    if len(rows) > maximum:
+        counts: dict[tuple[str, str], int] = defaultdict(int)
+        for row in [*rows, *await pg_sources.worker_restore_inventory(limit=maximum + 1)]:
+            counts[str(row["org"]), str(row["connection_id"])] += int(row["unreadable"])
+        found = [(org, connection, n) for (org, connection), n in sorted(counts.items())]
+    if len(found) > maximum:
         raise RestoreRefused(_WORKER_RESTORE_BOUND)
-    return [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
+    return found
 
 
 async def _worker_restore_inventory(maximum: int, ch: _CHClient | None) -> list[dict[str, Any]]:
@@ -2226,14 +2242,16 @@ async def worker_account_sources(
 ) -> list[KnowledgeSource]:
     """Each distinct registration, by namespace, name and id, among the org's raw worker
     rows bound to `connections` (`WORKER_ACCOUNT_ROWS`): what a restore removes, and what
-    retirement needs to find its copies. Past the registry scan bound it refuses."""
+    retirement needs to find its copies. Past the registry scan bound it refuses. In
+    Postgres mode the Postgres rows' first, then the frozen ClickHouse rows' (the module
+    docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
     found: dict[tuple[str, str, str], KnowledgeSource] = {}
     if pg.enabled():
         keys = await pg_sources.worker_account_sources(org, connections, limit=maximum + 1)
         if len(keys) > maximum:
             raise RestoreRefused(_WORKER_RESTORE_BOUND)
-        return [_account_source(org, *key) for key in keys]
+        found = {key: _account_source(org, *key) for key in keys}
     with sequential_reads():
         for part in ch_params.chunks(list(connections)):
             rows = await (ch or _default_client()).query_all(
@@ -2291,13 +2309,9 @@ async def worker_history_owners(
 ) -> list[tuple[str, str]]:
     """Every (org, owner_subject) that owns a worker-marked row in any namespace, read
     without FINAL, so an older version a merge has not yet replaced counts too; a larger
-    set than the registry scan bound refuses rather than truncates."""
+    set than the registry scan bound refuses rather than truncates. In Postgres mode with
+    the owners of the frozen ClickHouse rows (the module docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
-    if pg.enabled():
-        owners = await pg_sources.worker_history_owners(org=org, limit=maximum + 1)
-        if len(owners) > maximum:
-            raise RuntimeError("worker_source_owner_bound")
-        return owners
     where = WORKER_HISTORY
     params: dict[str, Any] = {"limit": maximum + 1}
     if org is not None:
@@ -2309,21 +2323,27 @@ async def worker_history_owners(
             "AND owner_subject != '' ORDER BY org, owner_subject LIMIT {limit:UInt64}",
             params=params,
         )
-    if len(rows) > maximum:
+    owners = [(str(row["org"]), str(row["owner_subject"])) for row in rows]
+    if pg.enabled():
+        held = await pg_sources.worker_history_owners(org=org, limit=maximum + 1)
+        owners = sorted({*owners, *held})
+    if len(owners) > maximum:
         raise RuntimeError("worker_source_owner_bound")
-    return [(str(row["org"]), str(row["owner_subject"])) for row in rows]
+    return owners
 
 
 async def connected_history(
     *, owner: tuple[str, str, str] | None = None, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
     """Metadata of every historical native connected source id, including replaced
-    names; worker-marked rows are left out."""
+    names; worker-marked rows are left out. In Postgres mode with the frozen ClickHouse
+    rows' (the module docstring)."""
     maximum = settings.knowledge_connected_registry_scan_limit
+    rows = await _connected_history(owner, maximum, ch)
     if pg.enabled():
-        rows = await pg_sources.connected_history(owner=owner or None, limit=maximum + 1)
-    else:
-        rows = await _connected_history(owner, maximum, ch)
+        held = await pg_sources.connected_history(owner=owner or None, limit=maximum + 1)
+        both = {tuple(str(row[c]) for c in _HISTORY_ORDER): row for row in [*held, *rows]}
+        rows = [both[key] for key in sorted(both)]
     if len(rows) > maximum:
         raise RestoreRefused("connected_restore_inventory_bound")
     return [
@@ -2340,6 +2360,18 @@ async def connected_history(
         )
         for row in rows
     ]
+
+
+# A history row's columns in the order both stores sort them.
+_HISTORY_ORDER = (
+    "org",
+    "owner_subject",
+    "source_kind",
+    "namespace",
+    "name",
+    "source_id",
+    "connection_id",
+)
 
 
 async def _connected_history(

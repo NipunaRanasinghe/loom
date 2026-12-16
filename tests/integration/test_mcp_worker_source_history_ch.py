@@ -19,7 +19,7 @@ from server.knowledge.app import connected_accounts
 from server.knowledge.app import sources as sources_app
 from server.knowledge.app.connected_accounts import account_lease
 from server.knowledge.app.sources import sources_lease
-from server.knowledge.domain.sources import mirror_synced, served
+from server.knowledge.domain.sources import mirror_synced, retired, served
 from server.knowledge.store import source_access, sources
 from tests.integration._resources import remove_worker_sources, unique_org, worker_history_orgs
 
@@ -303,7 +303,7 @@ async def test_owner_erasure_deletes_every_worker_row_of_the_owner(registry: Reg
     async with sources_lease(registry.org, NAMESPACE, ch=registry.ch):
         current = await sources.latest_source(registry.org, NAMESPACE, "active", ch=registry.ch)
         assert current is not None
-        await sources.insert_source(sources_app._retired(current, False), ch=registry.ch)
+        await sources.insert_source(retired(current, False), ch=registry.ch)
     native = await registry.raw("native")
     org = registry.org
     assert await sources.worker_owner_namespaces(org, OWNER, before=None, ch=registry.ch) == [
@@ -312,7 +312,7 @@ async def test_owner_erasure_deletes_every_worker_row_of_the_owner(registry: Reg
         NAMESPACE,
     ]
 
-    await connected_accounts._erase_worker_sources(org, OWNER, None)
+    await connected_accounts.erase_worker_sources(org, OWNER, None)
     assert await census.worker_source_residue(org, OWNER, before=None, ch=registry.ch) == 0
     for name, namespace in (
         ("active", NAMESPACE),
@@ -335,7 +335,7 @@ async def test_owner_erasure_keeps_a_worker_source_registered_since_the_cutoff(
     org = registry.org
     assert await census.worker_source_residue(org, OWNER, before=before, ch=registry.ch) == 1
 
-    await connected_accounts._erase_worker_sources(org, OWNER, before)
+    await connected_accounts.erase_worker_sources(org, OWNER, before)
     assert await registry.raw("before") is None
     assert await registry.raw("since") is not None
     assert await census.worker_source_residue(org, OWNER, before=None, ch=registry.ch) == 1

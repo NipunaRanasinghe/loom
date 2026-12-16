@@ -515,7 +515,9 @@ source answers `SOURCE_EXISTS` from the write itself, whatever the checks before
 The namespace erasure retires the Postgres rows first
 (`pg_knowledge_sources.retire`), then `knowledge_sources.retire` retires the rows the copy
 left in ClickHouse. `loom secrets reseal` writes a Postgres row only while it still holds
-the value read, and reseals the rows left in ClickHouse as above.
+the value read, and reseals the rows left in ClickHouse as above. An owner's deletion and
+a restore's cleanup list the owner's rows in both stores, so a row the copy left in
+ClickHouse alone, such as an older binding of a name, is deleted with the rest.
 
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no

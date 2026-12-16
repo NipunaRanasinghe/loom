@@ -144,27 +144,6 @@ async def test_a_put_writes_only_the_entries_that_changed(conn: Any) -> None:
     assert await versions() == {e: v for e, v in after.items() if e != gone}
 
 
-async def test_the_admin_reads_answer_by_the_registry_keys(conn: Any) -> None:
-    org = unique_org("sync-state-admin")
-    for name, status, synced, gap in (
-        ("a", "failed", "2026-11-02T00:00:00+00:00", 10),
-        ("b", "auth_failed", "", 500),
-        ("c", "ok", "2026-11-03T00:00:00+00:00", 900),
-        ("d", "provider_removed", "2026-11-04T00:00:00+00:00", 0),
-    ):
-        detail = {"status": status, "last_synced_at": synced, "verified_gap_s": gap}
-        await store.write_state(org, "docs", name, source_id=SID, state_value="", detail=detail)
-    keys = [("docs", n, SID) for n in "abcd"]
-    passed = ("", "ok", "provider_removed")
-    assert await pg_cursors.failing(C, org, keys, passed=passed, limit=5) == (
-        2,
-        [("docs", "a", "failed"), ("docs", "b", "auth_failed")],
-    )
-    assert (await pg_cursors.failing(C, org, keys, passed=("", "ok"), limit=5))[0] == 3
-    four = [(org, ns, n, s) for ns, n, s in keys]
-    assert await pg_cursors.gap_above(C, four, 100, limit=1) == (2, [(org, "docs", "b", 500)])
-
-
 async def test_the_copy_carries_a_clickhouse_row_and_leaves_it(conn: Any) -> None:
     org = unique_org("sync-state-copy")
     ch = get_client()

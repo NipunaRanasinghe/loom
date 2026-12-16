@@ -651,10 +651,10 @@ async def _erase_worker_owners(
 
             await revoke_for_owner(owner_org, owner, before=before, until=until)
             await worker_accounts.erase_subject(owner_org, owner, before=before)
-        await _erase_worker_sources(owner_org, owner, before)
+        await erase_worker_sources(owner_org, owner, before)
 
 
-async def _erase_worker_sources(org: str, owner: str, before: int | None) -> None:
+async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:
     """Delete the owner's worker source rows, active or not, in every namespace, each
     under its namespace's source lease after their copies are queued for retirement, then
     verify none is left anywhere."""

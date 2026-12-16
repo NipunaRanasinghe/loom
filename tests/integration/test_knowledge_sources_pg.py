@@ -225,11 +225,14 @@ async def test_the_first_boot_copies_each_key_s_newest_row(
         [{**push, "status": "pending", "version": 1}, {**push, "status": "active", "version": 2}],
         settings={"async_insert": 0},
     )
+    # A mirror's version is its write time in nanoseconds, which the copy keeps.
+    written = T0.replace(tzinfo=UTC)
+    mirror = {"org": org, "namespace": NS, "version": int(written.timestamp()) * 10**9}
     await ch.insert(
         "loom.knowledge_mirrors",
         [
-            {"org": org, "namespace": NS, "mirror": "acl-" + "2" * 24, "deleted": False},
-            {"org": org, "namespace": NS, "mirror": "acl-" + "3" * 24, "deleted": True},
+            {**mirror, "mirror": "acl-" + "2" * 24, "deleted": False},
+            {**mirror, "mirror": "acl-" + "3" * 24, "deleted": True},
         ],
         settings={"async_insert": 0},
     )
@@ -270,6 +273,12 @@ async def test_the_first_boot_copies_each_key_s_newest_row(
         "acl-" + "3" * 24: NS,
     }
     assert await mirrors.mirrors_of(org, [NS], live_only=True, ch=ch) == {"acl-" + "2" * 24: NS}
+    copied_at = await pg.fetchval(
+        "SELECT written_at FROM loom.knowledge_mirrors WHERE org = $1 AND mirror = $2",
+        org,
+        "acl-" + "2" * 24,
+    )
+    assert copied_at == written
     # Every ClickHouse row stays where the copy found it.
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 3
     assert await _ch_count(ch, "loom.knowledge_source_push", org) == 1
@@ -324,7 +333,8 @@ async def test_the_erasure_retires_deletes_and_forgets_the_rows(ch: Any) -> None
         params={"org": org},
     )
     assert frozen == {"active": False, "credential_enc": ""}
-    # Nothing written since the steps: a replay would change nothing.
+    # The steps' own writes are no later write: a replay would change nothing.
+    assert await steps_pg.pg_written_after(org, "namespace", [NS], since, steps) == 0
     assert await steps_pg.retire_pg_sources_by_namespace(org, NS) == 0
 
 
@@ -345,3 +355,98 @@ async def test_the_admin_reads_join_the_registry_and_the_sync_heads(ch: Any) -> 
     )
     failing, found = await sources.failing_sources(org, sample=3, scope="", scope_params={}, ch=ch)
     assert (failing, found) == (1, [{"namespace": NS, "name": "docs", "status": "failed"}])
+
+
+def _id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+async def _heads(org: str, rows: list[tuple[str, str, str, datetime | None, int | None]]) -> None:
+    """Sync heads (name, source id, status, last synced, verified gap) in `NS`."""
+    for name, source_id, status, synced, gap in rows:
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, status, "
+            "last_synced_at, verified_gap_s) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            source_id,
+            status,
+            synced,
+            gap,
+        )
+
+
+async def test_the_failing_sources_count_and_order_the_failed_heads_of_live_sources(
+    ch: Any,
+) -> None:
+    """A head counts when its source id is the registry row's and its status is not a
+    passed one; the sample takes the latest failures first, a head never synced last, and
+    the count is of all of them."""
+    org = unique_org("sources-pg")
+    at = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+    heads = [
+        ("a", "failed", at + timedelta(days=1)),
+        ("b", "ok", at + timedelta(days=2)),
+        ("c", "", at + timedelta(days=2)),
+        ("d", "provider_removed", at + timedelta(days=2)),
+        ("e", "auth_failed", at + timedelta(days=3)),
+        ("f", "failed", None),
+        ("g", "failed", at + timedelta(days=4)),
+    ]
+    for n, (name, _, _) in enumerate(heads, start=1):
+        await sources.insert_source(_source(org, name=name, source_id=_id(n)), ch=ch)
+    await _copied_sync_rows()
+    # "g"'s head was written for an earlier registration of the name.
+    await _heads(
+        org,
+        [
+            (name, _id(99) if name == "g" else _id(n), status, synced, None)
+            for n, (name, status, synced) in enumerate(heads, start=1)
+        ],
+    )
+
+    def failing(n: int) -> Any:
+        return sources.failing_sources(org, sample=n, scope="", scope_params={}, ch=ch)
+
+    assert await failing(2) == (
+        3,
+        [
+            {"namespace": NS, "name": "e", "status": "auth_failed"},
+            {"namespace": NS, "name": "a", "status": "failed"},
+        ],
+    )
+    count, sample = await failing(5)
+    assert count == 3 and [row["name"] for row in sample] == ["e", "a", "f"]
+
+
+async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:
+    """A head counts when its gap is above the bound and its source id is the active
+    assignment's; the rows come in org, namespace and name order, `limit` of them."""
+    org = unique_org("sources-pg")
+    gaps = {"a": 50, "b": 10, "c": 99, "d": 70}
+    for n, name in enumerate(gaps, start=1):
+        src = _source(org, name=name, source_id=_id(n), credential_enc="")
+        await pg_sources.upsert(
+            sources._row(src, sources._raw_columns(src))
+            | {"credential_mode": "worker", "worker_subject": "w"}
+        )
+    await _copied_sync_rows()
+    # "c"'s head was written for an earlier registration of the name.
+    await _heads(
+        org,
+        [
+            (name, _id(99) if name == "c" else _id(n), "ok", None, gap)
+            for n, (name, gap) in enumerate(gaps.items(), start=1)
+        ],
+    )
+
+    assert await sources.sources_with_gap_above(20, limit=1, ch=ch) == (
+        2,
+        [sources.GapSource(org, NS, "a", 50)],
+    )
+    found, rows = await sources.sources_with_gap_above(20, limit=5, ch=ch)
+    assert found == 2 and [row.name for row in rows] == ["a", "d"]
+    found, rows = await sources.sources_with_gap_above(70, limit=5, ch=ch)
+    assert found == 0 and rows == []

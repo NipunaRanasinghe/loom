@@ -53,7 +53,7 @@ def _no_worker_source_rows(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(accounts.source_store, "worker_history_owners", owners)
-    monkeypatch.setattr(accounts, "_erase_worker_sources", no_rows)
+    monkeypatch.setattr(accounts, "erase_worker_sources", no_rows)
 
 
 class _Rows:
@@ -606,7 +606,7 @@ def _one_worker_owner(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
-    monkeypatch.setattr(accounts, "_erase_worker_sources", erase_sources)
+    monkeypatch.setattr(accounts, "erase_worker_sources", erase_sources)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     return order
 

@@ -1191,7 +1191,7 @@ async def test_owner_erasure_queues_the_copies_before_the_rows_go(monkeypatch) -
     from server.erasure.app import connected_accounts as erasure_accounts
 
     monkeypatch.setattr(erasure_accounts, "require_worker_sources_erased", AsyncMock())
-    await connected_accounts._erase_worker_sources("org", "alice", 100)
+    await connected_accounts.erase_worker_sources("org", "alice", 100)
     assert events == [("lease", "team"), ("queue", str(_SOURCE)), ("erase", "team")]
 
 

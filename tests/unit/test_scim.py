@@ -1391,7 +1391,7 @@ def test_a_delete_erases_the_users_worker_sources(
     async def own_spelling(_org: str, subject: str) -> list[str]:
         return [subject]
 
-    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", erase_worker_sources)
+    monkeypatch.setattr(connected_accounts, "erase_worker_sources", erase_worker_sources)
     monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", own_spelling)
     world.accounts["lee@example.com"] = ["lee"]
     world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]

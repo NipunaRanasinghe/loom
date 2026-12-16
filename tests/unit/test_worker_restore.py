@@ -262,7 +262,7 @@ class _Directory:
         self.sources_erased: list[tuple[str, str, int | None]] = []
         monkeypatch.setattr(worker_accounts, "owner_identities", self.owners)
         monkeypatch.setattr(worker_accounts, "erase_subject", self.erase)
-        monkeypatch.setattr(accounts, "_erase_worker_sources", self.erase_sources)
+        monkeypatch.setattr(accounts, "erase_worker_sources", self.erase_sources)
         monkeypatch.setattr(aliases, "verified_spellings", self.verified)
         monkeypatch.setattr(scim, "deleted_subjects", self.named)
         monkeypatch.setattr(revocation, "cutoffs", self.revoked)

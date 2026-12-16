@@ -5,8 +5,8 @@ ClickHouse restore that is Postgres's account table: an account row stays, activ
 revoked, until an erasure deletes it, so a registration whose account is absent is
 removed again. After a Postgres restore it is the directory's deleted user and the
 revocations: a deleted owner's accounts, challenges, reader links and worker source rows
-are deleted again by the cutoff rule of the deletion. An assignment names no owner and is left as
-restored. No worker is asked for anything.
+are deleted again by the cutoff rule of the deletion. An assignment names no owner and is
+left as restored. No worker is asked for anything.
 
 The row of a link in flight (`link_until` set) is an account row to both: it answers as
 held, and it goes with a deleted owner's rows. No step completes or undoes a link: a
@@ -159,7 +159,7 @@ async def restore_all(
         for org, owner, before in owners:
             rows += await worker_accounts.erase_subject(org, owner, before=before)
             # The registry is a Postgres table too: the owner's worker sources came back.
-            await accounts._erase_worker_sources(org, owner, before)
+            await accounts.erase_worker_sources(org, owner, before)
         say(f"worker rows of deleted owners, deleted again: {rows} of {len(owners)} owners")
     else:
         found = namespaces = 0

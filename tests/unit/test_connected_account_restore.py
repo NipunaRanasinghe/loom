@@ -13,7 +13,7 @@ from server.code.app.index import repo_registry
 from server.core import leases
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
 from server.memory.app import code_link_cursors
 from server.memory.app import restore_reconcile as memory_restore
@@ -204,6 +204,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "reset_document_indexes", zero)
     monkeypatch.setattr(knowledge_restore, "publish_held", publish)
     monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", zero)
     monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
 
 
