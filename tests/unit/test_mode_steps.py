@@ -240,7 +240,9 @@ async def test_a_step_leaves_an_unfinished_sagas_scope_out_and_clears_it(
     source = _Source(rows, left_out)
     assert await _run(source) == 3
     assert db.copied == [1, 5, 6]
-    assert source.rows == []  # the clear took the rows left out with the rest
+    # This clear takes the left-out rows too, as one may where the saga reaches the table in
+    # Postgres alone (run_claims_copied).
+    assert source.rows == []
 
 
 def test_the_unfinished_scopes_of_the_ledger() -> None:

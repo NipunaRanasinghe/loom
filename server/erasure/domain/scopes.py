@@ -220,7 +220,9 @@ class Unfinished:
     saga resumed after it meets none it brought back. `orgs` holds the orgs of a
     namespace list that cannot be read or a scope type no build knows, which may reach
     any row of the org; `session_orgs` those of a session scope that cannot be read,
-    which may reach the rows of any session of the org, never a row outside one."""
+    which may reach the rows of any session of the org, never a row outside one. The
+    session scopes reach only a step that passes a row's session to `covers`, as
+    `run_claims_copied` does."""
 
     orgs: frozenset[str] = frozenset()
     namespaces: frozenset[tuple[str, str]] = frozenset()

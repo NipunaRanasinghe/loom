@@ -9,9 +9,10 @@ order: one owed, one of a user whose saga the erasure ledger has not completed a
 and one of a user a CLI saga erases. Two booting processes each take the step's lock,
 read the record, and copy from its cursor: a page is read from ClickHouse, then one
 transaction inserts it and advances the cursor; a page past the last row submits the
-clear, which empties the table, and then records the pass with the cursor cleared. A
-process holding the lock may stop once, which releases the lock and loses its page. The
-CLI saga checks the record, then deletes its user's rows in Postgres, then in ClickHouse.
+clear, which deletes every row but the unfinished saga's, left to that saga's ClickHouse
+step, and then records the pass with the cursor cleared. A process holding the lock may
+stop once, which releases the lock and loses its page. The CLI saga checks the record,
+then deletes its user's rows in Postgres, then in ClickHouse.
 
 Guarantees: no process serves before the pass is recorded; no page inserts a row of a
 user whose saga already ran its Postgres step, nor of a saga the ledger has not
@@ -103,7 +104,8 @@ def _record(s: State, variant: str | None) -> tuple[State, str | None]:
 
 
 def _clear(s: State) -> State:
-    return s._replace(ch=frozenset(), cleared=True)
+    # The unfinished saga's row is spared: that saga's ClickHouse step deletes it.
+    return s._replace(ch=s.ch & {UNFINISHED}, cleared=True)
 
 
 def _proc_steps(s: State, me: int, variant: str | None) -> list[tuple[State, str | None]]:

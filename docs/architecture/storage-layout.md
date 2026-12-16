@@ -1779,10 +1779,9 @@ A release whose upgrade is a full stop moves a table without a flip, by a one-ti
 of its first boot under the Postgres authority. Only such a release adds a step, since
 no process of the build before it then runs a saga beside the step. A step carries the
 rows still owed from the ClickHouse table into Postgres once, before the process serves:
-it copies them a page at a time, then empties the ClickHouse table unless the step keeps
-it, or carries them its own way, as the step for `delete_version_checks` below does
-(`run_once` in `server/core/mode_steps.py`, each step named in `MODE_STEPS` in
-`server/boot.py`).
+it copies them a page at a time, then clears the ClickHouse table or keeps it, or carries
+them its own way, as the step for `delete_version_checks` below does (`run_once` in
+`server/core/mode_steps.py`, each step named in `MODE_STEPS` in `server/boot.py`).
 `mode_step_passes` records each step: while it runs, the last key it committed, from
 which a boot cut short goes on; once it passed, its name and time, the key cleared in
 the same statement. A step runs under a session advisory lock on its name, so processes
@@ -1796,16 +1795,18 @@ most 1,000 stored rows, each read opening only the parts between its bounds
 (`server/core/boot_copies.py` says how). Once a page returns no key, the step submits
 its clear and only then records the pass: a boot stopped between the two submits the
 clear again. A copy leaves out the rows of each saga the Postgres erasure ledger has not
-completed, abandoned ones included, so a saga resumed later finds none brought back. Its
-clear spares them, since the saga's ClickHouse step deletes them, and a step may keep
-its ClickHouse table whole, unread under the Postgres authority: `working_memory_copy`
-keeps `loom.working_memory`, whose rows the saga's ClickHouse step and an org's deletion
-still delete, so a Postgres restore to a point before the step passed copies them again.
-That step leaves a block out only by its namespace or its user, since a session saga
-deletes raw turns alone. It refuses to run while the ledger holds a namespace list it
-cannot read or a scope type no build knows, whose org it would otherwise hide whole, and
-the boot stops until the row is corrected; a session scope it cannot read reaches no
-block.
+completed, abandoned ones included, so a saga resumed later finds none brought back. A
+step that clears spares them while the saga's ClickHouse step for that table still runs
+under the Postgres authority, for that step to delete, and takes them with the rest only
+where the saga reaches the table's rows in Postgres alone, as `run_claims_copied`
+empties the claims' KeeperMap. A step may instead keep its ClickHouse table whole,
+unread under the Postgres authority: `working_memory_copy` keeps `loom.working_memory`,
+whose rows the saga's ClickHouse step and an org's deletion still delete, so a Postgres
+restore to a point before the step passed copies them again. That step leaves a block
+out only by its namespace or its user, since a session saga deletes raw turns alone. It
+refuses to run while the ledger holds a namespace list it cannot read or a scope type no
+build knows, whose org it would otherwise hide whole, and the boot stops until the row
+is corrected; a session scope it cannot read reaches no block.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no
