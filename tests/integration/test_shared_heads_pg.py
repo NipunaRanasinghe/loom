@@ -10,6 +10,7 @@ copy (server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +23,7 @@ from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.memory.domain.content_keys import SEALED, seal_row
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_shared
+from server.memory.store.rows import version_over
 from server.memory.store.shared import SHARED_PERSISTED_COLS
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -363,3 +365,156 @@ async def test_the_restore_walk_reads_heads_in_key_order_with_their_versions(dsn
     assert await pg_shared.head_page("o", "n", "b", 3) == [("c", 3, False), ("d", 4, True)]
     versions = await pg_shared.head_versions([("o", "n", "a"), ("o", "n", "missing")])
     assert versions == {("o", "n", "a"): 1}
+
+
+# -- a writer's head and its held job --------------------------------------------------------
+
+
+async def _promote(
+    user: str, gate: asyncio.Event | None = None
+) -> tuple[pg_shared.WriterHead, Any]:
+    """One promotion of key `k` from `user`'s memory, as `promote._commit_head` makes it;
+    with `gate`, the head held locked until the gate opens."""
+    async with pg.transaction() as conn:
+        head = await pg_shared.lock_head(conn, "o", "n", "k", actor="agent", source_class="user")
+        if gate is not None:
+            await gate.wait()
+        row = _row("n", "k", version_over(head.version), [_entry(user)])
+        job = await pg_shared.commit(
+            conn,
+            head,
+            row,
+            content_sha256=f"sha of {user}",
+            actor="agent",
+            source_class="user",
+            sources={_entry(user): None},
+            lease_s=60,
+        )
+    return head, job
+
+
+async def test_two_first_promotions_of_a_key_commit_one_head_and_a_job_each(dsn: str) -> None:
+    gate = asyncio.Event()
+    first = asyncio.create_task(_promote("alice", gate))
+    await asyncio.sleep(0.2)
+    second = asyncio.create_task(_promote("bob"))
+    await asyncio.sleep(0.5)
+    assert not second.done(), "the second waits on the first's placeholder"
+    gate.set()
+    (head_a, job_a), (head_b, job_b) = await first, await second
+    assert head_a.version == 0 and head_a.row is None  # the first one's placeholder
+    # The second built on the first's committed head: same memory id, a higher version.
+    assert head_b.memory_id == head_a.memory_id and head_b.row is not None
+    assert head_b.version == head_b.row["version"] > 0
+    stored = await pg_shared.read_head("o", "n", "k")
+    assert stored is not None and stored.memory_id == head_a.memory_id
+    assert stored.row["promoted_from"] == [_entry("bob")] and stored.content_sha256 == "sha of bob"
+    assert stored.version > head_b.version
+    assert await _keys("loom.shared_sources") == [("n", "k")]
+    jobs_rows = await pg.fetch(
+        "SELECT id, state, token, attempts, lease_until > now() AS leased, payload->>'head' AS h "
+        "FROM loom.jobs WHERE org = 'o' AND kind = $1",
+        pg_shared.KIND,
+    )
+    assert {r["id"] for r in jobs_rows} == {job_a.id, job_b.id}
+    for r in jobs_rows:
+        assert (r["state"], r["token"], r["attempts"], r["leased"]) == ("running", 1, 1, True)
+        assert r["h"] == str(head_a.memory_id)
+
+
+async def test_a_held_job_is_not_claimed_and_completes_under_its_token(dsn: str) -> None:
+    _, job = await _promote("alice")
+    _, taken = await jobs.claim(pg_shared.KIND, limit=10, lease_s=60)
+    assert taken == []
+    await jobs.complete(job)
+    row = await pg.fetchrow("SELECT state FROM loom.jobs WHERE org = 'o' AND id = $1", job.id)
+    assert row is not None and row["state"] == "done"
+
+
+async def test_a_held_job_released_after_a_failed_send_is_claimed_again(dsn: str) -> None:
+    _, job = await _promote("alice")
+    await jobs.fail(job, "ClickHouse is down", retry_after_s=0)
+    _, taken = await jobs.claim(pg_shared.KIND, limit=10, lease_s=60)
+    assert [t.id for t in taken] == [job.id] and taken[0].token > job.token
+
+
+async def test_an_aborted_first_promotion_leaves_no_head(dsn: str) -> None:
+    class Aborted(Exception):
+        pass
+
+    with pytest.raises(Aborted):
+        async with pg.transaction() as conn:
+            await pg_shared.lock_head(conn, "o", "n", "k", actor="agent", source_class="user")
+            raise Aborted
+    assert await pg_shared.read_head("o", "n", "k") is None
+    assert await pg.fetch("SELECT 1 FROM loom.shared_current") == []
+
+
+async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> None:
+    from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+
+    term = DEFINITION_KEY_PREFIX + "term"
+    retired = DEFINITION_KEY_PREFIX + "retired"
+    await _head(
+        "n", term, 3, {}, memory_type="definition", value='{"term": "T", "aliases": ["t", 1]}'
+    )
+    await _head("n", retired, 3, {}, memory_type="definition", tombstoned_at=PROMOTED)
+    await _head("n", "plain", 3, {}, value='{"term": "T"}')
+    found = await pg_shared.definitions("o", "n", 10)
+    assert [(d["memory_key"], d["term"], d["aliases"]) for d in found] == [(term, "T", ["t", "1"])]
+
+
+# -- the first boot's copy -------------------------------------------------------------------
+
+
+async def test_the_boot_copy_writes_each_head_once_with_its_sources_memory_ids(dsn: str) -> None:
+    source = uuid4()
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ('o', 'n', 'agent', 'alice', '-', 'k', $1, 1, 1, '', '{}'::jsonb)",
+        source,
+    )
+    live = _row("n", "live", 7, [_entry("alice"), _entry("bob", "gone")])
+    tomb = _row("n", "tomb", 9, [_entry("alice")], value="", tombstoned_at=PROMOTED)
+    heads = [
+        {
+            "org": "o",
+            "namespace": "n",
+            "memory_key": "live",
+            "version": 7,
+            "content_sha256": "sha",
+            "row": live,
+        },
+        {
+            "org": "o",
+            "namespace": "n",
+            "memory_key": "tomb",
+            "version": 9,
+            "content_sha256": "",
+            "row": tomb,
+        },
+    ]
+    async with pg.transaction() as conn:
+        assert await pg_shared.copy(conn, heads) == 2
+    async with pg.transaction() as conn:
+        assert await pg_shared.copy(conn, heads) == 0  # a page copied again adds nothing
+    stored = await pg.fetch(
+        "SELECT memory_key, version, content_sha256, actor, source_class "
+        "FROM loom.shared_current ORDER BY memory_key"
+    )
+    assert [tuple(r) for r in stored] == [
+        ("live", 7, "sha", pg_shared.BOOT_ACTOR, "imported"),
+        ("tomb", 9, "", pg_shared.BOOT_ACTOR, "imported"),
+    ]
+    head = await pg_shared.read_head("o", "n", "tomb")
+    assert head is not None and head.row["promoted_from"] == [_entry("alice")]
+    sources = await pg.fetch(
+        "SELECT memory_key, user_id, entry, source_id FROM loom.shared_sources "
+        "ORDER BY memory_key, entry"
+    )
+    assert [tuple(r) for r in sources] == [
+        ("live", "alice", _entry("alice"), source),
+        ("live", "bob", _entry("bob", "gone"), None),
+        ("tomb", "alice", _entry("alice"), source),
+    ]

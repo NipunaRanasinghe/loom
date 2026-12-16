@@ -374,11 +374,8 @@ async def test_a_purged_queue_source_is_not_recreated_by_a_state_transition():
 
 @pytest.mark.parametrize("scope", ["", "identity", "namespace", "user_id", "erased_identity"])
 @pytest.mark.parametrize("present", [False, True])
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("user", ["alice", "alice/team", ""])
-async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
-    monkeypatch, scope, present, native, user
-):
+async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(scope, present, user):
     from server.memory.store import shared
 
     head = _row(value="retired copper lark", user_id=user)
@@ -413,45 +410,6 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
             assert "version <" in sql and params["version"] == 200
             assert settings == {"lightweight_deletes_sync": 2}
             self.deletes.append(params)
-
-    if native:
-        from contextlib import asynccontextmanager
-
-        from server.core import pg
-
-        borrowed = False
-
-        class Connection:
-            async def execute(self, *args):
-                assert borrowed
-
-            async def fetch(self, sql, *args):
-                assert borrowed
-                if "AS found" in sql:
-                    # A match wherever the probe binds a fingerprint ($3-$14).
-                    return [{"found": True}] if any(args[2:14]) else []
-                # The policy read: `scope` holds a deleted value of the row's user ($3).
-                if not scope or args[2] != [user or "-"]:
-                    return []
-                holder = "" if scope == "namespace" else user or "-"
-                return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
-
-            async def fetchval(self, sql, *args):
-                assert borrowed
-                return "pg_try_advisory" in sql
-
-        @asynccontextmanager
-        async def transaction():
-            nonlocal borrowed
-            assert not borrowed
-            borrowed = True
-            try:
-                yield Connection()
-            finally:
-                borrowed = False
-
-        monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg, "transaction", transaction)
 
     ch = SharedCH(head, scope)
     await shared.insert_shared_row(row, ch=ch)

@@ -261,16 +261,17 @@ async def test_source_publication_takes_its_source_keys_write_fence(
 
 
 @pytest.mark.asyncio
-async def test_source_publication_takes_no_key_fence_under_postgres(
+async def test_source_publication_takes_no_fence_under_postgres(
     monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
 ) -> None:
     """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
-    locked read of its source head orders it after them. The promotion holds its refusal
-    stripes alone when it reads that head, as lease rows."""
+    locked read of its source head orders it after them. The promotion sends nothing
+    before its commit, so it takes no refusal stripe either: no lease row and no Keeper
+    statement when it reads that head."""
     from server.memory.store import pg_memory, refusals
 
     class HeadRead(Exception):
-        """The promotion holds its fences and reads its source's durable head."""
+        """The promotion reads its source's durable head."""
 
     held: set[str] = set()
     leases = lease_rows(monkeypatch)
@@ -285,7 +286,7 @@ async def test_source_publication_takes_no_key_fence_under_postgres(
     with pytest.raises(HeadRead):
         async with refusals.source_publication(Replica([head]), source, "k"):
             pass
-    assert len(held) == 3 and _one_stripe_of_each_scope(held, [head])
+    assert held == set()
     assert not memory_insert_keeper.statements
 
 

@@ -421,22 +421,6 @@ def _shared_row(**over: Any) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("admitted", "replicated")
-async def test_a_shared_tombstone_marks_on_its_retirements_connection(
-    monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
-) -> None:
-    async def not_refused(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def head(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return _shared_row()
-
-    monkeypatch.setattr(refusals, "_shared_values_refused", not_refused)
-    monkeypatch.setattr(shared, "fetch_shared", head)
-    await shared.insert_shared_row(_shared_row(tombstoned_at=datetime(2026, 1, 1)), ch=ch)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
-
-
-@pytest.mark.usefixtures("admitted", "replicated")
 async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
@@ -462,10 +446,16 @@ async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
 
 
 @pytest.mark.usefixtures("admitted", "replicated")
-async def test_a_promotion_marks_after_both_inserts_on_its_sources_connection(
+async def test_a_promotion_marks_its_inserts_after_its_commit(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
+    """Under Postgres a promotion commits its head and job, then sends its row and vector:
+    their markers go in a transaction of their own, none held across a ClickHouse insert."""
+    from uuid import uuid4
+
+    from server.core import jobs
     from server.memory.app import promote
+    from server.memory.store import pg_shared, vector_index
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
@@ -473,14 +463,35 @@ async def test_a_promotion_marks_after_both_inserts_on_its_sources_connection(
     async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
+    async def lock_head(*_a: Any, **_k: Any) -> pg_shared.WriterHead:
+        log.append(("head", None))
+        return pg_shared.WriterHead(uuid4(), 0, None)
+
+    async def commit(_conn: Any, head: Any, row: Any, **kw: Any) -> jobs.Job:
+        log.append(("head", None))
+        payload = pg_shared.job_payload("n", head.memory_id, row, vector=kw["vector"])
+        return jobs.Job("o", uuid4(), pg_shared.KIND, "n", payload, 1, 1, datetime.now(), 10**9)
+
+    async def versions(keys: Any) -> dict[Any, int]:
+        return {k: int(v) for k, v in zip(keys, [7] * len(keys), strict=True)}
+
+    async def no_targets(_rows: Any) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(refusals, "_refuse_unchecked_publication", nothing)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_memory, "heads_on_connection", heads)
     monkeypatch.setattr(pg_memory, "unchanged", lambda *_a: True)
     monkeypatch.setattr(promote, "get_client", lambda: ch)
-    monkeypatch.setattr(shared, "_default_client", lambda: ch)
-    monkeypatch.setattr(refusals, "assert_shared_publication", lambda *_a, **_k: None)
-    monkeypatch.setattr(shared, "build_embedding_row", lambda **r: r, raising=False)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(pg_shared, "lock_head", lock_head)
+    monkeypatch.setattr(pg_shared, "commit", commit)
+    monkeypatch.setattr(pg_shared, "head_versions", versions)
+    monkeypatch.setattr(pg_shared, "build_embedding_row", lambda **r: r)
+    monkeypatch.setattr(vector_index, "read_targets", no_targets)
+    monkeypatch.setattr(vector_index, "write_index_rows", nothing)
+    monkeypatch.setattr(promote, "version_over", lambda *_a: 7)
+    monkeypatch.setattr(jobs, "complete", nothing)
     source = MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
         org="o",
@@ -497,10 +508,27 @@ async def test_a_promotion_marks_after_both_inserts_on_its_sources_connection(
         created_at=datetime(2026, 1, 1),
         expires_at=None,
     )
-    vector = {**ROW, "scope": "shared", "memory_key": "k"}
-    async with promote._promotion_admission(source, "k", definition=False) as mark:
-        await promote._write_shared(_shared_row(), vector, mark)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "insert", "mark", "COMMIT"]
+    vector = {**KEYED["loom.memory_embeddings"], "agent": "_shared", "scope": "shared"}
+    vector.update(memory_key="k", embedding=[0.5], embedding_model="m")
+    async with promote._promotion_admission(source, "k", definition=False) as held:
+        job = await promote._write_shared(_shared_row(), vector, held)
+    assert job is not None
+    await promote.shared_publish.send_held(job)
+    assert _kinds(log) == [
+        "BEGIN",
+        "lock",
+        "head",
+        "head",
+        "COMMIT",
+        "insert",
+        "BEGIN",
+        "mark",
+        "COMMIT",
+        "insert",
+        "BEGIN",
+        "mark",
+        "COMMIT",
+    ]
 
 
 @pytest.mark.usefixtures("admitted", "replicated")

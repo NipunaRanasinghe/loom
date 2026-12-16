@@ -186,7 +186,7 @@ async def _refuse_unchecked_publication(
     otherwise refuse."""
     from server.memory.domain import suite_gate
     from server.memory.store import suite_gate as suite_reads
-    from server.memory.store.shared import fetch_shared
+    from server.memory.store.shared import writer_head
 
     # The hash the publication permit binds and a runner records results under.
     sha = sha256_value(source.value)
@@ -199,7 +199,7 @@ async def _refuse_unchecked_publication(
     else:
         if check is None:
             return
-    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
+    shared = await writer_head(pair[0], pair[1], target_key, ch=ch)
     if (
         shared is not None
         and shared["tombstoned_at"] is None
@@ -215,10 +215,32 @@ async def _refuse_unchecked_publication(
     )
 
 
+@dataclass(frozen=True)
+class Publication:
+    """What `source_publication` holds while its block runs: `mark` tells its fence that a
+    send is in flight (ClickHouse-only), and `conn` is the Postgres transaction its block
+    commits in, None on ClickHouse."""
+
+    mark: Callable[[bool], None]
+    conn: Any = None
+
+
+def _no_send(_in_flight: bool) -> None:
+    """A Postgres-mode publication's mark: its block sends nothing before the commit."""
+
+
 @asynccontextmanager
 async def source_publication(
     ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
-) -> AsyncIterator[Callable[[bool], None]]:
+) -> AsyncIterator[Publication]:
+    """A publication of `source` under the shared key `target_key`, admitted while the
+    source is still the approved live head and no refusal or erasure holds its content.
+
+    On ClickHouse the block sends its inserts under the refusal fence and the source key's
+    write fence. Under Postgres it takes no fence: it runs in the Postgres transaction that
+    locked the source head under the refusal locks (`Publication.conn`), writes the shared
+    head and its job there, and sends after the commit, under the job's lease
+    (`pg_shared.commit`)."""
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
     from server.memory.store.reads import memory_rows_by_identity_keys
@@ -238,11 +260,17 @@ async def source_publication(
     await _refuse_unchecked_publication(ch, source, target_key, key)
     # On ClickHouse every value writer of the source key holds its `memory_insert/` fence,
     # so holding it too keeps a relabel out between the head check below and the shared
-    # send. Under Postgres the locked head read orders the two, and writers take no such
-    # fence there.
-    key_fence = [] if pg.enabled() else [lease_name(key)]
-    async with lease_writes.fenced_many(
-        key_fence, slots=fence_slots([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+    # send. Under Postgres the locked head read orders the two, and the block sends
+    # nothing before its commit, so it takes no fence.
+    async with (
+        nullcontext(_no_send)
+        if pg.enabled()
+        else lease_writes.fenced_many(
+            [lease_name(key)],
+            slots=fence_slots([row]),
+            ch=_lease_client(ch),
+            wait_s=_admission_wait_s(),
+        )
     ) as mark:
         async with AsyncExitStack() as stack:
             conn = None
@@ -282,29 +310,44 @@ async def source_publication(
                 (source.org, source.namespace, target_key, sha256_value(source.value))
             )
             try:
-                yield mark
+                yield Publication(mark, conn)
             finally:
                 _shared_permit.reset(token)
 
 
-@asynccontextmanager
-async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncIterator[bool]:
-    """A delayed shared tombstone cannot restore bytes removed by erasure."""
+def _retirement_sources(
+    row: Mapping[str, Any],
+) -> tuple[set[str] | None, dict[str, Any], list[dict[str, Any]]]:
+    """A shared row's provable source users, the policy row of its value, and that row under
+    each source user (under '-' with no proof): what a retirement checks."""
     from server.memory.domain.promotion_source import promotion_users
 
     users = promotion_users(list(row.get("promoted_from") or []), row["org"], row["namespace"])
     base = content_policy_row(row, served_row_value(row))
     sources = [{**base, "user_id": user or "-"} for user in sorted(users)] if users else [base]
-    async with (
-        lease_writes.fenced_many(
-            [], slots=fence_slots([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
-        ) as mark,
-        AsyncExitStack() as stack,
-    ):
-        conn = await stack.enter_async_context(pg.transaction()) if pg.enabled() else None
-        if conn is not None:
-            await lock_postgres(conn, [base])
-        erased = await _shared_values_refused(ch, conn, sources)
+    return users, base, sources
+
+
+async def retirement_keeps_value(ch: _CHClient, conn: Any, row: Mapping[str, Any]) -> bool:
+    """Under Postgres, in a demote's transaction, which holds the namespace's refusal locks
+    and the key's head: whether the tombstone of `row`, the live head, may keep its value,
+    as `shared_retirement` decides: its `promoted_from` names provable users and no erasure
+    refuses a source's value."""
+    users, _, sources = _retirement_sources(row)
+    return bool(users) and not await _shared_values_refused(ch, conn, sources)
+
+
+@asynccontextmanager
+async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncIterator[bool]:
+    """A delayed shared tombstone cannot restore bytes removed by erasure. ClickHouse-only:
+    under Postgres a demote decides in its own transaction (`retirement_keeps_value`)."""
+    if pg.enabled():
+        raise RuntimeError("under Postgres a shared tombstone is committed through its head")
+    users, base, sources = _retirement_sources(row)
+    async with lease_writes.fenced_many(
+        [], slots=fence_slots([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+    ) as mark:
+        erased = await _shared_values_refused(ch, None, sources)
         from server.memory.store.shared import fetch_shared
 
         head = await fetch_shared(

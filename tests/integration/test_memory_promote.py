@@ -21,6 +21,7 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from tests.integration.test_pg_authority import pg_authority as pg_authority  # noqa: E402
+from tests.integration.test_pg_authority import pg_conn as pg_conn  # noqa: E402
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -672,3 +675,63 @@ async def test_a_definition_is_searched_only_while_its_source_exists_and_is_not_
         # Its source deleted, no label says the copy may be served.
         await a.call("memory.delete", {"namespace": ns, "agent": "-", "memory_key": key})
         assert await found() == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_promotion_commits_a_head_its_projection_follows(
+    detector, ch_client, pg_conn
+) -> None:
+    """Under the Postgres authority the shared key's head is Postgres's: a promotion commits
+    it with its source, its held job completes once loom.shared holds the row at the head's
+    version, a second promotion keeps the head's memory id, and a demote leaves a tombstone
+    head that loom.shared follows."""
+    ns = detector.namespace
+    await detector.memory.set("pg_lesson", {"text": "head first"}, memory_type="semantic")
+    source = await detector.memory.get("pg_lesson")
+    await detector.memory.promote("pg_lesson")
+
+    async def head() -> Any:
+        return await pg_conn.fetchrow(
+            "SELECT memory_id, version, actor, source_class, row->>'tombstoned_at' AS gone "
+            "FROM loom.shared_current WHERE org = 'clickhouse' AND namespace = $1 "
+            "AND memory_key = 'pg_lesson'",
+            ns,
+        )
+
+    def projected() -> list[tuple[Any, ...]]:
+        return [
+            tuple(r)
+            for r in ch_client.query(
+                "SELECT version, tombstoned_at IS NOT NULL FROM loom.shared FINAL "
+                "WHERE org = 'clickhouse' AND namespace = {ns:String} "
+                "AND memory_key = 'pg_lesson'",
+                parameters={"ns": ns},
+            ).result_rows
+        ]
+
+    first = await head()
+    assert first is not None and first["gone"] is None
+    assert first["source_class"] == source["source_class"]
+    assert projected() == [(first["version"], False)]
+    sources = await pg_conn.fetch(
+        "SELECT user_id, source_id FROM loom.shared_sources "
+        "WHERE org = 'clickhouse' AND namespace = $1 AND memory_key = 'pg_lesson'",
+        ns,
+    )
+    assert [str(s["source_id"]) for s in sources] == [source["memory_id"]]
+    pending = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.jobs WHERE org = 'clickhouse' AND kind = 'shared.publish' "
+        "AND namespace = $1 AND state <> 'done'",
+        ns,
+    )
+    assert pending == 0
+
+    await detector.memory.promote("pg_lesson")
+    second = await head()
+    assert second["memory_id"] == first["memory_id"] and second["version"] > first["version"]
+    assert projected() == [(second["version"], False)]
+
+    assert (await detector.memory.demote("pg_lesson"))["demoted"] is True
+    gone = await head()
+    assert gone["memory_id"] == first["memory_id"] and gone["gone"] is not None
+    assert projected() == [(gone["version"], True)]

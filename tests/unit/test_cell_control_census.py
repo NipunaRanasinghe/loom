@@ -448,8 +448,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_shared.py": {
         ("_delete_counted", "DELETE FROM", "{table}"): 1,
         ("unpartition_start", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
-        ("unpartition_finish", "DROP TABLE", "loom.{TWIN}"): 1,
-        ("unpartition", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+        ("drop_twin", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
     },
     "server/memory/store/term_freq.py": {("_delete", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},

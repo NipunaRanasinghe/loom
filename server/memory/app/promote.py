@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import leases
+from server.core import jobs, leases, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -36,6 +37,7 @@ from server.memory.api.models_lifecycle import (
     MemoryPromoteInput,
     MemoryPromoteOutput,
 )
+from server.memory.app import shared_publish
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.sensitivity_level import decoded_text, detect_level
@@ -53,7 +55,7 @@ from server.memory.domain.memory_types import (
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.trust import verification_state
-from server.memory.store import refusals
+from server.memory.store import pg_shared, refusals
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow, next_version, version_over
 from server.observability.budget_shape import note_budget_shape
@@ -195,11 +197,14 @@ async def handle_memory_promote(
         if embedder is None
         else _shared_vector_row(src, target_key, excerpt, embedder, embedding, now_naive)
     )
-    async with _promotion_admission(src, target_key, definition=is_definition_promotion) as mark:
+    async with _promotion_admission(src, target_key, definition=is_definition_promotion) as held:
         if is_definition_promotion:
-            await _write_definition(input.org, input.namespace, names, row, vector_row, mark)
+            job = await _write_definition(input.org, input.namespace, names, row, vector_row, held)
         else:
-            await _write_shared(row, vector_row, mark)
+            job = await _write_shared(row, vector_row, held)
+    if job is not None:
+        # Under Postgres, after the commit: the rows the head owes ClickHouse.
+        await shared_publish.send_held(job)
 
     return MemoryPromoteOutput(
         shared_memory_key=target_key,
@@ -209,29 +214,79 @@ async def handle_memory_promote(
     )
 
 
+@dataclass(frozen=True)
+class _Held:
+    """A promotion's admission: its source's publication and the source itself, and under
+    Postgres, for a definition, the newest version among its key's shared vectors, read from
+    ClickHouse before the transaction opened (0 otherwise)."""
+
+    publication: refusals.Publication
+    source: MemoryRow
+    vector_floor: int = 0
+
+
 @asynccontextmanager
 async def _promotion_admission(
     source: MemoryRow, target_key: str, *, definition: bool
-) -> AsyncIterator[Callable[[bool], None]]:
+) -> AsyncIterator[_Held]:
     # Demotion holds this claim while borrowing its source connection too.
     async with AsyncExitStack() as stack:
+        floor = 0
         if definition:
             await stack.enter_async_context(_definition_claim(source.org, source.namespace))
-        mark = await stack.enter_async_context(
+            if pg.enabled():
+                floor = await shared_repo.newest_shared_vector_version(
+                    source.org, source.namespace, target_key
+                )
+        publication = await stack.enter_async_context(
             refusals.source_publication(get_client(), source, target_key)
         )
-        yield mark
+        yield _Held(publication, source, floor)
 
 
 async def _write_shared(
-    row: dict[str, Any], vector: dict[str, Any] | None, mark: Callable[[bool], None]
-) -> None:
+    row: dict[str, Any], vector: dict[str, Any] | None, held: _Held
+) -> jobs.Job | None:
+    """The promotion's write: on ClickHouse its row and vector, sent under the fence; under
+    Postgres its head committed with a held job, which the caller sends after the commit
+    (returned)."""
+    if held.publication.conn is not None:
+        return await _commit_head(row, vector, held)
     version = next_version()
-    mark(True)
+    held.publication.mark(True)
     await shared_repo.insert_shared_row({**row, "version": version})
     if vector is not None:
         await shared_repo.insert_shared_embedding({**vector, "version": version})
-    mark(False)
+    held.publication.mark(False)
+    return None
+
+
+async def _commit_head(row: dict[str, Any], vector: dict[str, Any] | None, held: _Held) -> jobs.Job:
+    """In the publication's transaction: the key's head locked (a placeholder for a new
+    key), the copy written over it at a version above it and above `held.vector_floor`,
+    keeping its memory id, with its source and its held `shared.publish` job."""
+    conn, src = held.publication.conn, held.source
+    actor = writer_actor()
+    head = await pg_shared.lock_head(
+        conn,
+        row["org"],
+        row["namespace"],
+        row["memory_key"],
+        actor=actor,
+        source_class=src.source_class,
+    )
+    version = version_over(max(head.version, held.vector_floor))
+    return await pg_shared.commit(
+        conn,
+        head,
+        {**row, "version": version},
+        content_sha256=sha256_value(src.value),
+        actor=actor,
+        source_class=src.source_class,
+        sources={entry: src.memory_id or None for entry in row["promoted_from"]},
+        vector=None if vector is None else {**vector, "version": version},
+        lease_s=settings.pg_request_lease_seconds,
+    )
 
 
 async def _approved_definition_names(
@@ -370,22 +425,27 @@ async def _write_definition(
     names: set[str],
     row: dict[str, Any],
     vector_row: dict[str, Any] | None,
-    mark: Callable[[bool], None],
-) -> None:
+    held: _Held,
+) -> jobs.Job | None:
     """Write the definition's shared row and its vector unless the namespace is at its
     ceiling or another shared definition holds one of its names, under the namespace's
-    claim: of a definition's promotions and demotes, the last to run decides."""
+    claim: of a definition's promotions and demotes, the last to run decides. Under
+    Postgres the head is committed with a held job, which the caller sends (returned)."""
     key = row["memory_key"]
-    await _check_shared_definitions(org, namespace, names, key)
+    conn = held.publication.conn
+    await _check_shared_definitions(org, namespace, names, key, conn=conn)
+    if conn is not None:
+        return await _commit_head(row, vector_row, held)
     # Above the row and the vector: a demote cut off between the two left a retired
     # vector above the live row.
     head = await shared_repo.fetch_shared(org, namespace, key, strong=True)
     version = await _definition_version(org, namespace, key, head)
-    mark(True)
+    held.publication.mark(True)
     await shared_repo.insert_shared_row({**row, "version": version})
     if vector_row is not None:
         await shared_repo.insert_shared_embedding({**vector_row, "version": version})
-    mark(False)
+    held.publication.mark(False)
+    return None
 
 
 async def _definition_version(
@@ -411,13 +471,17 @@ async def _definition_claim(org: str, namespace: str) -> AsyncIterator[None]:
 
 
 async def _check_shared_definitions(
-    org: str, namespace: str, names: set[str], target_key: str
+    org: str, namespace: str, names: set[str], target_key: str, *, conn: Any = None
 ) -> None:
-    """Refuse a definition past the namespace's ceiling or under a name another holds."""
+    """Refuse a definition past the namespace's ceiling or under a name another holds. Under
+    Postgres the heads are read, on `conn` (a promotion's transaction) when given."""
     ceiling = settings.memory_shared_definitions_max
     # At most the ceiling plus one: within the ceiling the read holds every live definition,
     # so it says whether this key holds one already (a revision).
-    rows = await shared_repo.shared_definitions(org, namespace, ceiling + 1)
+    if pg.enabled():
+        rows = await pg_shared.definitions(org, namespace, ceiling + 1, conn=conn)
+    else:
+        rows = await shared_repo.shared_definitions(org, namespace, ceiling + 1)
     revision = any(r["memory_key"] == target_key for r in rows)
     if len(rows) > ceiling:
         raise DefinitionCeilingError(
@@ -450,6 +514,8 @@ async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
 
 
 async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> MemoryDemoteOutput:
+    if pg.enabled():
+        return await _demote_head(input, definition=definition)
     # A definition's reads are strong: they run under the claim, after a promotion.
     row = await shared_repo.fetch_shared(
         input.org, input.namespace, input.memory_key, strong=definition
@@ -505,3 +571,62 @@ async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> Memo
         was_reversible=was_reversible,
         tombstoned_at=now_naive,
     )
+
+
+async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryDemoteOutput:
+    """Under Postgres: one transaction under the namespace's refusal locks retires the key's
+    live head and enqueues its held job; the send follows the commit.
+
+    The tombstone keeps the row's value and sources when its sources are provable users and
+    no erasure refuses their value, and its job carries it with the retired vector.
+    Otherwise every pending version of the key is scrubbed from its job, the head keeps its
+    version alone (`pg_shared.version_only_row`), and once the scrubbed runs can no longer
+    land a send, its job deletes the key's rows below it: no row keeps a copy whose source
+    cannot be proved."""
+    org, namespace, key = input.org, input.namespace, input.memory_key
+    floor = 0
+    if definition:
+        # ClickHouse's read, under the claim and before the transaction opens.
+        floor = await shared_repo.newest_shared_vector_version(org, namespace, key)
+    now_naive = naive_utc_now()
+    async with pg.transaction() as conn:
+        await refusals.lock_postgres(conn, [{"org": org, "namespace": namespace}])
+        head = await pg_shared.read_head(org, namespace, key, conn=conn, lock="UPDATE")
+        if head is None or head.row is None or head.row["tombstoned_at"] is not None:
+            return MemoryDemoteOutput(demoted=False, was_reversible=False)
+        row = head.row
+        until = row["reversible_until"]
+        was_reversible = bool(until) and until >= now_naive
+        version = version_over(max(head.version, floor))
+        scrubbed: list[float] = []
+        sha = head.content_sha256
+        if await refusals.retirement_keeps_value(get_client(), conn, row):
+            tomb = {
+                **row,
+                "rationale": input.rationale or row["rationale"],
+                "superseded_by": None,
+                "tombstoned_at": now_naive,
+                "version": version,
+            }
+            sources = await pg_shared.head_sources(conn, org, namespace, key)
+        else:
+            scrubbed = await jobs.scrub_memory(conn, org, namespace, head.memory_id)
+            tomb = pg_shared.version_only_row(row, version=version, when=now_naive)
+            sources, sha = {}, ""
+        # The held job's lease outlasts every scrubbed run's send, so no claim sends the
+        # delete while one may still land.
+        waited = max(scrubbed) + pg.insert_bound_s() if scrubbed else 0.0
+        job = await pg_shared.commit(
+            conn,
+            head,
+            tomb,
+            # A tombstone keeping the value keeps its hash, by which a redaction finds it.
+            content_sha256=sha,
+            actor=writer_actor(),
+            source_class=head.source_class,
+            sources=sources,
+            lease_s=settings.pg_request_lease_seconds + waited,
+        )
+    await pg.wait_out(scrubbed)
+    await shared_publish.send_held(job)
+    return MemoryDemoteOutput(demoted=True, was_reversible=was_reversible, tombstoned_at=now_naive)

@@ -489,6 +489,22 @@ def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
     return calibration_boot.embedders_step(ch, unfinished)
 
 
+def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import scope_reads
+    from server.memory.app import shared_boot
+
+    async def summaries(org: str, user_id: str) -> set[str]:
+        return set((await scope_reads.user_summary_rows(org, user_id, ch=ch)).sources)
+
+    return shared_boot.copy_step(ch, unfinished, summaries)
+
+
+def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import shared_boot
+
+    return shared_boot.unpartition_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -504,6 +520,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "namespace_calibration_copy": _namespace_calibrations,
     "embedder_calibration_copy": _embedder_calibrations,
+    # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
+    "shared_copy": _shared_copy,
+    "shared_unpartition": _shared_unpartition,
 }
 
 

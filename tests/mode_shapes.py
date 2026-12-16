@@ -170,9 +170,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    *_allowed(
-        ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
-    ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
     # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
@@ -237,7 +234,13 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    # A demote's send reads the key's live shared vectors to retire them.
+    *_kept(
+        ("memory.demote",),
+        _seq("memory.app.shared_publish._retired_vectors", "memory_embeddings"),
+        _REWRITE,
+    ),
     *_kept(_REDACT, ["final:memory_chunks"], _REWRITE),
     *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     # A delete_version's check reads the key's history above the version it removed.

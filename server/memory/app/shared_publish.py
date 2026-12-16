@@ -16,12 +16,17 @@ never lowers what landed.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import ch, jobs
+from server.core import ch, jobs, pg_lease
+from server.core.error_summary import error_summary
 from server.embedding.embedder import get_embedder
 from server.memory.store import pg_shared
+from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 
 def _model() -> str:
@@ -50,6 +55,38 @@ async def send(batch: Sequence[jobs.Job]) -> None:
             keys[v.row["memory_key"]] = max(int(v.row["version"]), keys.get(v.row["memory_key"], 0))
     for (org, namespace), of_namespace in sorted(below.items()):
         await pg_shared.delete_below(org, namespace, of_namespace, ch=client)
+
+
+async def send_held(job: jobs.Job) -> None:
+    """A writer's send of the job its commit holds (`jobs.enqueue_held`), under the job's
+    lease, then the job completed. A send that fails or outruns the lease releases the job
+    to the publish loop (`jobs.fail` with a retry, whose `fenced_until` an erasure waits
+    out) and raises PUBLICATION_PENDING: the commit stands. A job an erasure, a redaction or
+    a demote took while the send ran is left to them: its fence waited the send out. The
+    send's statements carry the caller's query tag, as the loop's carry its worker's."""
+    try:
+        with pg_lease.leased(job.deadline):
+            await send([job])
+    except Exception as e:  # the commit stands: the publish loop sends it
+        await _release(job, e)
+        raise pg_lease.PublicationPending.after(e) from e
+    try:
+        await jobs.complete(job)
+    except jobs.JobLost:
+        pass  # a fence took the job while the send ran, and waited the send out
+    except Exception as e:  # noqa: BLE001 — the rows landed; the loop's resend changes nothing
+        log.warning("shared.publish: job %s not completed: %s", job.id, error_summary(e))
+
+
+async def _release(job: jobs.Job, cause: BaseException) -> None:
+    try:
+        await jobs.fail(
+            job, error_summary(cause), retry_after_s=settings.pg_delivery_interval_seconds
+        )
+    except jobs.JobLost:
+        pass  # taken by a fence, which waits the send out
+    except Exception as e:  # noqa: BLE001 — the lease's end releases the job to the loop
+        log.warning("shared.publish: job %s not released: %s", job.id, error_summary(e))
 
 
 async def _live_vectors(versions: Sequence[pg_shared.Version], client: Any) -> list[dict[str, Any]]:

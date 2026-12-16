@@ -13,6 +13,7 @@ let the two go out of sync.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -48,6 +49,8 @@ SHARED_PERSISTED_COLS: tuple[str, ...] = (
     "version",
 )
 register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)
+
+log = logging.getLogger(__name__)
 
 
 async def insert_shared_row(
@@ -124,7 +127,7 @@ async def shared_embedding_source(
     from server.memory.store.reads import memory_rows_by_identity_keys
     from server.memory.store.rows import _hydrate
 
-    shared = await fetch_shared(row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch)
+    shared = await writer_head(row["org"], row["namespace"], row["memory_key"], ch=ch)
     if not shared or shared.get("tombstoned_at") is not None:
         return None
     entries = shared.get("promoted_from") or []
@@ -163,7 +166,13 @@ async def shared_embedding_source(
 async def repair_shared_embeddings(
     rows: list[dict[str, Any]], *, ch: _CHClient
 ) -> list[dict[str, Any]]:
-    """Repair a shared mirror only while its full promoted source still qualifies."""
+    """Repair a shared mirror only while its full promoted source still qualifies.
+
+    Under Postgres the repair commits a held `shared.publish` job of the head, which carries
+    no row, while the head is still the one proved, and sends the vector after the commit
+    under the job's lease: an erasure, a redaction or a demote that commits after it scrubs
+    the job and waits the lease out before it deletes or retires the vectors. No ClickHouse
+    statement runs while the transaction is open."""
     from server.core.hashing import sha256_value
     from server.memory.domain.trust import verification_state
     from server.memory.store.refusals import source_publication
@@ -175,28 +184,79 @@ async def repair_shared_embeddings(
             continue
         shared, source, users = proof
         digest = sha256_value(source.value)
-        async with source_publication(ch, source, row["memory_key"], refusal_users=users) as mark:
-            current = await fetch_shared(
-                row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
-            )
-            if current != shared:
-                continue
-            mark(True)
-            await insert_shared_embedding(
-                {
-                    **row,
-                    "content_sha256": digest,
-                    "source_class": source.source_class,
-                    "verified": int(
-                        verification_state(source.verified_by, source.verified_sha256, digest)
-                        in ("human", "process")
-                    ),
-                },
-                ch=ch,
-            )
-            mark(False)
-            written.append(row)
+        vector = {
+            **row,
+            "content_sha256": digest,
+            "source_class": source.source_class,
+            "verified": int(
+                verification_state(source.verified_by, source.verified_sha256, digest)
+                in ("human", "process")
+            ),
+        }
+        job = None
+        key = (row["org"], row["namespace"], row["memory_key"])
+        async with source_publication(ch, source, row["memory_key"], refusal_users=users) as pub:
+            if pub.conn is not None:
+                from server.memory.store import pg_shared
+                from server.settings import settings
+
+                head = await pg_shared.read_head(*key, conn=pub.conn, lock="SHARE")
+                if head is None or head.row != shared:
+                    continue
+                job = await pg_shared.enqueue_repair(
+                    pub.conn, *key[:2], head, lease_s=settings.pg_request_lease_seconds
+                )
+            else:
+                if await fetch_shared(*key, strong=True, ch=ch) != shared:
+                    continue
+                pub.mark(True)
+                await insert_shared_embedding(vector, ch=ch)
+                pub.mark(False)
+        if job is not None:
+            await _send_repair(job, vector, ch)
+        written.append(row)
     return written
+
+
+async def _send_repair(job: Any, vector: dict[str, Any], ch: _CHClient) -> None:
+    """A repair's vector sent after its commit, under its job's lease, then the job
+    completed. A send that fails releases the job, which carries nothing, to the publish
+    loop, and raises for the embedding worker to try the repair again."""
+    from server.core import jobs, pg_lease
+    from server.core.error_summary import error_summary
+    from server.memory.store import pg_shared
+    from server.settings import settings
+
+    try:
+        with pg_lease.leased(job.deadline):
+            await pg_shared.insert_vectors([vector], ch=ch)
+    except Exception as e:
+        try:
+            await jobs.fail(
+                job, error_summary(e), retry_after_s=settings.pg_delivery_interval_seconds
+            )
+        except Exception as released:  # noqa: BLE001 — the lease's end releases the job
+            log.warning("shared repair: job not released: %s", error_summary(released))
+        raise
+    try:
+        await jobs.complete(job)
+    except jobs.JobLost:
+        pass  # a scrub took the job while the send ran, and waits its lease out
+
+
+async def writer_head(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The key's newest shared row, which a writer's check reads: the Postgres head under
+    the Postgres authority, else loom.shared FINAL read strongly. None when it has none."""
+    from server.core import pg
+
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        head = await pg_shared.read_head(org, namespace, memory_key)
+        return None if head is None else head.row
+    return await fetch_shared(org, namespace, memory_key, strong=True, ch=ch)
 
 
 async def guidance_heads(

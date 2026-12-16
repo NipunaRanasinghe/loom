@@ -2868,7 +2868,7 @@ def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
     exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
     first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
     assert exchange < first_read
-    assert statements[exchange + 2] == "DROP TABLE loom.shared_rebuild SYNC"
+    assert statements[exchange + 2] == "DROP TABLE IF EXISTS loom.shared_rebuild SYNC"
 
 
 def test_the_step_runs_only_once_the_boot_copy_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:

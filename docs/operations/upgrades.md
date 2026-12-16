@@ -817,10 +817,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ```
 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
-   `namespaces` array. While an unfinished row holds another scope type or a value that
-   does not read so, the new build's first boot stops before it copies the working-memory
-   blocks and the conflict allowlist, its log naming the row's org, and nothing serves until
-   the row is corrected: correct it before step 3.
+   `namespaces` array. While an unfinished row holds another scope type or a value that does
+   not read so, the new build's first boot stops before it copies the working-memory blocks,
+   the conflict allowlist and the shared copies, its log naming the row's org, and nothing
+   serves until the row is corrected: correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -897,13 +897,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
    query that sizes it). Before it serves, the first process under the Postgres authority
    also copies each live working-memory block and conflict allowlist pair into Postgres,
-   about five minutes for a million rows, and the similarity calibrations, in seconds; count
-   the blocks and pairs on ClickHouse with
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL` and
-   `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL`, and with
-   the chart raise `probes.startup.failureThreshold` by 30 for each million, as the startup
-   probe allows 15 minutes, migrations included. A process stopped during the copy loses
-   at most one page of it: the next boot goes on from there. A router runs
+   about five minutes for a million rows, the similarity calibrations, in seconds, and each
+   key of `loom.shared`, about 8.5 minutes for a million rows (an estimate), then rebuilds
+   `loom.shared` without its partition key, about 16 s for a million rows. Count the blocks,
+   pairs and shared rows on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`,
+   `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
+   `SELECT count() FROM loom.shared FINAL`, and with the chart raise
+   `probes.startup.failureThreshold` by 30 for each million blocks and pairs and by 53 for
+   each million shared rows, as the startup probe allows 15 minutes, migrations included. A
+   process stopped during a copy or the rebuild loses at most one page of it: the next boot
+   goes on from there. A router runs
    `loom router migrate` and starts on the new build before the cells
    ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the

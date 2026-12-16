@@ -148,15 +148,13 @@ FROM held JOIN unnest($1::text[], $2::uuid[], $5::float8[]) AS d(org, id, delay)
     ON d.org = held.org AND d.id = held.id
 WHERE j.org = held.org AND j.id = held.id
 """
-_INSERT = """
+_INSERT_JOB = """
 WITH job AS (
     INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
-        payload, lease_until)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now() + make_interval(secs => $9))
-    ON CONFLICT (org, kind, dedup_key)
-        WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
-    DO UPDATE SET updated_at = clock_timestamp()
-    RETURNING j.id
+        payload, {columns})
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, {values})
+    {conflict}
+    RETURNING j.id, j.created_at
 ), users AS (
     INSERT INTO loom.job_users (org, user_id, job_id)
     SELECT $1, u, job.id FROM job, unnest($10::text[]) AS u WHERE job.id = $2
@@ -166,8 +164,22 @@ WITH job AS (
     FROM job, unnest($11::text[], $12::text[], $13::uuid[]) AS m(ns, user_id, id)
     WHERE job.id = $2
 )
-SELECT id FROM job
+SELECT id, created_at FROM job
 """
+_INSERT = _INSERT_JOB.format(
+    columns="lease_until",
+    values="now() + make_interval(secs => $9)",
+    conflict="ON CONFLICT (org, kind, dedup_key) "
+    "WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL "
+    "DO UPDATE SET updated_at = clock_timestamp()",
+)
+# A job its enqueuer's run already holds, as a claim leaves it: running under token 1, its
+# lease ($9 seconds) counted from the insert.
+_INSERT_HELD = _INSERT_JOB.format(
+    columns="state, token, attempts, lease_until",
+    values="'running', 1, 1, clock_timestamp() + make_interval(secs => $9)",
+    conflict="",
+)
 # `_INSERT` of many jobs, each row with its own org, in one statement: a row the dedup
 # index takes in place of its own gets no index rows, as `_INSERT` gives it none.
 _INSERT_ALL = """
@@ -624,6 +636,44 @@ async def enqueue_all(specs: Sequence[Spec], *, conn: Any) -> None:
 def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
     """`rows` as `width` column lists, for `unnest`."""
     return [list(column) for column in zip(*rows, strict=True)] if rows else [[]] * width
+
+
+async def enqueue_held(spec: Spec, *, lease_s: float, conn: Any) -> Job:
+    """A job of `spec` held by the caller from its enqueue, in `conn`'s transaction (the
+    commit that causes it): running under token 1 and leased for `lease_s`, so no claim
+    takes it before the lease ends. The caller does the job's work after the commit and
+    completes it, or releases it to a later claim (`fail` with a retry); past the lease, a
+    claim takes it as it takes any running job whose lease ended. No dedup key: the job is
+    the caller's own."""
+    index = _indexed(spec.payload)
+    started = time.monotonic()
+    row = await conn.fetchrow(
+        _INSERT_HELD,
+        spec.org,
+        uuid4(),
+        spec.kind,
+        spec.namespace,
+        spec.fair_key,
+        None,
+        None,
+        index.payload,
+        float(lease_s),
+        index.users,
+        index.memory_namespaces,
+        index.memory_users,
+        index.memory_ids,
+    )
+    return Job(
+        org=spec.org,
+        id=UUID(str(row["id"])),
+        kind=spec.kind,
+        namespace=spec.namespace,
+        payload=index.payload,
+        attempts=1,
+        token=1,
+        created_at=row["created_at"],
+        deadline=pg_lease.lease_deadline(lease_s, started),
+    )
 
 
 async def claim(
