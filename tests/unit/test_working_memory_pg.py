@@ -332,7 +332,9 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
 
     asked: list[tuple[Any, ...]] = []
 
-    async def counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+    async def counts(
+        table: str, live: str, orgs: list[str], keys: list[str] | None
+    ) -> list[dict[str, Any]]:
         asked.append((table, orgs, keys))
         return [{"org": "o", "namespace": "n", "n": 2}] if table == "loom.working_memory" else []
 

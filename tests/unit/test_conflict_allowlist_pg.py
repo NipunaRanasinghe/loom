@@ -256,12 +256,13 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(store: St
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
     assert "loom.conflict_allowlist" not in ch.sql[-1]
-    # One statement per moved table, the blocks' and the pairs'.
-    (blocks, blocks_args), (pairs, pairs_args) = store.statements
+    # One statement per moved table: the blocks', the pairs' and the shared heads'.
+    (blocks, blocks_args), (pairs, pairs_args), (_, heads_args) = store.statements
     assert "FROM loom.working_memory" in blocks and "FROM loom.conflict_allowlist" in pairs
-    assert blocks_args == pairs_args == (["o"], ["o/n", "o/"])
+    assert blocks_args == pairs_args == heads_args == (["o"], ["o/n", "o/"])
     assert [(r["kind"], r["n"]) for r in left["rows"]] == [
         ("conflict_allowlist", 3),
+        ("shared", 3),
         ("tasks", 1),
         ("working_memory", 3),
     ]

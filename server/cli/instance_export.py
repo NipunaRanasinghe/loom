@@ -625,10 +625,12 @@ _LEFT_BEHIND = (
 )
 
 # The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
-# each with its Postgres table, which holds no tombstone.
+# each with its Postgres table and the predicate of its live rows.
 _PG_LEFT_BEHIND = {
-    "working_memory": "loom.working_memory",
-    "conflict_allowlist": "loom.conflict_allowlist",
+    "working_memory": ("loom.working_memory", "true"),
+    "conflict_allowlist": ("loom.conflict_allowlist", "true"),
+    # A demote leaves the key's head as a tombstone.
+    "shared": ("loom.shared_current", "row->>'tombstoned_at' IS NULL"),
 }
 
 
@@ -664,21 +666,23 @@ async def _left_behind(
         if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
-    for kind, table in moved.items():
-        counted = await _pg_counts(table, orgs, None if only is None else keys)
+    for kind, (table, live) in moved.items():
+        counted = await _pg_counts(table, live, orgs, None if only is None else keys)
         rows += [{"kind": kind, **r} for r in counted]
     if moved:
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 
-async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
-    `org/namespace` pairs `keys` only when given."""
+async def _pg_counts(
+    table: str, live: str, orgs: list[str], keys: list[str] | None
+) -> list[dict[str, Any]]:
+    """The rows of the Postgres `table` that match `live` per (org, namespace) of `orgs`, of
+    the `org/namespace` pairs `keys` only when given."""
     from server.core import pg
 
     args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
-    where = "org = ANY($1::text[])"
+    where = f"org = ANY($1::text[]) AND {live}"
     if keys is not None:
         args.append([k for k in keys if not pg.unstorable(k)])
         where += " AND org || '/' || namespace = ANY($2::text[])"

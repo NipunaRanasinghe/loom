@@ -8,6 +8,9 @@ Embedding-row side-effects also live here (insert at promote time,
 versioned re-emit tombstone at demote time) since they're tightly coupled
 to the shared lifecycle — keeping them off in a separate repo would
 let the two go out of sync.
+
+Under the Postgres authority every read here by key or by namespace reads the shared heads
+(`pg_shared`), and loom.shared stays their projection, which scans read.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from server.core import pg
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -117,7 +121,6 @@ async def shared_embedding_source(
     row: dict[str, Any], *, ch: _CHClient
 ) -> tuple[dict[str, Any], Any, set[str]] | None:
     """The complete approved source behind this shared cache row, if it still agrees."""
-    from server.core import pg
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -125,7 +128,7 @@ async def shared_embedding_source(
     from server.memory.store.reads import memory_rows_by_identity_keys
     from server.memory.store.rows import _hydrate
 
-    shared = await writer_head(row["org"], row["namespace"], row["memory_key"], ch=ch)
+    shared = await fetch_shared(row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch)
     if not shared or shared.get("tombstoned_at") is not None:
         return None
     entries = shared.get("promoted_from") or []
@@ -218,39 +221,42 @@ async def repair_shared_embeddings(
     return written
 
 
-async def writer_head(
-    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
-) -> dict[str, Any] | None:
-    """The key's newest shared row, which a writer's check reads: the Postgres head under
-    the Postgres authority, else loom.shared FINAL read strongly. None when it has none."""
-    from server.core import pg
-
-    if pg.enabled():
-        from server.memory.store import pg_shared
-
-        head = await pg_shared.read_head(org, namespace, memory_key)
-        return None if head is None else head.row
-    return await fetch_shared(org, namespace, memory_key, strong=True, ch=ch)
+# What `guidance_heads` reads of each row.
+_GUIDANCE_COLUMNS = (
+    "namespace",
+    "memory_key",
+    "value",
+    "version",
+    "superseded_by",
+    "tombstoned_at",
+)
 
 
 async def guidance_heads(
     org: str, keys: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Current lifecycle of shared rows named by the authorized search window."""
+    """Current lifecycle of shared rows named by the authorized search window: under the
+    Postgres authority their heads, a tombstone included."""
     if not keys:
         return {}
-    rows = await query_all_sliced(
-        _default_client(),
-        f"""
-        SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
-        FROM loom.shared FINAL
-        PREWHERE org = {{org:String}}
-          AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
-        """,
-        {"org": org, "keys": sorted(set(keys))},
-        "keys",
-    )
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        heads = await pg_shared.head_rows(org, keys)
+        rows = [{c: row.get(c) for c in _GUIDANCE_COLUMNS} for row in heads.values()]
+    else:
+        rows = await query_all_sliced(
+            _default_client(),
+            f"""
+            SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
+            FROM loom.shared FINAL
+            PREWHERE org = {{org:String}}
+              AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
+            {_SEQUENTIAL if read_your_writes_enabled() else ""}
+            """,
+            {"org": org, "keys": sorted(set(keys))},
+            "keys",
+        )
     # The body a shared hit serves is hashed as `shared_embedding_source` hashes it.
     return {
         (str(r["namespace"]), str(r["memory_key"])): {
@@ -273,11 +279,17 @@ async def fetch_shared(
     collapses earlier promotions/demotes. Returns the row dict; the
     caller checks `tombstoned_at` for liveness. `strong` reads every
     acknowledged write, a write another replica made just before included.
+    Under the Postgres authority the key's head, which every read sees.
 
     `promoted_from_candidate_id` is NULL for the auto-promote path;
     populated by learnings.review so memory.lineage resolves the
     candidate by FK lookup instead of a time-window match.
     """
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        head = await pg_shared.read_head(org, namespace, memory_key)
+        return None if head is None else head.row
     ch = ch or _default_client()
     return await ch.query_one(
         """
@@ -345,7 +357,12 @@ async def definition_rows(
     """The live shared definitions' key, `value`, `promoted_from`, `promoted_at`,
     `promotion_event` and `total` (the count of every live shared definition), the most
     recently promoted first (`promoted_at`, then `promotion_event` as text), at most twice
-    `ceiling`, read strongly. Past the first `ceiling` the value is ''."""
+    `ceiling`, read strongly. Past the first `ceiling` the value is ''. Under the Postgres
+    authority from the heads."""
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        return await pg_shared.definition_rows(org, namespace, ceiling)
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -386,7 +403,12 @@ async def shared_definitions(
     `strong` reads with sequential consistency.
 
     A term that is not a string reads as '', aliases that are not an array as [], and an
-    alias that is not a string as its JSON text."""
+    alias that is not a string as its JSON text. Under the Postgres authority from the
+    heads."""
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        return await pg_shared.definitions(org, namespace, limit)
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -415,9 +437,19 @@ async def shared_definitions(
 async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, int]]:
-    """The stored `value` (JSON text) and the version of each live shared row under `keys`."""
+    """The stored `value` (JSON text) and the version of each live shared row under `keys`:
+    under the Postgres authority each live head's."""
     if not keys:
         return {}
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
+        return {
+            key: (str(row["value"]), int(row["version"]))
+            for (_, key), row in heads.items()
+            if row.get("tombstoned_at") is None
+        }
     ch = ch or _default_client()
     rows = await ch.query_all(
         """

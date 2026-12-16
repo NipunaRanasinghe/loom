@@ -186,7 +186,7 @@ async def _refuse_unchecked_publication(
     otherwise refuse."""
     from server.memory.domain import suite_gate
     from server.memory.store import suite_gate as suite_reads
-    from server.memory.store.shared import writer_head
+    from server.memory.store.shared import fetch_shared
 
     # The hash the publication permit binds and a runner records results under.
     sha = sha256_value(source.value)
@@ -199,7 +199,7 @@ async def _refuse_unchecked_publication(
     else:
         if check is None:
             return
-    shared = await writer_head(pair[0], pair[1], target_key, ch=ch)
+    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
     if (
         shared is not None
         and shared["tombstoned_at"] is None

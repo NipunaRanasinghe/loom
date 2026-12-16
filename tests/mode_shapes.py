@@ -128,7 +128,7 @@ _USER_ERASURE = "erasure.request.user_id"
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_HEADS = ("document and shared-row heads in Postgres", "N+2")
+_HEADS = ("document heads in Postgres", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -427,14 +427,10 @@ P_KEPT: tuple[Kept, ...] = (
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the shared definitions, entity names and queued extractions it scans.
+    # the entity names and queued extractions it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    *_kept(
-        ("memory.search",),
-        ["final:shared", "final:entity_summaries", "final:memory_extraction_queue"],
-        _SCAN,
-    ),
+    *_kept(("memory.search",), ["final:entity_summaries", "final:memory_extraction_queue"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
     *_kept(
@@ -483,7 +479,6 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_reinforcement",
             "memory_user_corrections",
             "session_summaries",
-            "shared",
         ),
         _BARRIER,
         sent_by="raced",

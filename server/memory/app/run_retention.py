@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.memory.app import webhooks
 from server.memory.domain.webhook_events import memory_change
@@ -123,8 +124,14 @@ async def load_run_rows(
 
 
 async def promoted_keys_of(ch: Any, *, org: str, namespace: str, keys: list[str]) -> set[str]:
+    """Those of `keys` the namespace holds a live shared copy of: under the Postgres
+    authority, a live shared head."""
     if not keys:
         return set()
+    if pg.enabled():
+        from server.memory.store import pg_shared
+
+        return await pg_shared.live_keys(org, namespace, keys)
     rows = await ch.query_all(
         """
         SELECT DISTINCT memory_key FROM loom.shared FINAL

@@ -495,7 +495,10 @@ its version is the head's, and a tombstone's is a retired row at its own version
 vector that lands late stays below it. A search's barrier waits on no `shared.publish` job:
 the send's insert leaves its unconfirmed markers, as every direct write does. A shared
 commit is no memory revision, and its erasure keeps today's rules: a user's copies are the
-heads its sources name, and the copies of the summaries the user's memories fed.
+heads its sources name, and the copies of the summaries the user's memories fed. Every read
+of a shared copy by key or by namespace reads the heads (`server/memory/store/shared.py`),
+and the projection serves the scans, such as a promotion's conflict check and a read at a
+time field.
 
 A promotion, a definition and a demote commit the head and its job in one transaction, with
 no ClickHouse statement while it is open, and send the job's rows after the commit, and for

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -506,6 +506,56 @@ async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> N
     await _head("n", "plain", 3, {}, value='{"term": "T"}')
     found = await pg_shared.definitions("o", "n", 10)
     assert [(d["memory_key"], d["term"], d["aliases"]) for d in found] == [(term, "T", ["t", "1"])]
+
+
+# -- the readers ------------------------------------------------------------------------------
+
+
+async def test_the_readers_by_key_read_one_orgs_heads_a_sealed_one_opened(dsn: str) -> None:
+    from server.cli import instance_export
+
+    await _head("n", "live", 3, {_entry("alice", "live"): None})
+    await _head("m", "sealed", 4, {_entry("bob", "sealed", "m"): None}, content_key=b"k" * 32)
+    await _head("n", "demoted", 5, {_entry("alice", "demoted"): None}, tombstoned_at=PROMOTED)
+    keys = [("n", "live"), ("m", "sealed"), ("n", "demoted"), ("n", "never"), ("n", "k\x00")]
+    got = await pg_shared.head_rows("o", keys)
+    assert sorted(got) == [("m", "sealed"), ("n", "demoted"), ("n", "live")]
+    assert got[("m", "sealed")]["value"] == "value of sealed"
+    assert SEALED not in got[("m", "sealed")] and got[("m", "sealed")]["version"] == 4
+    assert got[("n", "demoted")]["tombstoned_at"] == PROMOTED
+    assert await pg_shared.head_rows("other", keys) == {}
+    assert await pg_shared.live_keys("o", "n", ["live", "demoted", "never", "k\x00"]) == {"live"}
+    # The export counts the live heads it leaves behind.
+    counted = await instance_export._pg_counts(
+        *instance_export._PG_LEFT_BEHIND["shared"], ["o"], None
+    )
+    assert sorted((r["namespace"], r["n"]) for r in counted) == [("m", 1), ("n", 1)]
+
+
+async def test_the_definition_list_counts_every_live_definition_past_its_ceiling(
+    dsn: str,
+) -> None:
+    from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+
+    for days, key in enumerate(("a", "b", "c")):
+        await _head(
+            "n",
+            DEFINITION_KEY_PREFIX + key,
+            3,
+            {},
+            memory_type="definition",
+            value=f'{{"term": "{key}"}}',
+            promoted_at=PROMOTED - timedelta(days=days),
+        )
+    await _head(
+        "n", DEFINITION_KEY_PREFIX + "gone", 3, {}, memory_type="definition", tombstoned_at=PROMOTED
+    )
+    rows = await pg_shared.definition_rows("o", "n", 2)
+    assert [(r["memory_key"], r["value"], r["total"]) for r in rows] == [
+        (DEFINITION_KEY_PREFIX + "a", '{"term": "a"}', 3),
+        (DEFINITION_KEY_PREFIX + "b", '{"term": "b"}', 3),
+        (DEFINITION_KEY_PREFIX + "c", "", 3),
+    ]
 
 
 # -- the first boot's copy -------------------------------------------------------------------
