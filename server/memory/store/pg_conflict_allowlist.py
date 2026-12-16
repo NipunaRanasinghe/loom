@@ -1,6 +1,6 @@
 """The conflict allowlist under the Postgres authority: one row of `loom.conflict_allowlist`
 per live pair of memory keys, in (min, max) order, written in one transaction and read by
-key (schemas/pg_migrations/060_conflict_allowlist.sql). ClickHouse holds none of these
+key (schemas/pg_migrations/064_conflict_allowlist.sql). ClickHouse holds none of these
 writes.
 
 A write takes the refusal locks of the pair's namespace with user '-' (the pairs are an
