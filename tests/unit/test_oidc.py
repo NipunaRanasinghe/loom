@@ -509,7 +509,15 @@ async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monk
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     census: list[tuple[str, str]] = []
 
-    async def in_use(org: str, namespace: str, tables: list[str], *, ch: Any = None) -> bool:
+    async def in_use(
+        org: str,
+        namespace: str,
+        tables: list[str],
+        *,
+        ch: Any = None,
+        heads: frozenset[str] = frozenset(),
+    ) -> bool:
+        assert heads == frozenset()  # ClickHouse-only reads every mirror's leg
         census.append((org, namespace))
         return False
 

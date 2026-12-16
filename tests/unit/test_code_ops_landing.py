@@ -95,18 +95,47 @@ async def test_an_op_that_keeps_undone_answers_and_raises_waits_on_nothing(
     assert owed["polls"] == []
 
 
-async def test_clickhouse_only_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def refuse(*a: Any, **k: Any) -> Any:
+async def test_a_clickhouse_only_code_op_writes_clickhouse_and_sends_no_postgres_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.store.index.code_repos import CodeReposMixin
+
+    def refuse(*a: Any, **k: Any) -> Any:
         raise AssertionError("no Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg, "fetchval", refuse)
+    for name in ("fetch", "fetchrow", "fetchval", "execute", "transaction"):
+        monkeypatch.setattr(pg, name, refuse)
+    monkeypatch.setattr(pg_mirrors, "landed", refuse)
+
+    class _CH:
+        def __init__(self) -> None:
+            self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+            self.executed: list[str] = []
+
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            self.inserted.append((table, rows))
+
+        async def query_one(self, sql: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"n": 1}
+
+        async def execute(self, sql: str, *_a: Any, **_k: Any) -> None:
+            self.executed.append(sql)
+
+    ch = _CH()
+    repos = CodeReposMixin(ch)  # type: ignore[arg-type]
+    # A restricted row, which under Postgres owes a wait for its mirror delivery.
+    row = {"org": "acme", "namespace": "code-a", "classification": "restricted", "active": True}
 
     @pg_registry.landing_keeps(lambda answer: False)
     async def op() -> str:
+        await repos.insert_code_repo_row(row)
+        assert await repos.deactivate_code_repo("acme", "code-b")
         return "answer"
 
     assert await op() == "answer"
+    assert ch.inserted == [("loom.code_repos", [row])]
+    assert len(ch.executed) == 1 and "INSERT INTO loom.code_repos" in ch.executed[0]
 
 
 def test_the_code_ops_keep_an_answer_that_reports_work_left_undone() -> None:

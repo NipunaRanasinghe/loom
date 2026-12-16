@@ -1737,9 +1737,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row of `org` or a row of a table
-    `pg_holds_namespace` reads: one committed but not yet delivered to ClickHouse makes
-    the org taken there too."""
+    """Whether the Postgres authority holds a registry row of `org` or a row of a table of
+    `PG_IN_USE_TABLES`: one committed but not yet delivered to ClickHouse makes the org
+    taken there too. A head of `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror
+    in ClickHouse, which waits for the org's undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     tables = ("loom.namespaces", *PG_IN_USE_TABLES)

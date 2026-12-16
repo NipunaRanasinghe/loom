@@ -449,15 +449,17 @@ def test_the_in_use_read_is_sequential_for_every_caller(monkeypatch: pytest.Monk
 def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the Postgres authority, a memory committed but not yet delivered to
-    ClickHouse is in no census table there."""
-    from server.core import pg
+    """With the Postgres authority, a memory or repository entry committed but not yet
+    delivered to ClickHouse is in no census table there."""
+    from server.core import mode_steps, pg, pg_code_repos
     from server.identity.app.directory import IdentityDirectory
 
     asked: list[tuple[Any, ...]] = []
+    statements: list[str] = []
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         asked.append(args)
+        statements.append(sql)
         return {"?column?": 1} if args == ("dev", "team") else None
 
     async def _ch_finds_nothing(*_a: Any, **_k: Any) -> bool:
@@ -465,10 +467,12 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     monkeypatch.setattr(namespace_census, "in_use", _ch_finds_nothing)
     assert asyncio.run(IdentityDirectory().in_use("dev", "team"))
     assert not asyncio.run(IdentityDirectory().in_use("dev", "other"))
     assert asked == [("dev", "team"), ("dev", "other")]
+    assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
 
 
 def test_a_collection_name_is_not_signed_up(ch: _CH) -> None:

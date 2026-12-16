@@ -349,7 +349,7 @@ async def landing() -> AsyncIterator[None]:
     finally:
         owed.open = False  # a task the block started writes after it: that write waits
         _landing.reset(token)
-    await _land(owed.seqs)
+    await land(owed.seqs)
 
 
 def landing_keeps[**P, R](

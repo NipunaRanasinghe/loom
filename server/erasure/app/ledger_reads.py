@@ -30,7 +30,8 @@ def namespace_tables() -> list[str]:
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether Postgres holds a memory of (org, namespace) (`steps_pg.pg_holds_namespace`)."""
+    """Whether Postgres holds a memory or a live repository entry of (org, namespace)
+    (`steps_pg.pg_holds_namespace`)."""
     return await steps_pg.pg_holds_namespace(org, namespace)
 
 
