@@ -8,7 +8,8 @@ it does), and the ingest worker clones and indexes it.
 ``config_entries()`` (authorization) and ``configured_repos()`` (every other
 reader) stay synchronous, so this module keeps an in-process snapshot refreshed by
 ``refresh_db_repos`` (boot and every ``code_repos_refresh_seconds`` on every process,
-every ingest pass, every code.repos call, and at once after an add).
+every ingest pass, every code.repos call, and at once after an add). Under the Postgres
+authority each read after a process's first re-reads only the orgs whose entries changed.
 
 A private remote's token is stored encrypted (Fernet keyed from the JWT
 secret with a domain separator) and never returned over the wire.
@@ -30,10 +31,11 @@ from server.code.domain.index.repos import (
     RepoConfig,
     registry_repos,
     registry_unread,
+    replace_registry_orgs,
     set_registry_repos,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
-from server.core import readiness
+from server.core import pg, readiness
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -195,6 +197,55 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
     return registry_repos()
 
 
+def _snapshot(rows: list[dict[str, Any]]) -> tuple[list[RepoConfig], frozenset[tuple[str, str]]]:
+    """The entries of the active rows, and the (org, namespace) of the page rows."""
+    page = frozenset(
+        (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
+    )
+    active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
+    return [row_to_config(r) for r in active], page
+
+
+# Under the Postgres authority: the largest change seq this process's snapshot holds, None
+# before its first whole read (`_read_changes`).
+_cursor: int | None = None
+_reading: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _one_read() -> asyncio.Lock:
+    """One registry read at a time (per event loop: a lock binds to one), so a read applies
+    only after the one that started before it."""
+    global _reading
+    loop = asyncio.get_running_loop()
+    if _reading is None or _reading[0] is not loop:
+        _reading = (loop, asyncio.Lock())
+    return _reading[1]
+
+
+async def _read_changes() -> None:
+    """The registry under the Postgres authority: the whole head on the process's first
+    read, its cursor taken before it, then only the orgs whose rows changed past the
+    cursor, whose entries and page namespaces replace theirs in the snapshot. Every write
+    marks its org in its own transaction (`pg_code_repos.mark`), so a read after a write
+    sees it as a whole read would."""
+    global _cursor
+    from server.core import pg_code_repos
+
+    async with _one_read():
+        if _cursor is None:
+            cursor = await pg_code_repos.change_cursor()
+            set_registry_repos(*_snapshot(await pg_code_repos.registry_rows()))
+            _cursor = cursor
+            return
+        changed = await pg_code_repos.changes_after(_cursor)
+        if not changed:
+            return
+        orgs = [org for org, _ in changed]
+        entries, page = _snapshot(await pg_code_repos.registry_rows(orgs))
+        replace_registry_orgs(frozenset(orgs), entries, page)
+        _cursor = changed[-1][1]
+
+
 async def read_registry(ch: Any | None = None) -> bool:
     """Read loom.code_repos into the snapshot now. False when that read failed
     and the last snapshot was kept, noted; True with self-service off."""
@@ -202,14 +253,12 @@ async def read_registry(ch: Any | None = None) -> bool:
     if not settings.code_self_service_enabled:
         return True
     try:
-        from server.code.store.index import CodeRepo
+        if pg.enabled():
+            await _read_changes()
+        else:
+            from server.code.store.index import CodeRepo
 
-        rows = await CodeRepo(ch).registry_rows()
-        page = frozenset(
-            (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
-        )
-        active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
-        set_registry_repos([row_to_config(r) for r in active], page)
+            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
@@ -285,9 +334,10 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
 
 
 def reset_for_tests() -> None:
-    global _LOADED_AT
+    global _LOADED_AT, _cursor, _reading
     reset_snapshot_for_tests()
     _LOADED_AT = -1e12
+    _cursor, _reading = None, None
 
 
 async def active_count(org: str, ch: Any | None = None) -> int:
@@ -450,7 +500,7 @@ async def upsert_access(
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
-    from server.core import pg, pg_code_repos
+    from server.core import pg_code_repos
 
     if current and pg.enabled():
         changed = await pg_code_repos.change_access(

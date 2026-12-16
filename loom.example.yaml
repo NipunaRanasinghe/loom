@@ -1402,7 +1402,8 @@ settings:
   # in code_index_state (400 ≈ 1 min at the live rate). [restart]
   # code_bootstrap_files_per_pass: 400
 
-  # Seconds between re-reads of loom.code_repos. [restart]
+  # Seconds between re-reads of loom.code_repos; under the Postgres authority each
+  # re-read reads only the orgs whose repository entries changed. [restart]
   # code_repos_refresh_seconds: 30
 
   # Seconds a bare clone may take before the worker gives up for the pass and retries

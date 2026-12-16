@@ -164,6 +164,15 @@ class _RefusingClickHouse:
     query_one = execute = insert = query_all
 
 
+def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any]:
+    """The statements of one write but its last two, which mark its org changed under the
+    change lock (`pg_code_repos.mark`)."""
+    *write, (lock, _), (change, args) = sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    return write
+
+
 # -- writes ---------------------------------------------------------------------------------
 
 
@@ -191,7 +200,7 @@ async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restri
         created_by="ann",
         ch=_RefusingClickHouse(),
     )
-    (upsert, upsert_args), (owe, owe_args) = head["sent"]
+    (upsert, upsert_args), (owe, owe_args) = _marked(head["sent"])
     assert upsert.startswith("INSERT INTO loom.code_repos AS c") and "ON CONFLICT" in upsert
     columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
     # Postgres sets the version and the update time: the writer sends neither.
@@ -212,7 +221,8 @@ async def test_a_standard_add_and_a_retirement_only_owe(head: dict[str, Any]) ->
         {"org": ORG, "namespace": "code-c", "classification": "restricted", "active": False}
     )
     assert head["landed"] == []
-    assert len(head["sent"]) == 4
+    first, second = head["sent"][:4], head["sent"][4:]
+    assert len(_marked(first)) == len(_marked(second)) == 2
 
 
 async def test_text_postgres_cannot_store_is_refused_before_any_write(
@@ -236,7 +246,7 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
         current=current,
         ch=_RefusingClickHouse(),
     )
-    (update, args), (owe, _) = head["sent"]
+    (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
     assert args == (ORG, "code-a", "restricted", "closed", "ann")
@@ -250,7 +260,7 @@ async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
     await repo_registry.upsert_access(
         cfg, classification="standard", join_policy="open", created_by="ann", current=None
     )
-    ((upsert, _), _) = head["sent"]
+    ((upsert, _), _) = _marked(head["sent"])
     assert upsert.startswith("INSERT INTO loom.code_repos")
 
 
@@ -259,13 +269,13 @@ async def test_a_removal_is_one_update_and_false_with_no_active_row(
 ) -> None:
     repo = CodeRepo(_RefusingClickHouse())
     assert await repo.deactivate_code_repo(ORG, "code-a")
-    (update, args), (owe, _) = head["sent"]
+    (update, args), (owe, _) = _marked(head["sent"])
     assert "SET active = false" in update and update.endswith("AND active RETURNING true")
     assert "mirror_deliveries" in owe and head["landed"] == []
     head["sent"].clear()
     head["answer"] = None
     assert not await pg_code_repos.deactivate(ORG, "gone")
-    assert len(head["sent"]) == 1  # no delivery owed
+    assert len(head["sent"]) == 1  # no delivery owed, no change marked
 
 
 # -- reads ----------------------------------------------------------------------------------

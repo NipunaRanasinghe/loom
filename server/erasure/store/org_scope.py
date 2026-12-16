@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_mirrors
+from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -124,11 +124,14 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
 @dataclasses.dataclass(frozen=True)
 class Batch:
     """A Postgres table the deletion walks: its primary key's columns after `org`, each
-    with its type, and whether its rows hold a publisher's lease (deliveries)."""
+    with its type, whether its rows hold a publisher's lease (deliveries), and whether a
+    batch that deleted rows marks the org changed for the processes that cache the table
+    (`pg_code_repos.mark`)."""
 
     table: str
     keys: tuple[tuple[str, str], ...]
     leased: bool = False
+    marks: bool = False
 
 
 # In the order the job walks them: the revisions first, whose deliveries go with them by
@@ -267,7 +270,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
     # Last, after `loom.mirror_deliveries` as every mirrored head: a deletion an earlier
     # build left at this step, its cursor an index into its shorter list, still reaches it.
-    Batch("loom.code_repos", (("namespace", "text"),)),
+    # Marked, so every process drops the org's entries and fetch tokens at its next read.
+    Batch("loom.code_repos", (("namespace", "text"),), marks=True),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -284,6 +288,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
+    "loom.code_repos_changes": (
+        "the repository registry's last change number per org, no content; kept so a "
+        "process that reads after the deletion still drops the org's entries."
+    ),
 }
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
@@ -469,6 +477,8 @@ async def delete_pg_batch(
     if batch.table == "loom.memory_revisions":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
+    if row["n"] and batch.marks:
+        await pg_code_repos.mark(conn, org)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

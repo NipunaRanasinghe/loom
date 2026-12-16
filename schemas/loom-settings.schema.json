@@ -1891,7 +1891,7 @@
         "code_repos_refresh_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Seconds between re-reads of loom.code_repos."
+          "description": "Seconds between re-reads of loom.code_repos; under the Postgres authority each re-read reads only the orgs whose repository entries changed."
         },
         "code_repos_root": {
           "default": "var/code_repos/self",

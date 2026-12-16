@@ -370,6 +370,19 @@ def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str
     _registry_loaded = True  # last: no reader sees a first read before all of it
 
 
+def replace_registry_orgs(
+    orgs: frozenset[str], entries: list[RepoConfig], page: frozenset[tuple[str, str]]
+) -> None:
+    """Replace the snapshot's entries and page namespaces of `orgs` with a fresh read of
+    those orgs alone, keeping every other org's entries as they were built, in the order a
+    whole read lists them."""
+    kept = [c for c in _registry_repos if c.org not in orgs]
+    set_registry_repos(
+        sorted(kept + list(entries), key=lambda c: (c.org, c.namespace)),
+        frozenset(p for p in _page_namespaces if p[0] not in orgs) | page,
+    )
+
+
 def page_namespaces() -> frozenset[tuple[str, str]]:
     """(org, namespace) of every branch added from the page, removed ones too, and of every
     operator entry retired there (no I/O); empty while self-service is off."""

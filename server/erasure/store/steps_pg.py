@@ -1462,6 +1462,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "keyed by (org, namespace) holding no memory or source content; retired by "
         "active = false, as its ClickHouse table, and deleted with the org."
     ),
+    "loom.code_repos_changes": (
+        "an org and the change number of its last repository registry write; no content; "
+        "kept when the org is deleted, so a process that reads afterwards drops the org."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."

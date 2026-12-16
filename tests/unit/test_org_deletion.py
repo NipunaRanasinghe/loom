@@ -128,6 +128,35 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
     )
 
 
+async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -> None:
+    """A process drops a deleted org's repository entries, fetch tokens included, at its
+    next registry read, which reads only the orgs marked since its last."""
+    from server.core import pg_code_repos
+
+    class Conn:
+        def __init__(self, n: int) -> None:
+            self.n = n
+            self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.sent.append((sql, args))
+            return {"n": self.n, "left_s": None, "last": None}
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            self.sent.append((sql, args))
+
+    assert [b.table for b in org_scope.PG_ORG_BATCHES if b.marks] == [pg_code_repos.TABLE]
+    registry = org_scope.PG_ORG_BATCHES[-1]
+    deleted = Conn(2)
+    await org_scope.delete_pg_batch(deleted, "acme", registry, None, 100)
+    (_, (lock, _), (change, args)) = deleted.sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ("acme",)
+    for conn, batch in ((Conn(0), registry), (Conn(2), org_scope.PG_ORG_BATCHES[0])):
+        await org_scope.delete_pg_batch(conn, "acme", batch, None, 100)
+        assert len(conn.sent) == 1, batch.table
+
+
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:
     from server.memory.store import pg_memory
 
