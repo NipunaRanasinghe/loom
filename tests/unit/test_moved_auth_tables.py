@@ -223,7 +223,8 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # `_SOURCES`'s sessions, read by `_pg_page` under Postgres.
         "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_oauth_store.live_sessions",
-        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` counts the grants.
+        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
+        # last of them lapses.
         "server/cli/secrets.py:<module>": "ch_only",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",

@@ -546,8 +546,10 @@ async def test_reseal_waits_for_the_sessions_issued_before_the_root_was_recorded
 async def test_the_reads_and_an_org_deletion_use_their_indexes(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """20,000 refresh grants over 100 orgs, 2,000 clients and owed revocations: a grant and
-    a client by id, a subject's sessions and an org deletion's batches each read an index."""
+    """20,000 refresh grants over 100 orgs, none holding an identity provider token, 2,000
+    clients and owed revocations: a grant and a client by id, a subject's sessions, the
+    sweep, the reseal's read of the last grant to lapse and an org deletion's batches each
+    read an index."""
     await admin.execute(
         "INSERT INTO loom.oauth_state (org, record_type, id, subject, family, expires_at) "
         "SELECT 'org-' || (i % 100), 'session_refresh', md5(i::text), 'u' || (i % 4000), "
@@ -579,14 +581,23 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
     assert "oauth_state_id" in plan or "oauth_state_pkey" in plan, plan
     plan = await _plan(admin, families, *families_args)
     assert "oauth_state_families" in plan, plan
-    # An idle pass of the expiry sweep, and the reseal's read of the last grant to lapse,
-    # read a range of the expiry index: both bounds are its condition, neither a filter.
+    # The reseal's read of the last grant to lapse, over a range holding all 20,000 grants,
+    # with no bound (the previous root still recorded) and with one: none holds an identity
+    # provider token, as under a password login, and the index it reads holds only those
+    # that do, so it walks none of them.
+    sent.clear()
+    for before in (None, int(time.time()) + 2 * DAY):
+        assert await pg_oauth_store.last_grant_lapse(before) == 0
+    for sql, args in sent:
+        plan = await _plan(admin, sql, *args)
+        assert "using oauth_state_sealed_grants" in plan and "Filter" not in plan, plan
+    # An idle pass of the expiry sweep reads a range of the expiry index: both bounds are
+    # its condition, neither a filter.
     sent.clear()
     since = datetime.now(UTC) - timedelta(days=1)
     for after in (None, since):
         assert await pg_oauth_store.expire(500, after) == (0, None)
         assert await pg_oauth_store.expired_age(after) == 0
-    assert await pg_oauth_store.last_grant_lapse(int(time.time()) + 3600) == 0
     for sql, args in sent:
         plan = await _plan(admin, sql, *args)
         assert "oauth_state_expires" in plan, plan

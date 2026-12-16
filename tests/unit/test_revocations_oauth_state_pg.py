@@ -719,9 +719,10 @@ async def test_reseal_waits_for_the_sessions_issued_before_the_root_was_recorded
     sql, args = postgres.sent[-1]
     late = 2 * float(settings.instance_heartbeat_seconds)
     assert args == (int(at.timestamp() + 30 * 86400 + late),)
-    # The top of a range of the expiry index, and only grants holding a provider's token.
+    # The top of a range of the grants holding a provider's token, which have their own
+    # index (the plan: tests/integration/test_revocations_oauth_state_pg.py).
     assert sql.startswith("SELECT max(expires_at) FROM loom.oauth_state")
-    assert "expires_at <> 0 AND expires_at >" in sql and "upstream_refresh <> ''" in sql
+    assert "record_type = 'session_refresh' AND upstream_refresh <> ''" in sql
     # The previous root still recorded: every live grant is sealed under it.
     postgres.answers[root] = {"sealed_key": keyring._root_record("old"), "created_at": at}
     await secrets_cli._lapsing_grants()

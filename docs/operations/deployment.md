@@ -340,12 +340,12 @@ back.
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
   stops opening without it (under the Postgres authority up to 30 days later: the SSO
-  sessions signed in before the rotation are not resealed, and lapse). Each `loom secrets reseal` refuses while a model change is
-  pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
-  first. The keyring commands and `loom mint-token` refuse to run
-  with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
-  `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
-  holds another.
+  sessions signed in before the rotation are not resealed, and lapse). Each
+  `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
+  retry or discard a failed one in Admin › Models first. The keyring commands and
+  `loom mint-token` refuse to run with any other root secret than the one recorded;
+  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
+  (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
