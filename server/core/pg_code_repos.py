@@ -6,8 +6,9 @@ ClickHouse table of the same name a security mirror (`server.core.pg_mirrors`) w
 
 Every write is one transaction: the head row, versioned under its row lock above both its
 last version and the Postgres clock in nanoseconds, and its mirror delivery. A write that
-leaves a row active and restricted answers once the sender landed it (`pg_mirrors.landed`,
-which a code op defers to its end); any other only owes its delivery.
+leaves a row active and restricted answers once the sender landed it, at the end of the
+enclosing `pg_registry.landing` block if any (a code op's); any other only owes its
+delivery.
 
 The first boot of this build copies ClickHouse's rows here and swaps in the mirror without
 the token column (`copy_step`, the one-time step `STEP`). Until that step has passed every
@@ -298,7 +299,7 @@ def _upsert_sql(columns: Sequence[str]) -> str:
 async def _answer(org: str, seq: int, *, narrowing: bool) -> None:
     # A row registered or made restricted answers once the views can leave it out.
     if narrowing:
-        await pg_mirrors.landed(org, [seq])
+        await pg_registry.land({org: [seq]})
 
 
 async def put(row: Mapping[str, Any]) -> None:

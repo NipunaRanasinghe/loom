@@ -182,6 +182,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
 
     monkeypatch.setattr(repo_registry, "read_registry", readable)
     monkeypatch.setattr(mode_steps, "run_once", zero)
+    monkeypatch.setattr(mode_steps, "open_steps", empty)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", zero)
     monkeypatch.setattr(pg_code_repos, "rebuild_mirror", zero)
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)

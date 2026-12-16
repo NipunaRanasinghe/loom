@@ -19,14 +19,23 @@ nothing.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import ch_params, grant_cache, mode_steps, pg, pg_generations, pg_mirrors
+from server.core import (
+    ch_params,
+    grant_cache,
+    mode_steps,
+    pg,
+    pg_generations,
+    pg_lease,
+    pg_mirrors,
+)
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.numbers import FLOAT32_MAX
@@ -343,8 +352,37 @@ async def landing() -> AsyncIterator[None]:
     await _land(owed.seqs)
 
 
-async def _land(owed: dict[str, list[int]]) -> None:
-    """Leave `owed` to the enclosing `landing` block, or with none wait for it now."""
+def landing_keeps[**P, R](
+    undone: Callable[[R], bool],
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
+    """`landing()` as a decorator, but an answer that `undone` says reports work the call
+    left undone (a branch an add skipped, one retired and not erased) is returned even when
+    the wait runs out: it is the only record of that work."""
+
+    def wrap(op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        @functools.wraps(op)
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            answered: list[R] = []
+            try:
+                async with landing():
+                    answered.append(await op(*args, **kwargs))
+            except pg_lease.PublicationPending:
+                if not answered or not undone(answered[0]):
+                    raise
+                log.warning(
+                    "%s answers before its mirror rows landed: its answer reports work left undone",
+                    op.__name__,
+                )
+            return answered[0]
+
+        return run
+
+    return wrap
+
+
+async def land(owed: Mapping[str, Sequence[int]]) -> None:
+    """Leave `owed` to the enclosing `landing` block, or with none wait for it now. The
+    repository registry's writes wait this way too (`server.core.pg_code_repos`)."""
     block = _landing.get()
     if block is not None and block.open:
         for org, seqs in owed.items():
@@ -384,7 +422,7 @@ async def write(rows: Sequence[Mapping[str, Any]], *, grants: bool = False) -> N
         return
     async with grant_cache.writing() as w:
         owed = await put(w, rows, grants=grants)
-    await _land(owed)
+    await land(owed)
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
@@ -412,7 +450,7 @@ async def change_all(
             if new is not None:
                 rows.append(new)
         owed = await put(w, rows, grants=grants)
-    await _land(owed)
+    await land(owed)
     return rows
 
 

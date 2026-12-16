@@ -1,7 +1,7 @@
-"""`pg_mirrors.waits_once`: a code op's writes record the deliveries they owe, and the op
-waits for them all once, after its last step; an op that raises waits on nothing, an answer
-that reports work left undone is returned when the wait runs out, a task that outlives the
-op waits where it writes, and ClickHouse-only opens no scope."""
+"""A code op is one `pg_registry.landing` block: the repository registry's waits leave
+their deliveries to it beside the namespace registry's, and the op waits for them all once,
+after its last step. `landing_keeps` returns an answer that reports work left undone when
+that wait runs out, and an op that raises answers its own error."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.core import background, pg, pg_lease, pg_mirrors
+from server.core import pg, pg_code_repos, pg_lease, pg_mirrors, pg_registry
 
 
 @pytest.fixture
@@ -29,21 +29,21 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-async def test_an_op_waits_once_after_its_last_step(owed: dict[str, Any]) -> None:
+async def test_a_restricted_entry_waits_at_the_end_of_the_op(owed: dict[str, Any]) -> None:
     steps: list[str] = []
 
-    @pg_mirrors.waits_once()
+    @pg_registry.landing()
     async def op() -> str:
-        await pg_mirrors.landed("acme", [1])  # the directory row, inside a claim
-        steps.append("after the first write")
-        await pg_mirrors.landed("acme", [2])
-        await pg_mirrors.landed("beta", [7])
+        await pg_code_repos._answer("acme", 2, narrowing=True)  # the repository row
+        steps.append("after the write")
+        await pg_registry.land({"acme": [1], "beta": [7]})  # the directory rows
+        await pg_code_repos._answer("acme", 3, narrowing=False)  # a removal only owes
         steps.append("last step")
         assert owed["polls"] == []  # nothing waited inside the op
         return "answer"
 
     assert await op() == "answer"
-    assert steps == ["after the first write", "last step"]
+    assert steps == ["after the write", "last step"]
     assert owed["polls"] == [("acme", [1, 2]), ("beta", [7])]
 
 
@@ -53,9 +53,9 @@ async def test_an_owed_row_answers_publication_pending_after_every_step(
     owed["owed"].add(("acme", 2))
     steps: list[str] = []
 
-    @pg_mirrors.waits_once()
+    @pg_registry.landing()
     async def op() -> None:
-        await pg_mirrors.landed("acme", [2])
+        await pg_code_repos._answer("acme", 2, narrowing=True)
         steps.append("ran")
 
     with pytest.raises(pg_lease.PublicationPending):
@@ -68,64 +68,45 @@ async def test_an_answer_that_reports_work_left_undone_is_returned_when_the_wait
 ) -> None:
     owed["owed"].add(("acme", 2))
 
-    @pg_mirrors.waits_once(undone=lambda answer: answer == "partly done")
+    @pg_registry.landing_keeps(lambda answer: answer == "partly done")
     async def op(answer: str) -> str:
-        await pg_mirrors.landed("acme", [2])
+        await pg_registry.land({"acme": [2]})
         return answer
 
     assert await op("partly done") == "partly done"
     with pytest.raises(pg_lease.PublicationPending):
         await op("done")
+    owed["owed"].clear()
+    assert await op("done") == "done"
 
 
-async def test_a_task_that_outlives_the_op_waits_where_it_writes(owed: dict[str, Any]) -> None:
-    async def saga() -> None:
-        await pg_mirrors.landed("acme", [5])
-
-    @pg_mirrors.waits_once()
-    async def op() -> None:
-        await background.create_deferred_task(saga())
-        assert owed["polls"] == [("acme", [5])]  # the saga waited itself
-
-    await op()
-    assert owed["polls"] == [("acme", [5])]  # and the op owed nothing
-
-
-async def test_another_keys_delivery_does_not_hold_the_op(owed: dict[str, Any]) -> None:
-    owed["owed"].add(("acme", 99))
-
-    @pg_mirrors.waits_once()
-    async def op() -> None:
-        await pg_mirrors.landed("acme", [3])
-
-    await op()
-
-
-async def test_an_op_that_raises_waits_on_nothing(owed: dict[str, Any]) -> None:
+async def test_an_op_that_keeps_undone_answers_and_raises_waits_on_nothing(
+    owed: dict[str, Any],
+) -> None:
     owed["owed"].add(("acme", 1))
 
-    @pg_mirrors.waits_once()
-    async def op() -> None:
-        await pg_mirrors.landed("acme", [1])
+    @pg_registry.landing_keeps(lambda answer: True)
+    async def op() -> str:
+        await pg_registry.land({"acme": [1]})
         raise LookupError("its own error")
 
     with pytest.raises(LookupError):
         await op()
     assert owed["polls"] == []
-    # Outside an op a write waits where it is.
-    owed["owed"].clear()
-    await pg_mirrors.landed("acme", [1])
-    assert owed["polls"] == [("acme", [1])]
 
 
-async def test_clickhouse_only_opens_no_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_clickhouse_only_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(*a: Any, **k: Any) -> Any:
+        raise AssertionError("no Postgres statement under ClickHouse-only")
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "fetchval", refuse)
 
-    @pg_mirrors.waits_once()
-    async def op() -> Any:
-        return pg_mirrors._owed.get()
+    @pg_registry.landing_keeps(lambda answer: False)
+    async def op() -> str:
+        return "answer"
 
-    assert await op() is None
+    assert await op() == "answer"
 
 
 def test_the_code_ops_keep_an_answer_that_reports_work_left_undone() -> None:
@@ -140,7 +121,7 @@ def test_the_code_ops_keep_an_answer_that_reports_work_left_undone() -> None:
         org="o", namespace="n", repo="r", branch="main", join_policy="open", classification=""
     )
     assert not repo_admin._skipped_branches(add)
-    add.skipped.append({"branch": "dev", "reason": "it may be partly set up"})
+    add.skipped.append({"branch": "dev", "reason": "the org's repository quota is reached"})
     assert repo_admin._skipped_branches(add)
 
     removal = CodeRepoRemoveAllOutput(org="o", repo="r")

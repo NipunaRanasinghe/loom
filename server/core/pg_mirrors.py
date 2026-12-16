@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import functools
 import logging
 import operator
@@ -404,19 +403,10 @@ async def owe(conn: Any, org: str, table: str, key: Sequence[str]) -> int:
     return seq
 
 
-# The deliveries the writes of an op under `waits_once` owe, by org.
-_owed: ContextVar[dict[str, list[int]] | None] = ContextVar("mirror_owed", default=None)
-
-
 async def landed(org: str, seqs: Sequence[int]) -> None:
     """Return once the sender landed these deliveries of `org`; past `pg_mirror_wait_s`,
-    503 PUBLICATION_PENDING (`committed: true`): the head is committed and its row follows.
-    Inside an op under `waits_once`, record them for its one wait and return at once."""
+    503 PUBLICATION_PENDING (`committed: true`): the head is committed and its row follows."""
     if not seqs:
-        return
-    owed = _owed.get()
-    if owed is not None:
-        owed.setdefault(org, []).extend(seqs)
         return
     until = time.monotonic() + float(settings.pg_mirror_wait_s)
     while await pg.fetchval(
@@ -427,54 +417,6 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         if time.monotonic() >= until:
             raise pg_lease.PublicationPending()
         await asyncio.sleep(POLL_S)
-
-
-def leave_op(ctx: contextvars.Context) -> contextvars.Context:
-    """`ctx` for a task that outlives its op (an erasure saga a removal starts): no op waits
-    for its writes, so each waits where it is."""
-    ctx.run(_owed.set, None)
-    return ctx
-
-
-def waits_once[**P, R](
-    undone: Callable[[Any], bool] | None = None,
-) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
-    """An op whose writes owe mirror rows on its way, inside its claims and before steps
-    that must still run (a code op writes the namespace registry and the repository
-    registry): under Postgres each write's wait (`landed`) records its deliveries, and the
-    op waits for them all once, after its last step and outside every claim. An op that
-    raises answers its own error and waits on nothing; the senders land what it owes.
-
-    An answer that `undone` says reports work the op left undone (a branch an add skipped,
-    one retired and not erased) is the only record of it, so it is returned even when the
-    wait runs out, rather than replaced by PUBLICATION_PENDING."""
-
-    def wrap(op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
-        @functools.wraps(op)
-        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-            if not pg.enabled():
-                return await op(*args, **kwargs)
-            owed: dict[str, list[int]] = {}
-            token = _owed.set(owed)
-            try:
-                answer = await op(*args, **kwargs)
-            finally:
-                _owed.reset(token)
-            try:
-                for org, seqs in owed.items():
-                    await landed(org, seqs)
-            except pg_lease.PublicationPending:
-                if undone is None or not undone(answer):
-                    raise
-                log.warning(
-                    "%s answers before its mirror rows landed: its answer reports work left undone",
-                    op.__name__,
-                )
-            return answer
-
-        return run
-
-    return wrap
 
 
 # not a setting: head rows a page of a rebuild reads and sends

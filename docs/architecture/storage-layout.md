@@ -645,15 +645,15 @@ after a registry insert, the Postgres write bumps them and the org's policy in t
 row's transaction.
 
 A code op that writes both the namespace registry and the repository registry
-(`code.repo.add`, `add_branch`, `set_access`, `remove`, `remove_all`) waits once: each
-of its writes records the deliveries it owes, and the op answers after its last step,
-outside its claims, once every one has landed (`waits_once` in
-`server/core/pg_mirrors.py`), so no step after a write is skipped for a slow sender. An
-answer that reports work the op left undone (an extra branch an add skipped, a branch
-`remove_all` retired and did not erase) is the only record of that work, so it is
-returned even when the wait runs out. The op's replay is refused as on ClickHouse-only,
-before any write (`REPO_EXISTS` for an add, `NOT_A_REPO` for a removal), whether or not
-the rows have landed, and the sender lands them either way.
+(`code.repo.add`, `add_branch`, `set_access`, `remove`, `remove_all`) is one such block, and
+a repository registry write that waits leaves its deliveries to it (`pg_registry.land`): the
+op answers after its last step, outside its claims, once every one has landed, so no step
+after a write is skipped for a slow sender. An answer that reports work the op left undone
+(an extra branch an add skipped, a branch `remove_all` retired and did not erase) is the
+only record of that work, so it is returned even when the wait runs out
+(`pg_registry.landing_keeps`). The op's replay is refused as on ClickHouse-only, before any
+write (`REPO_EXISTS` for an add, `NOT_A_REPO` for a removal), whether or not the rows have
+landed, and the sender lands them either way.
 
 The `code_repos` mirror is made by the first Postgres-mode boot of the full stop: its
 one-time step (`head_copied:code_repos`, `server/core/pg_code_repos.py`) copies

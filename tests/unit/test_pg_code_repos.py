@@ -25,7 +25,7 @@ from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "schemas" / "pg_migrations" / "064_code_repos.sql"
+MIGRATION = ROOT / "schemas" / "pg_migrations" / "072_code_repos.sql"
 ORG = "acme"
 
 
