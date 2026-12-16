@@ -2597,9 +2597,11 @@ its isolation lives in ClickHouse:
   closed.
 - A namespace classified restricted in `loom.namespaces` or `loom.code_repos` is in no
   view, whatever the grant: every admitted read of one writes an audit row, which a view
-  cannot. The code repo configuration is outside ClickHouse, so `loom sql-access` checks
-  it instead: it refuses a grant naming one or a wildcard reaching one, and `list` names a
-  grant that a later configuration makes reach one.
+  cannot. Under the Postgres authority both are the Postgres heads' mirrors, and the
+  `code_repos` mirror holds no sealed fetch token. The code repo configuration is outside
+  ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
+  wildcard reaching one, and `list` names a grant that a later configuration makes reach
+  one.
 - The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
   row's value and hash, a redacted value and every value of a key that was ever `high` are
   NULL, rejected and deleted rows are absent. A conversation turn has no label and is

@@ -31,6 +31,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "cache_generations": "empty by design",
     "mirror_deliveries": "empty by design",
     "namespaces": "empty by design",
+    "code_repos": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",

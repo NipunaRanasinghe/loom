@@ -265,6 +265,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
+    # Last, after `loom.mirror_deliveries` as every mirrored head: a deletion an earlier
+    # build left at this step, its cursor an index into its shorter list, still reaches it.
+    Batch("loom.code_repos", (("namespace", "text"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

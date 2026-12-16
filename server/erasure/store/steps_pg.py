@@ -1456,6 +1456,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "collection steps clear its personal columns (`personal.retire`, "
         "`collections.forget_owner`), and it is deleted with the org."
     ),
+    "loom.code_repos": (
+        "the repository registry's head: a repository entry a person added (GitHub "
+        "owner/name, branch, join rule, a sealed fetch token), deployment configuration "
+        "keyed by (org, namespace) holding no memory or source content; retired by "
+        "active = false, as its ClickHouse table, and deleted with the org."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."

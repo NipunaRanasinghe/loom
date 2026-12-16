@@ -892,11 +892,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    issuer's token for an org placed nowhere now goes to the first cell, which places the org
    on itself, where a later cell that alone listed the issuer placed it before: set every
    platform end-user issuer on the first cell too, with the value the other cells have,
-   before its processes start, or such an org's first sign-in answers 401. If the first boot
-   fails or stalls, never start the old build to take the new one out, as step 3 of the
-   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
-   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
-   cause is fixed, or roll back (below).
+   before its processes start, or such an org's first sign-in answers 401. Under the
+   Postgres authority the first boot runs the one-time steps before it serves; one copies
+   the repository registry into Postgres and rebuilds `loom.code_repos` in ClickHouse
+   without its sealed fetch tokens, which only step 5's ClickHouse backup holds afterwards
+   (`head_copied:code_repos`). If the first boot fails or stalls, never start the old build
+   to take the new one out, as step 3 of the upgrade procedure does on a rolling upgrade:
+   the old build would serve on a partly migrated schema. Stop the new build as rollback
+   step 2 does, then start it again once the cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

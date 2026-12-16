@@ -259,6 +259,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("rebuild_mirror", "CREATE TABLE", "{twin}"): 1,
         ("rebuild_mirror", "DROP TABLE IF EXISTS", "{twin}"): 2,
     },
+    # The repository registry mirror's twin, filled from the head without the sealed token
+    # and exchanged for it by the first Postgres-mode boot and `loom reconcile`.
+    "server/core/pg_code_repos.py": {
+        ("rebuild_mirror", "ALTER TABLE", "{_TWIN}"): 1,
+        ("rebuild_mirror", "CREATE TABLE", "{_TWIN}"): 1,
+        ("rebuild_mirror", "DROP TABLE IF EXISTS", "{_TWIN}"): 2,
+    },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,

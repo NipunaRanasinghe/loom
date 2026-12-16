@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import pg_mirrors, pg_registry
+from server.core import pg, pg_code_repos, pg_mirrors, pg_registry
 from server.core.ch import sequential_reads, uncaptured
 from server.core.ch_names import database, quote
 from server.core.repo_base import _CHClient, _default_client
@@ -69,27 +69,39 @@ async def covering(
     )
 
 
+_RESTRICTED_NAMESPACES = (
+    "SELECT org, namespace FROM loom.namespaces FINAL "
+    "WHERE classification = 'restricted' AND {org:String} IN ('*', org)"
+)
+_RESTRICTED_REPOS = (
+    "SELECT org, namespace FROM loom.code_repos FINAL "
+    "WHERE classification = 'restricted' AND {org:String} IN ('*', org)"
+)
+
+
 async def restricted(org: str, *, ch: _CHClient | None = None) -> set[tuple[str, str]]:
     """The namespaces of `org` (every org for ALL) the directory or the code
-    registry classifies restricted; the views leave out the same."""
+    registry classifies restricted; the views leave out the same. Under the Postgres
+    authority the code registry's are read from its head, those its mirror is still owed
+    included."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    sql = (
-        "SELECT org, namespace FROM loom.namespaces FINAL "
-        "WHERE classification = 'restricted' AND {org:String} IN ('*', org) "
-        "UNION ALL SELECT org, namespace FROM loom.code_repos FINAL "
-        "WHERE classification = 'restricted' AND {org:String} IN ('*', org)"
-    )
+    if not pg.enabled():
+        sql = f"{_RESTRICTED_NAMESPACES} UNION ALL {_RESTRICTED_REPOS}"
+        rows = await ch.query_all(sql, params=params)
+        return {(str(r["org"]), str(r["namespace"])) for r in rows}
+    found = await pg_code_repos.restricted(org)
     if org != surface.ALL:
         with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await ch.query_all(sql, params=params)
+            rows = await ch.query_all(_RESTRICTED_NAMESPACES, params=params)
     else:
         # Every org: an org owing a registry delivery has its restricted names from the head.
         columns = ("org", "namespace", "classification")
         with pg_registry.patching(columns, "classification = 'restricted'") as registry:
             source = await registry.source(params)
-            rows = await ch.query_all(sql.replace("loom.namespaces FINAL", source), params=params)
-    return {(str(r["org"]), str(r["namespace"])) for r in rows}
+            sql = _RESTRICTED_NAMESPACES.replace("loom.namespaces FINAL", source)
+            rows = await ch.query_all(sql, params=params)
+    return found | {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 
 async def write_rows(rows: list[dict[str, object]], *, ch: _CHClient | None = None) -> None:

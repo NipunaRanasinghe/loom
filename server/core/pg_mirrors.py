@@ -418,10 +418,19 @@ async def owe(conn: Any, org: str, table: str, key: Sequence[str]) -> int:
     return seq
 
 
+# The deliveries the writes of an op under `waits_once` owe, by org.
+_owed: ContextVar[dict[str, list[int]] | None] = ContextVar("mirror_owed", default=None)
+
+
 async def landed(org: str, seqs: Sequence[int]) -> None:
     """Return once the sender landed these deliveries of `org`; past `pg_mirror_wait_s`,
-    503 PUBLICATION_PENDING (`committed: true`): the head is committed and its row follows."""
+    503 PUBLICATION_PENDING (`committed: true`): the head is committed and its row follows.
+    Inside an op under `waits_once`, record them for its one wait and return at once."""
     if not seqs:
+        return
+    owed = _owed.get()
+    if owed is not None:
+        owed.setdefault(org, []).extend(seqs)
         return
     until = time.monotonic() + float(settings.pg_mirror_wait_s)
     while await pg.fetchval(
@@ -432,6 +441,30 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         if time.monotonic() >= until:
             raise pg_lease.PublicationPending()
         await asyncio.sleep(POLL_S)
+
+
+def waits_once[**P, R](op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """An op whose writes owe mirror rows on its way, inside its claims and before steps
+    that must still run (a code op writes the namespace registry and the repository
+    registry): under Postgres each write's wait (`landed`) records its deliveries, and the
+    op waits for them all once, after its last step and outside every claim. An op that
+    raises answers its own error and waits on nothing; the senders land what it owes."""
+
+    @functools.wraps(op)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        if not pg.enabled():
+            return await op(*args, **kwargs)
+        owed: dict[str, list[int]] = {}
+        token = _owed.set(owed)
+        try:
+            answer = await op(*args, **kwargs)
+        finally:
+            _owed.reset(token)
+        for org, seqs in owed.items():
+            await landed(org, seqs)
+        return answer
+
+    return run
 
 
 # -- the sender -------------------------------------------------------------------------

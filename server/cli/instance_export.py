@@ -21,7 +21,7 @@ from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_registry
+from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -647,11 +647,14 @@ async def _left_behind(
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
-    repos = await ch.query_all(
-        f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
-        "AND active",
-        params=p,
-    )
+    if pg.enabled():
+        repos = await pg_code_repos.active_entries(orgs, keys if only is not None else None)
+    else:
+        repos = await ch.query_all(
+            f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
+            "AND active",
+            params=p,
+        )
     to_register = await ch.query_all(
         "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
         f"WHERE {scope} AND active AND NOT pending_delete",

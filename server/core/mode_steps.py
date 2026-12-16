@@ -100,3 +100,21 @@ async def open_steps(steps: Sequence[str]) -> list[str]:
         return list(steps)
     passed = {r["step"] for r in rows}
     return [s for s in steps if s not in passed]
+
+
+# The steps this process found passed: a step never reopens while processes run (a restore
+# that takes one back runs with every process stopped).
+_passed: set[str] = set()
+
+
+async def require_passed(name: str) -> None:
+    """Refuse (503) until the step `name` has passed: a statement on the table it fills
+    would find it empty before. One read of its record, until it has passed."""
+    if name in _passed:
+        return
+    if await open_steps([name]):
+        raise pg.PostgresUnavailableError(
+            f"the first Postgres-mode boot has not finished its one-time step {name}; "
+            "start a server and run this again once it serves"
+        )
+    _passed.add(name)
