@@ -8,8 +8,8 @@ sent and keeps a claimed one, a send that fails leaves its job to the delivery p
 user erasure records what it takes, deletes a released head whose tombstone landed and
 clears one a pending tombstone holds, the session erasure fences its jobs once its heads
 are gone, the retention walk deletes what governs nothing, the restores, a head's size, the
-reads and the SQL view that leave compacted turns out, and an undo of an import that pages
-to its end."""
+reads and the SQL view that leave compacted turns out, a turn saved after its window was
+read, and an undo of an import that pages to its end."""
 
 from __future__ import annotations
 
@@ -755,11 +755,38 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
 
 
+async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
+    stores: str, ch_client: Any
+) -> None:
+    """A save that lands while the summary is written flags the turn's rows: the
+    tombstone, under the saved-message lock, leaves it in the thread and the saved list."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)],
+    )
+    window = await conversation_repo.live_messages(org, NS, "a", "t")
+    await conversation_repo.mark_message_saved(
+        "loom.conversations", org, NS, "a", "t", "m1", user_id="u"
+    )
+    read = [("t", "a", str(r["msg_id"]), r["ts"]) for r in window[:2]]
+    async with conversation_repo.saved_message_write_lock(org, NS, "t"):
+        taken, pending = await state_tombstones.tombstone(
+            org, NS, read, at=_now(), summary_msg_id="s1"
+        )
+    assert taken == {("t", "a", "m0")} and pending is None
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
+    assert [r.msg_id for r in thread] == ["m1", "m2", "m3"]
+    assert await _head(org, ("t", "a", "m1")) is None
+
+
 async def test_an_undo_of_a_large_import_pages_to_its_end(
     stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each call tombstones a page of heads and reads the next through the projection; a
-    turn saved since the import is never counted and stays."""
+    turn saved since the import, which a save still flags on its rows, is never read,
+    counted or removed."""
     org = unique_org("states")
     meta = json.dumps({"import_batch": BATCH})
     t0 = _now() - timedelta(minutes=10)
@@ -778,7 +805,9 @@ async def test_an_undo_of_a_large_import_pages_to_its_end(
             for j in range(2)
         ],
     )
-    assert await _save(org, ("t00", "cli", "m0"), WRITER)
+    await conversation_repo.mark_message_saved(
+        "loom.conversations", org, NS, "cli", "t00", "m0", user_id=WRITER
+    )
 
     async def writers(org_: str, me: str) -> tuple[str, ...]:
         return (WRITER,)
@@ -793,7 +822,7 @@ async def test_an_undo_of_a_large_import_pages_to_its_end(
         calls.append((out.turns_removed, out.threads, out.more))
         if not out.more:
             break
-    assert calls == [(19, 10, True), (18, 9, True), (12, 6, False)]
+    assert calls == [(19, 10, True), (20, 10, True), (10, 5, False)]
     left = await conversation_repo.list_thread(org, NS, None, "t00", reach=everyone(NS))
     assert [r.msg_id for r in left] == ["m0"]
     assert await conversation_repo.list_thread(org, NS, None, "t24", reach=everyone(NS)) == []

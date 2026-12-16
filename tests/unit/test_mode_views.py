@@ -242,6 +242,22 @@ def test_a_ledger_with_a_newer_file_keeps_its_view(runner):
     assert runner.checks == 0 and runner.ch.commands == [] and runner.leases == 0
 
 
+def test_a_file_a_newer_build_applied_while_the_run_waited_keeps_its_view(runner, monkeypatch):
+    """The ledger is read again under the lease: a newer build that applied a file while
+    this run waited for it keeps its view."""
+    _write(runner.dir, "001_a.sql")
+    runner.applied = {"001_a.sql": mig._checksum((runner.dir / "001_a.sql").read_text())}
+    acquire = mig._acquire_lease
+
+    def newer_meanwhile(ch):
+        runner.applied["002_newer.sql"] = "abc"
+        return acquire(ch)
+
+    monkeypatch.setattr(mig, "_acquire_lease", newer_meanwhile)
+    assert runner.run() == 0
+    assert runner.leases == 1 and runner.ch.commands == [] and runner.ran == []
+
+
 def test_clickhouse_only_sends_no_check_and_keeps_the_migrations_text(runner, monkeypatch):
     monkeypatch.setattr(pg, "enabled", lambda: False)
     _write(runner.dir, "002_view.sql", f"CREATE OR REPLACE VIEW loom.{NAME} AS SELECT 1;\n")

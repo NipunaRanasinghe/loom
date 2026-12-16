@@ -276,15 +276,10 @@ async def rank_live_conversations(
     """`rank_conversations` under the Postgres authority, where a compacted turn's rows
     carry no stamp, and whether the window came back short with the candidates capped.
 
-    The ranking returns its first `min(cap, 20 x window)` candidates by their unstamped
-    rows, one per turn and agent, so a live copy of a turn whose other agent's copy was
-    compacted still counts. Those are checked against the projection's tombstones by key,
-    the first `2 x window` and then, if the window is not full, the rest. While the
-    candidates keep fewer than `window` and the ranking came back full, it ranks again
-    for enough candidates to fill the window twice over at the live share seen so far, at
-    least `20 x window` more and at most `cap`, and checks only the candidates it has not
-    checked yet. A ranking scores and sorts every matching row whatever its LIMIT, so a
-    search ranks once until more than 95% of its first candidates are compacted."""
+    One ranking returns `min(cap, 20 x window)` candidates, one per turn and agent, checked
+    against the projection by key: the first `2 x window`, then the rest while the window
+    is short. A short window from a full ranking ranks again for more, up to `cap`, and
+    checks only the new candidates."""
     ch = ch or _default_client()
     per_slice = LIVE_CANDIDATES_PER_TURN * window
     asked = min(cap, per_slice)

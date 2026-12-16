@@ -4,14 +4,16 @@ ClickHouse-only, every statement that tests `tombstoned_at` on loom.conversation
 the text it sent before conversation tombstones became Postgres heads: its SHA-256 is
 pinned. Under the Postgres authority no statement tests the row's stamp alone: the test
 reaches it only through `server.knowledge.domain.turn_liveness`, whose builders add the
-projection's tombstones (docs/architecture/storage-layout.md, "Conversation state").
+projection's tombstones (docs/architecture/storage-layout.md, "Conversation state"). A
+function of a switched module that tests the stamp itself is named in `KEPT_STAMP`.
 """
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -113,7 +115,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
         {
             "GROUP BY thread_id\n        ORDER BY": _THREAD,
             "LIMIT {asked:UInt32}": _THREAD,
-            "count() AS msg_count": [{**_THREAD[0], **_COUNTED[0]}],
+            "HAVING msg_count > 0": [{**_THREAD[0], **_COUNTED[0]}],
             "argMax((agent": _COUNTED,
         },
     ),
@@ -314,70 +316,32 @@ def _unmarked(sql: str) -> str:
     return sql
 
 
-def _flat(text: str) -> str:
-    """`text` without the subqueries in its parentheses."""
-    out: list[str] = []
-    opened: list[int] = []
-    for ch in text:
+_STAMP = re.compile(r"\btombstoned_at\b")
+
+
+def _selects(sql: str) -> list[str]:
+    """Each SELECT of `sql` without the subqueries it holds, cut at UNION ALL."""
+    levels: list[str] = []
+    stack: list[list[str]] = [[]]
+    for ch in sql:
         if ch == "(":
-            opened.append(len(out))
-            out.append(ch)
-        elif ch == ")" and opened:
-            start = opened.pop()
-            group = "".join(out[start:]) + ch
-            del out[start:]
-            if not re.search(r"\bSELECT\b", group, re.IGNORECASE):
-                out.append(group)
+            stack.append([ch])
+        elif ch == ")" and len(stack) > 1:
+            group = "".join(stack.pop()) + ch
+            if re.search(r"\bSELECT\b", group, re.IGNORECASE):
+                levels.append(group)
+            else:
+                stack[-1].append(group)
         else:
-            out.append(ch)
-    return "".join(out)
-
-
-def _level(sql: str, at: int) -> str:
-    """The SELECT that holds position `at`: its parenthesis level, cut at a UNION ALL."""
-    depth, start = 0, 0
-    for i in range(at - 1, -1, -1):
-        if sql[i] == ")":
-            depth += 1
-        elif sql[i] == "(":
-            if depth == 0:
-                start = i + 1
-                break
-            depth -= 1
-    depth, end = 0, len(sql)
-    for i in range(at, len(sql)):
-        if sql[i] == "(":
-            depth += 1
-        elif sql[i] == ")":
-            if depth == 0:
-                end = i
-                break
-            depth -= 1
-    level = sql[start:end]
-    union = r"\bUNION ALL\b"
-    parts = re.split(union, level)
-    if len(parts) != len(re.split(union, _flat(level))):
-        return level  # a UNION ALL inside a subquery: the whole level
-    offset = at - start
-    for part in parts:
-        if offset <= len(part):
-            return part
-        offset -= len(part) + len("UNION ALL")
-    return level
-    offset = at - start
-    for part in parts:
-        if offset <= len(part):
-            return part
-        offset -= len(part) + len("UNION ALL")
-    return level
+            stack[-1].append(ch)
+    levels.append("".join(stack[0]))
+    return [part for level in levels for part in re.split(r"\bUNION ALL\b", level)]
 
 
 def stamp_tests(sql: str) -> list[str]:
     """The SELECTs of `sql` over loom.conversations that still test `tombstoned_at` once
     the builders' text is taken out."""
-    sql = _unmarked(sql)
-    blocks = [_flat(_level(sql, m.start())) for m in _CONVERSATIONS.finditer(sql)]
-    return [b for b in blocks if re.search(r"\btombstoned_at\b", b)]
+    return [s for s in _selects(_unmarked(sql)) if _CONVERSATIONS.search(s) and _STAMP.search(s)]
 
 
 def test_the_check_finds_a_bare_stamp() -> None:
@@ -403,8 +367,7 @@ async def test_postgres_reads_tombstones_through_the_builders(
     sent = await _sent(name, monkeypatch, heads=True)
     assert sent
     assert [b for sql in sent for b in stamp_tests(sql)] == []
-    if name not in POSTGRES_ONLY | {"thread_turns.live_threads"}:
-        assert any(turn_liveness.STATES in _unmarked(sql) or _OPEN in sql for sql in sent)
+    assert any(turn_liveness.STATES in _unmarked(sql) or _OPEN in sql for sql in sent)
 
 
 # --- the modules -------------------------------------------------------------------------
@@ -464,3 +427,103 @@ def test_every_switched_module_has_a_builder_in_calls() -> None:
     for module in SWITCHED:
         stem = Path(module).stem
         assert aliases.get(stem, stem) in names, module
+
+
+# Functions of a switched module that test the stamp of loom.conversations outside the
+# builders, by `<file>:<name>`, with why.
+KEPT_STAMP = {
+    "conversations.py:recent_threads": (
+        "its ClickHouse-only statements; the Postgres authority reads `_recent_live_threads`"
+    ),
+    "conversations.py:untitle_emptied_threads": (
+        "its ClickHouse-only statement; the Postgres authority reads `thread_turns.live_threads`"
+    ),
+    "conversation_batches.py:_LEFT_TITLED_SQL": (
+        "ClickHouse-only; the Postgres authority sends `_left_titled_or_pending_sql`"
+    ),
+    "conversations.py:list_saved_messages": "a saved turn, which a tombstone skips",
+    "conversations.py:saved_message_ids": "a saved turn, which a tombstone skips",
+}
+_FROM = re.compile(r"\bFROM\b")
+
+
+def _units(tree: ast.Module) -> Iterator[tuple[str, ast.AST]]:
+    """The functions, methods and module-level assignments of a module, by name."""
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                    yield f"{node.name}.{item.name}", item
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield node.name, node
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            yield node.targets[0].id, node
+
+
+def _literals(unit: ast.AST) -> Iterator[str]:
+    """The strings of `unit` but its docstrings, an f-string with its values blanked."""
+    skipped = set()
+    for node in ast.walk(unit):
+        if isinstance(node, ast.JoinedStr):
+            skipped.update(id(v) for v in node.values)
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+            skipped.add(id(body[0].value))
+    for node in ast.walk(unit):
+        if id(node) in skipped:
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield node.value
+        elif isinstance(node, ast.JoinedStr):
+            yield "".join(v.value if isinstance(v, ast.Constant) else " x " for v in node.values)
+
+
+def _tests_stamp(text: str) -> bool:
+    """Whether `text` tests `tombstoned_at` in a SELECT over loom.conversations, or in a
+    predicate that names no table, which a statement joins later."""
+    return any(
+        _STAMP.search(part) and (_CONVERSATIONS.search(part) or not _FROM.search(part))
+        for part in _selects(text)
+    )
+
+
+def _bare_stamps(source: str) -> list[str]:
+    """The units of `source` that read loom.conversations and test its stamp themselves."""
+    found = []
+    for name, unit in _units(ast.parse(source)):
+        texts = list(_literals(unit))
+        if any(_CONVERSATIONS.search(t) for t in texts) and any(map(_tests_stamp, texts)):
+            found.append(name)
+    return found
+
+
+def test_the_module_check_finds_a_bare_stamp() -> None:
+    statement = (
+        "async def f(ch):\n"
+        '    await ch.query_all("SELECT msg_id FROM loom.conversations WHERE org = 1"\n'
+        '                       " AND tombstoned_at IS NULL")\n'
+    )
+    assert _bare_stamps(statement) == ["f"]
+    fragment = (
+        "def g():\n"
+        '    where = ["org = 1", "tombstoned_at IS NULL"]\n'
+        '    return f"SELECT a FROM loom.conversations WHERE {where}"\n'
+    )
+    assert _bare_stamps(fragment) == ["g"]
+    built = 'def h():\n    return f"SELECT a FROM loom.conversations WHERE {_live(b)}"\n'
+    other_table = (
+        "def i():\n"
+        '    """No `tombstoned_at` filter."""\n'
+        '    return ("SELECT a FROM loom.conversation_embeddings WHERE tombstoned_at IS NULL"\n'
+        '            " AND m IN (SELECT m FROM loom.conversations)")\n'
+    )
+    assert _bare_stamps(built + other_table) == []
+
+
+def test_no_switched_module_tests_the_stamp_outside_the_builders() -> None:
+    found = {
+        f"{Path(module).name}:{name}"
+        for module in SWITCHED
+        for name in _bare_stamps((ROOT / module).read_text())
+    }
+    assert found == set(KEPT_STAMP)

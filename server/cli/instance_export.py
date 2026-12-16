@@ -649,15 +649,16 @@ async def _left_behind(
     )
     from server.core import pg
 
+    heads = pg.enabled()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
-        for kind, table, live in _left_behind_legs(scope, heads=pg.enabled())
+        for kind, table, live in _left_behind_legs(scope, heads=heads)
     )
+    # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
+    joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
     rows = await ch.query_all(
-        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace",
-        params=p,
-        settings=turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None,
+        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p, **joined
     )
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 

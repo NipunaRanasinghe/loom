@@ -1,17 +1,14 @@
-"""Which rows of loom.conversations are live turns: the predicates every reader of a turn
-shares.
+"""Which rows of loom.conversations are live turns, in both modes.
 
-ClickHouse-only, a compaction or an undo stamps `tombstoned_at` on the turn's rows. Under
-the Postgres authority it commits a Postgres head instead, which is published to
-`loom.conversation_states`, so a turn is live when its rows carry no stamp (rows stamped
-before the move, and every row ClickHouse-only wrote) and the projection holds no
-tombstone version of its key. A tombstone version is terminal, so the projection is read
-without FINAL (docs/architecture/storage-layout.md, "Conversation state").
+ClickHouse-only, a removed turn's rows carry a `tombstoned_at` stamp. Under the Postgres
+authority a compaction or an undo commits a head instead, published to
+`loom.conversation_states`: a turn is live when its rows carry no stamp and the projection
+holds no tombstone version of its key (docs/architecture/storage-layout.md, "Conversation
+state"). A tombstone version is terminal, so no read of the projection needs FINAL.
 
-Each builder takes the mode as `heads` (`pg.enabled()`, which the caller reads) and,
-without it, returns the ClickHouse-only text. `bound` is the projection's WHERE without
-its tombstone test: it binds the org and holds the projection read to the keys, the
-threads or the batch the statement reads, never to a namespace alone.
+Each builder takes the mode as `heads` and, without it, returns the ClickHouse-only text.
+`bound` is the projection's WHERE without its tombstone test, held to the keys, threads or
+batch the statement reads.
 """
 
 from __future__ import annotations
@@ -27,11 +24,6 @@ GONE = "gone"
 GONE_JOIN_SETTINGS = {"join_algorithm": "grace_hash", "max_bytes_in_join": 268435456}
 
 
-def _key(alias: str) -> str:
-    p = f"{alias}." if alias else ""
-    return ", ".join(p + column for column in KEY)
-
-
 def _tombstoned_keys(bound: str) -> str:
     return f"SELECT {_KEY_LIST} FROM {STATES} WHERE {bound} AND tombstoned_at IS NOT NULL"
 
@@ -44,22 +36,21 @@ def stamp_sql(alias: str = "") -> str:
     return f"{p}tombstoned_at IS NULL"
 
 
-def live_sql(bound: str, *, heads: bool, alias: str = "") -> str:
+def live_sql(bound: str, *, heads: bool) -> str:
     """The live rows: no stamp and, under the Postgres authority, no tombstone version of
     the key in the projection within `bound`."""
     if not heads:
-        return stamp_sql(alias)
-    return f"{stamp_sql(alias)} AND ({_key(alias)}) NOT IN ({_tombstoned_keys(bound)})"
+        return stamp_sql()
+    return f"{stamp_sql()} AND ({_KEY_LIST}) NOT IN ({_tombstoned_keys(bound)})"
 
 
-def tombstoned_sql(bound: str, *, heads: bool, alias: str = "") -> str:
+def tombstoned_sql(bound: str, *, heads: bool) -> str:
     """The removed rows, `live_sql`'s complement: a stamp or, under the Postgres
     authority, a tombstone version of the key in the projection within `bound`."""
-    p = f"{alias}." if alias else ""
-    stamp = f"{p}tombstoned_at IS NOT NULL"
+    stamp = "tombstoned_at IS NOT NULL"
     if not heads:
         return stamp
-    return f"({stamp} OR ({_key(alias)}) IN ({_tombstoned_keys(bound)}))"
+    return f"({stamp} OR ({_KEY_LIST}) IN ({_tombstoned_keys(bound)}))"
 
 
 def removed_at_sql(bound: str, *, heads: bool) -> str:
