@@ -1,6 +1,6 @@
 """Working-memory blocks under the Postgres authority: one row of `loom.working_memory` per
 live block, written in one transaction and read by key (schemas/pg_migrations/
-059_working_memory.sql). A delete removes the row. ClickHouse holds none of these writes.
+061_working_memory.sql). A delete removes the row. ClickHouse holds none of these writes.
 
 A write takes the refusal locks of the block's namespace and user (`refusals.lock_postgres`,
 so an erasure running a page refuses it at once), then holds the block's row lock from its
