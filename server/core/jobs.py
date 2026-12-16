@@ -136,6 +136,7 @@ _COMPLETE_MANY = f"""{_HELD_MANY}
 UPDATE loom.jobs j SET state = 'done', lease_until = clock_timestamp(),
     finished_at = clock_timestamp(), updated_at = clock_timestamp()
 FROM held WHERE j.org = held.org AND j.id = held.id
+RETURNING j.org, j.id
 """
 # `_RETRY` for a batch, each job ready again after its own delay ($5).
 _RETRY_MANY = f"""{_HELD_MANY}
@@ -167,16 +168,23 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
-_INSERT = """
-WITH job AS (
+_INSERT_JOB = """
     INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
         payload, lease_until)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now() + make_interval(secs => $9))
     ON CONFLICT (org, kind, dedup_key)
         WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
     DO UPDATE SET updated_at = clock_timestamp()
-    RETURNING j.id
-), users AS (
+    RETURNING j.id"""
+# A job its writer holds from the start: running under a lease of $9 seconds from the
+# statement's own clock, so the writer's deadline, read before it, ends first.
+_INSERT_HELD_JOB = """
+    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
+        payload, lease_until, state, token, attempts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb,
+        clock_timestamp() + make_interval(secs => $9), 'running', 1, 1)
+    RETURNING j.id"""
+_INSERT_INDEXES = """, users AS (
     INSERT INTO loom.job_users (org, user_id, job_id)
     SELECT $1, u, job.id FROM job, unnest($10::text[]) AS u WHERE job.id = $2
 ), memories AS (
@@ -187,6 +195,8 @@ WITH job AS (
 )
 SELECT id FROM job
 """
+_INSERT = f"\nWITH job AS ({_INSERT_JOB}\n){_INSERT_INDEXES}"
+_INSERT_HELD = f"\nWITH job AS ({_INSERT_HELD_JOB}\n){_INSERT_INDEXES}"
 _HELD = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 _RENEW = (
     "UPDATE loom.jobs j SET lease_until = clock_timestamp() + make_interval(secs => $4), "
@@ -586,6 +596,51 @@ async def enqueue(
         return UUID(str(await own.fetchval(_INSERT, *args)))
 
 
+async def enqueue_held(
+    org: str,
+    kind: str,
+    payload: Mapping[str, Any],
+    *,
+    namespace: str = "",
+    lease_s: float,
+    conn: Any,
+) -> Job:
+    """A job of `kind` its writer holds from the start, in `conn`'s transaction: running
+    under a lease of `lease_s`, as a claim would leave it, so the writer does its work
+    once the transaction commits and ends the job itself. Should the writer stop, the job
+    is due again once the lease ends, and a fence cancels it and waits the lease out as
+    for any claimed job."""
+    index = _indexed(payload)
+    started = time.monotonic()
+    job_id = uuid4()
+    await conn.fetchval(
+        _INSERT_HELD,
+        org,
+        job_id,
+        kind,
+        namespace,
+        "",
+        None,
+        None,
+        index.payload,
+        float(lease_s),
+        index.users,
+        index.memory_namespaces,
+        index.memory_users,
+        index.memory_ids,
+    )
+    return Job(
+        org=org,
+        id=job_id,
+        kind=kind,
+        namespace=namespace,
+        payload=index.payload,
+        attempts=1,
+        token=1,
+        deadline=pg_lease.lease_deadline(lease_s, started),
+    )
+
+
 async def claim(
     kind: str,
     *,
@@ -788,14 +843,16 @@ async def fail(
         await _fenced(_RETRY, args, conn)
 
 
-async def complete_many(batch: Sequence[Job]) -> int:
-    """`complete` for a batch in one statement: each job still held under its token done.
-    A job whose token moved (cancelled by an erasure's fence, or claimed again) is left as
-    it is, and the others still end. Returns how many ended."""
+async def complete_many(batch: Sequence[Job], *, conn: Any = None) -> list[Job]:
+    """`complete` for a batch in one statement, in `conn`'s transaction when given: each
+    job still held under its token done. A job whose token moved (cancelled by an
+    erasure's fence, or claimed again) is left as it is, and the others still end.
+    Returns the jobs that ended."""
     if not batch:
-        return 0
-    status = await pg.execute(_COMPLETE_MANY, *_batch(batch))
-    return int(status.rsplit(" ", 1)[-1])
+        return []
+    fetch = pg.fetch if conn is None else conn.fetch
+    ended = {(r["org"], r["id"]) for r in await fetch(_COMPLETE_MANY, *_batch(batch))}
+    return [job for job in batch if (job.org, job.id) in ended]
 
 
 async def fail_many(batch: Sequence[Job], error: str, retry_after_s: Sequence[float]) -> int:

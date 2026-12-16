@@ -355,6 +355,8 @@ async def _reconcile(
     failed = await _erasures(store, point, erasures, still_open, steps)
     # After every erasure ran again: the rebuild would copy a head a failed one left.
     projection_failed = 0 if failed else await _thread_projection(ch, live=live, steps=steps)
+    if not failed and not projection_failed:
+        projection_failed = await _conversation_states(ch, store, after, steps=steps)
     if store == "clickhouse":
         with _timed(steps, "publish") as step:
             memory = await restore_reconcile.publish_held()
@@ -437,6 +439,28 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
             return 1
         step.rows = rebuilt.rows or 0
         print(f"  {rebuilt.line}")
+    return 0
+
+
+async def _conversation_states(
+    ch: Any, store: Restored, since: datetime, *, steps: list[StepTime]
+) -> int:
+    """Under the Postgres authority, the conversation message heads and their projection
+    brought together once the erasures ran again (`state_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.knowledge.app import state_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "conversation_states") as step:
+        try:
+            done = await state_restore.reconcile(ch, store, since)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.rows
+        print(f"  {done.line()}")
     return 0
 
 

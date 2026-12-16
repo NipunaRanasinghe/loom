@@ -518,7 +518,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   request, or after the completion if that is later. An abandoned one is never run
   (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  thread head step (`pg_threads.delete`) alone; `loom erasure-re-verify` counts a failed
+  thread and message head steps (`pg_threads.delete`, `pg_conversation_states.delete`)
+  alone; `loom erasure-re-verify` counts a failed
   one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   Postgres revision and knowledge head committed after the point (less a writer's lease
@@ -562,7 +563,16 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   Until the first boot's copy of the thread rows into Postgres has ended, it leaves the
   table as it is and starts that copy again, which the next boot runs. Under
   `--allow-live` it does not rebuild and exits 1, naming the step: run it again with
-  every server and worker stopped.
+  every server and worker stopped;
+- under the Postgres authority, after that rebuild: brings the conversation message heads
+  and their projection together (the `conversation_states` step). After a Postgres
+  restore it writes back into the heads each message's newer projection version from the
+  point less the margin, deletes a restored head whose message's latest version is a
+  tombstone nobody claimed (the projection is its only copy), and sends every head the
+  projection lacks. After a ClickHouse restore it takes back each compaction whose summary
+  the restore lost, so its turns read live as in ClickHouse-only, tombstones again the
+  turns each kept summary names that hold no tombstone, sends every head again, and runs
+  each removing unsave after the point again.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

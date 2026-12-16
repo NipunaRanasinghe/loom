@@ -1,0 +1,468 @@
+"""The conversation message heads on a Postgres database of their own beside the test
+ClickHouse (server/knowledge/store/pg_conversation_states.py, published by
+server/knowledge/app/state_publish.py): the first of two savers takes an unowned message,
+a tombstone refuses a save before and after its landing deleted its head, an unfinished
+erasure that took a key refuses its save, tombstones skip saved and tombstoned messages, a
+release supersedes the saved version, a landing deletes the unclaimed tombstone heads it
+sent and keeps a claimed one, a send that fails leaves its job to the delivery pass, the
+user erasure records what it takes and clears a released head a pending tombstone holds,
+the retention walk deletes what governs nothing, the Postgres restore writes the newer
+projection versions back, and a head's size."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import ch, pg, pg_lease
+from server.erasure.store import mutations, steps_pg
+from server.knowledge.app import state_publish, state_restore, state_retention
+from server.knowledge.store import pg_conversation_states as states
+from server.settings import settings
+from server.workers import pass_context
+from server.workers import pg_publish_jobs as loop
+from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+NS = "n"
+
+
+@pytest.fixture
+async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    async with own_database() as dsn:
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(loop, "_partitions", {})
+        monkeypatch.setattr(loop, "_after", {})
+        client = ch.get_client()
+        await client.connect()
+        try:
+            yield dsn
+        finally:
+            await client.disconnect()
+            await pg.close_pool()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+async def _save(org: str, key: states.Key, user: str, *, ts: datetime | None = None) -> bool:
+    claimed = await states.claim_saved(org, NS, key, ts=ts or _now(), user_id=user, at=_now())
+    if claimed is None:
+        return False
+    await state_publish.send([claimed.job])
+    return True
+
+
+async def _compact(
+    org: str, keys: Sequence[states.Key], *, summary: str = "s1", held: bool = True
+) -> list[states.Head]:
+    async with pg.transaction() as conn:
+        heads = await states.upsert_tombstones(
+            conn, org, NS, [(*k, _now()) for k in keys], at=_now(), summary_msg_id=summary
+        )
+        sent = await states.publish(conn, org, NS, heads, held=held)
+    await state_publish.send(sent)
+    return heads
+
+
+async def _head(org: str, key: states.Key) -> states.Head | None:
+    return (await states.read_by_keys([(org, NS, key)])).get((org, NS, key))
+
+
+def _only(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
+    """A restore goes through the test's org alone: other tests share the ClickHouse."""
+
+    async def orgs(_ch: Any) -> list[str]:
+        return [org]
+
+    monkeypatch.setattr(state_restore, "_orgs", orgs)
+
+
+def _served(ch_client: Any, org: str) -> dict[str, tuple[Any, ...]]:
+    rows = ch_client.query(
+        "SELECT msg_id, user_id, is_saved, tombstoned_at IS NOT NULL FROM "
+        "loom.conversation_states FINAL WHERE org = {org:String} "
+        "SETTINGS do_not_merge_across_partitions_select_final = 0",
+        parameters={"org": org},
+    ).result_rows
+    return {r[0]: tuple(r[1:]) for r in rows}
+
+
+async def test_the_first_of_two_savers_takes_an_unowned_message(
+    stores: str, ch_client: Any
+) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    took = await asyncio.gather(_save(org, key, "u"), _save(org, key, "v"))
+    assert sorted(took) == [False, True]
+    winner = "u" if took[0] else "v"
+    head = await _head(org, key)
+    assert head is not None and (head.user_id, head.is_saved) == (winner, True)
+    assert _served(ch_client, org) == {"m1": (winner, True, False)}
+    # The saver's next save keeps it; the other user's finds it owned.
+    assert await _save(org, key, winner)
+    assert not await _save(org, key, "v" if winner == "u" else "u")
+
+
+async def test_a_tombstone_refuses_a_save_before_and_after_its_landing(
+    stores: str, ch_client: Any
+) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    async with pg.transaction() as conn:
+        [head] = await states.upsert_tombstones(conn, org, NS, [(*key, _now())], at=_now())
+        [job] = await states.publish(conn, org, NS, [head], held=True)
+    assert not await _save(org, key, "u")  # the head holds the tombstone
+    await state_publish.send([job])
+    # The landing deleted the head: ClickHouse alone holds the tombstone.
+    assert await _head(org, key) is None
+    assert _served(ch_client, org) == {"m1": ("-", False, True)}
+    assert not await _save(org, key, "u")
+    assert await _head(org, key) is None
+
+
+async def test_an_unfinished_erasure_that_took_a_key_refuses_its_save(stores: str) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "u")
+    erasure = uuid.uuid4()
+    await pg.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'user_id', 'u', now())",
+        org,
+        erasure,
+    )
+    with mutations.saga_scope(str(erasure)):
+        assert await steps_pg.delete_pg_conversation_states_by_user(org, "u") == 1
+        erased = await steps_pg.erased_messages(org)
+    assert erased == steps_pg.ErasedMessages([(NS, *key)], [])
+    assert not await _save(org, key, "u")
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",
+        org,
+        erasure,
+    )
+    assert await _save(org, key, "u")
+    # The erasure's evidence goes with its ledger row.
+    await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+    assert await pg.fetchval("SELECT count(*) FROM loom.erased_messages WHERE org = $1", org) == 0
+
+
+async def test_tombstones_skip_saved_and_tombstoned_messages_and_keep_the_newer_ts(
+    stores: str,
+) -> None:
+    org = unique_org("states")
+    saved, k2, k3 = ("t", "a", "m1"), ("t", "a", "m2"), ("t", "a", "m3")
+    assert await _save(org, saved, "u")
+    early, late = _now() - timedelta(hours=1), _now()
+    async with pg.transaction() as conn:
+        await conn.execute("SET LOCAL TimeZone = 'Pacific/Kiritimati'")
+        heads = await states.upsert_tombstones(
+            conn,
+            org,
+            NS,
+            [(*saved, late), (*k2, early), (*k2, late), (*k3, early)],
+            at=late,
+            summary_msg_id="s1",
+        )
+        again = await states.upsert_tombstones(conn, org, NS, [(*k2, late)], at=late)
+    assert [h.key for h in heads] == [k2, k3] and again == []
+    by_key = {h.key: h for h in heads}
+    assert by_key[k2].ts == late and by_key[k3].ts == early
+    assert {h.summary_msg_id for h in heads} == {"s1"}
+    # The version is the commit's clock in microseconds whatever the session's time zone.
+    assert abs(by_key[k2].version - time.time() * 1_000_000) < 60_000_000
+    first = by_key[k2].version
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "UPDATE loom.conversation_states SET tombstoned_at = NULL WHERE org = $1", org
+        )
+        [moved] = await states.upsert_tombstones(conn, org, NS, [(*k2, late)], at=late)
+    assert moved.version > first
+
+
+async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: Any) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "u")
+    async with pg.transaction() as conn:
+        head = await states.release_saved(conn, org, NS, key, user_id="u")
+        assert head is not None
+        held = await states.publish(conn, org, NS, [head], held=True)
+    assert [j.payload["users"] for j in held] == [{"u": {}}]
+    await state_publish.send(held)
+    stored = await _head(org, key)
+    assert stored is not None
+    assert (stored.user_id, stored.is_saved, stored.released_by) == ("-", False, "u")
+    assert _served(ch_client, org) == {"m1": ("-", False, False)}
+    # A later save clears the release.
+    assert await _save(org, key, "v")
+    stored = await _head(org, key)
+    assert stored is not None and (stored.user_id, stored.released_by) == ("v", "")
+
+
+async def test_a_landing_deletes_unclaimed_tombstone_heads_and_keeps_a_claimed_one(
+    stores: str, ch_client: Any
+) -> None:
+    org = unique_org("states")
+    claimed = ("t", "a", "kept")
+    assert await _save(org, claimed, "u")
+    async with pg.transaction() as conn:
+        assert await states.clear_saved(conn, org, NS, claimed, user_id="u") is not None
+    turns = [("t", "a", f"m{i:04d}") for i in range(1000)]
+    heads = await _compact(org, [*turns, claimed])
+    assert len(heads) == 1001
+    left = await pg.fetch(
+        "SELECT msg_id, user_id FROM loom.conversation_states WHERE org = $1", org
+    )
+    assert [(r["msg_id"], r["user_id"]) for r in left] == [("kept", "u")]
+    served = _served(ch_client, org)
+    assert len(served) == 1001 and served["kept"] == ("u", False, True)
+    states_due = await pg.fetchval(
+        "SELECT count(*) FROM loom.jobs WHERE org = $1 AND state IN ('ready', 'running')", org
+    )
+    assert states_due == 0
+    assert await states.marked_within(org, [NS], 60)
+
+
+async def test_a_send_that_fails_leaves_its_job_to_the_delivery_pass(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 1)
+    insert = loop.insert
+
+    async def refused(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ch.LateSendError("late")
+
+    monkeypatch.setattr(loop, "insert", refused)
+    with pytest.raises(pg_lease.PublicationPending):
+        await _compact(org, [key])
+    head = await _head(org, key)
+    assert head is not None and head.tombstoned_at is not None
+    assert await states.publication_pending(org, NS, [key])
+    monkeypatch.setattr(loop, "insert", insert)
+    # The held job is due once its lease ends; the delivery pass claims it with its own.
+    await asyncio.sleep(1.2)
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 30)
+    publisher = state_publish.PUBLISHER
+    await loop.run([publisher], until=loop.budget_end())
+    assert await _head(org, key) is None
+    assert not await states.publication_pending(org, NS, [key])
+    assert _served(ch_client, org) == {"m1": ("-", False, True)}
+
+
+async def test_a_user_erasure_takes_what_its_user_saved_and_released(
+    stores: str, ch_client: Any
+) -> None:
+    org = unique_org("states")
+    saved, released, held, other = (("t", "a", m) for m in ("saved", "rel", "held", "other"))
+    for key in (saved, released, held):
+        assert await _save(org, key, "u")
+    assert await _save(org, other, "v")
+    for key in (released, held):
+        async with pg.transaction() as conn:
+            head = await states.release_saved(conn, org, NS, key, user_id="u")
+            assert head is not None
+            await state_publish.send(await states.publish(conn, org, NS, [head], held=True))
+    # A compaction tombstones `held`; its publication waits for the delivery pass.
+    [tomb] = await _compact(org, [held], held=False)
+    assert tomb.saver == "-"
+    erasure = uuid.uuid4()
+    await pg.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'user_id', 'u', now())",
+        org,
+        erasure,
+    )
+    with mutations.saga_scope(str(erasure)):
+        await steps_pg.delete_pg_conversation_states_by_user(org, "u")
+        erased = await steps_pg.erased_messages(org)
+    assert erased.saved == [(NS, *saved)]
+    assert sorted(k for k, _ in erased.released) == [(NS, *held), (NS, *released)]
+    rows = await pg.fetch(
+        "SELECT msg_id, user_id, released_by FROM loom.conversation_states WHERE org = $1 "
+        "ORDER BY msg_id",
+        org,
+    )
+    assert [tuple(r) for r in rows] == [("held", "-", ""), ("other", "v", "")]
+    residue = await steps_pg.pg_residue(org, "user_id", "u")
+    assert residue["pg:loom.conversation_states"] == 0
+    # The tombstone lands, and its landing deletes the head.
+    await loop.run([state_publish.PUBLISHER], until=loop.budget_end())
+    assert await _head(org, held) is None
+    assert _served(ch_client, org)["held"] == ("-", False, True)
+
+
+async def test_the_retention_walk_deletes_what_governs_nothing(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    monkeypatch.setattr(settings, "retention_conversations_days", 30)
+    monkeypatch.setattr(state_retention, "_round", None)
+    old, new = ("t", "a", "old"), ("t", "a", "new")
+    assert await _save(org, old, "u", ts=_now() - timedelta(days=40))
+    assert await _save(org, new, "u")
+    pass_context.begin("knowledge_pg_retention_sweep")
+    await state_retention.walk(ch.get_client(), batch=10, until=float("inf"))
+    assert await _head(org, old) is None and await _head(org, new) is not None
+    assert set(_served(ch_client, org)) == {"new"}
+
+
+async def test_a_postgres_restore_writes_the_newer_projection_versions_back(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    _only(monkeypatch, org)
+    saved, gone = ("t", "a", "saved"), ("t", "a", "gone")
+    since = _now()
+    assert await _save(org, saved, "u")
+    await _compact(org, [gone])
+    # Postgres restored to before both: the save's head lost, the tombstone's head back
+    # as it was, unsaved.
+    head = await _head(org, saved)
+    assert head is not None
+    await pg.execute("DELETE FROM loom.conversation_states WHERE org = $1", org)
+    await pg.execute(
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, ts, "
+        "version) VALUES ($1, $2, 't', 'a', 'gone', now(), 1)",
+        org,
+        NS,
+    )
+    done = await state_restore.reconcile(ch.get_client(), "postgres", since - timedelta(minutes=2))
+    assert done.written >= 1 and done.deleted >= 1
+    restored = await _head(org, saved)
+    assert restored is not None
+    assert (restored.user_id, restored.is_saved, restored.version) == ("u", True, head.version)
+    assert await _head(org, gone) is None
+    assert _served(ch_client, org)["gone"] == ("-", False, True)
+
+
+async def test_a_saved_head_with_uuid_sized_keys_takes_at_most_700_bytes(stores: str) -> None:
+    """With its primary key, the saver index and the age index: about 660 bytes measured
+    for keys the size of a session id and a message id."""
+    org = unique_org("states")
+    n = 20_000
+    await pg.execute(
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        "user_id, is_saved, saved_at, ts, version) SELECT $1, 'default', "
+        "'thread-' || (i / 20)::text || '-0123456789abcdef', 'claude-code', "
+        "'msg-' || i::text || '-0123456789abcdef', 'user-' || (i % 50)::text, true, now(), "
+        "now(), i FROM generate_series(1, $2) AS i",
+        org,
+        n,
+    )
+    await pg.execute("VACUUM ANALYZE loom.conversation_states")
+    size = await pg.fetchval("SELECT pg_total_relation_size('loom.conversation_states')")
+    assert size / n <= 700, size / n
+
+
+def _turn(ch_client: Any, org: str, msg_id: str, *, role: str = "user", **kw: Any) -> None:
+    row = {"metadata": "{}", "user_id": "-", "ts": datetime.now(UTC).replace(tzinfo=None), **kw}
+    ch_client.command(
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
+        "content, user_id, metadata, ts) VALUES ({org:String}, {ns:String}, 'a', 't', "
+        "{mid:String}, {role:String}, 'text', {uid:String}, {meta:String}, "
+        "{ts:DateTime64(3, 'UTC')})",
+        parameters={
+            "org": org,
+            "ns": NS,
+            "mid": msg_id,
+            "role": role,
+            "uid": row["user_id"],
+            "meta": row["metadata"],
+            "ts": row["ts"],
+        },
+    )
+
+
+async def test_a_clickhouse_restore_takes_back_a_compaction_whose_summary_it_lost(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    _only(monkeypatch, org)
+    since = _now() - timedelta(minutes=2)
+    claimed, unclaimed = ("t", "a", "kept"), ("t", "a", "m1")
+    for msg_id in ("kept", "m1"):
+        _turn(ch_client, org, msg_id)
+    assert await _save(org, claimed, "u")
+    async with pg.transaction() as conn:
+        assert await states.clear_saved(conn, org, NS, claimed, user_id="u") is not None
+    # The compaction's summary row is not in the restored loom.conversations.
+    await _compact(org, [claimed, unclaimed], summary="compact-lost")
+    assert _served(ch_client, org) == {"kept": ("u", False, True), "m1": ("-", False, True)}
+    done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
+    assert done.undone == 2
+    head = await _head(org, claimed)
+    assert head is not None and head.tombstoned_at is None and head.user_id == "u"
+    assert await _head(org, unclaimed) is None
+    assert _served(ch_client, org) == {"kept": ("u", False, False)}
+
+
+async def test_a_clickhouse_restore_tombstones_again_the_turns_of_a_summary_it_kept(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    _only(monkeypatch, org)
+    for msg_id in ("m1", "m2", "m3"):
+        _turn(ch_client, org, msg_id)
+    assert await _save(org, ("t", "a", "m2"), "u")  # compaction skips a saved turn
+    _turn(
+        ch_client,
+        org,
+        "compact-kept",
+        role="system",
+        metadata='{"compacted_from": ["m1", "m2"], "compacted_at": "2020-01-01T00:00:00"}',
+    )
+    # Long before the point: the summary is still completed.
+    done = await state_restore.reconcile(ch.get_client(), "clickhouse", _now())
+    assert done.tombstoned == 1
+    served = _served(ch_client, org)
+    assert served["m1"] == ("-", False, True) and served["m2"] == ("u", True, False)
+    assert "m3" not in served
+    assert await _head(org, ("t", "a", "m1")) is None  # landed, so deleted
+    again = await state_restore.reconcile(ch.get_client(), "clickhouse", _now())
+    assert again.tombstoned == 0
+
+
+async def test_a_clickhouse_restore_runs_a_removing_unsave_after_the_point_again(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    _only(monkeypatch, org)
+    since = _now() - timedelta(minutes=2)
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "u")
+    async with pg.transaction() as conn:
+        head = await states.release_saved(conn, org, NS, key, user_id="u")
+        assert head is not None
+        await state_publish.send(await states.publish(conn, org, NS, [head], held=True))
+    # The restored turn predates the unsave; a turn another writer appended later stays.
+    _turn(ch_client, org, "m1", ts=(head.ts - timedelta(seconds=1)).replace(tzinfo=None))
+    _turn(
+        ch_client,
+        org,
+        "m1",
+        user_id="w",
+        ts=(head.ts + timedelta(seconds=1)).replace(tzinfo=None),
+    )
+    done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
+    assert done.released == 1
+    left = ch_client.query(
+        "SELECT user_id FROM loom.conversations WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert left == [("w",)]

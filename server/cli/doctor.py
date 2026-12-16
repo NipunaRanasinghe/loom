@@ -368,8 +368,9 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # originals sweep's ClickHouse read after its read of the unpublished commits), a
 # skill save's compare-and-set and per-namespace bounds, the archive gate of a
 # skill fetch (an archive another replica acknowledged stops the fetch serving), and
-# the order of a namespace's vector index resets and the state read of a write an
-# erasure overtook.
+# the order of a namespace's vector index resets, the state read of a write an
+# erasure overtook, and under the Postgres authority the conversation reads of a
+# message's saved state and tombstone after a write.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -381,6 +382,7 @@ _SEQUENTIAL_TABLES = (
     "skills",
     "chunk_vector_state",
     "audit_log",
+    "conversation_states",
 )
 
 
@@ -393,8 +395,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
     evidence read, the originals sweep's read, a skill save's compare-and-set and
     per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
-    state read of a write an erasure overtook or an audit verifier pass on one replica
-    can miss another's write. SharedMergeTree and one server are exact."""
+    state read of a write an erasure overtook, a conversation read after a save or a
+    compaction, or an audit verifier pass on one replica can miss another's write.
+    SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
@@ -418,8 +421,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
         "read, the originals sweep's read, a skill save's compare-and-set and "
         "per-namespace bounds, a skill fetch's archive gate, a vector index reset, the "
-        "state read of a write an erasure overtook or an audit verifier pass on one "
-        "replica can miss another's write. Send every Loom process to one replica.",
+        "state read of a write an erasure overtook, a conversation read after a save or "
+        "a compaction, or an audit verifier pass on one replica can miss another's "
+        "write. Send every Loom process to one replica.",
     )
 
 

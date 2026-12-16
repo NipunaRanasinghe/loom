@@ -563,7 +563,7 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:
     assert user_steps <= ns_steps
     # every census row is owned by a saga step in the scope it is counted in
     for sub in erasure_census._CENSUS:
-        if sub.ns_step in ns_steps:
+        if sub.ns_step in ns_steps and not sub.pg_only:
             assert sub.table in erasure_census.census_tables("namespace")
             assert (sub.user_step is not None) == (
                 sub.table in erasure_census.census_tables("user_id")

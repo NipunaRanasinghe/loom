@@ -210,15 +210,15 @@ async def test_a_clickhouse_outage_delays_the_jobs_and_fails_none(
     org = unique_org("publish")
     for namespace in ("a", "b", "c"):
         await _write(org, namespace, 3)
-    insert = loop._insert
+    insert = loop.insert
 
-    async def down(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def down(table: str, rows: list[dict[str, Any]]) -> None:
         raise BackendUnavailableError("ClickHouse does not answer")
 
     async def no_answer() -> bool:
         return False
 
-    monkeypatch.setattr(loop, "_insert", down)
+    monkeypatch.setattr(loop, "insert", down)
     monkeypatch.setattr(ch_errors, "clickhouse_answers", no_answer)
     publisher = _publisher(projection)
     for _ in range(12):  # longer than ten retry delays
@@ -230,7 +230,7 @@ async def test_a_clickhouse_outage_delays_the_jobs_and_fails_none(
         )
         assert due_in <= settings.pg_delivery_interval_seconds
         await pg.execute("UPDATE loom.jobs SET lease_until = now() WHERE state = 'ready'")
-    monkeypatch.setattr(loop, "_insert", insert)
+    monkeypatch.setattr(loop, "insert", insert)
     run = await _publish([publisher])
     assert (run.completed, run.retried) == (3, 0)
     states = await pg.fetch("SELECT state, attempts FROM loom.jobs")
@@ -248,13 +248,13 @@ async def test_a_round_of_500_jobs_is_one_insert(
         for n in range(10):
             await _write(org, f"ns{n}", 8)
     inserts: list[int] = []
-    insert = loop._insert
+    insert = loop.insert
 
-    async def counted(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def counted(table: str, rows: list[dict[str, Any]]) -> None:
         inserts.append(len(rows))
-        await insert(publisher, rows)
+        await insert(table, rows)
 
-    monkeypatch.setattr(loop, "_insert", counted)
+    monkeypatch.setattr(loop, "insert", counted)
     started = time.monotonic()
     run = await _publish([_publisher(projection)])
     seconds = time.monotonic() - started

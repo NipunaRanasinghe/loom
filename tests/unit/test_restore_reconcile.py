@@ -2253,7 +2253,8 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.store import ledger
 
-    replayed = [s for s in SESSION_STEPS if s[0] != "pg_threads.delete"]
+    heads = ("pg_threads.delete", "pg_conversation_states.delete")
+    replayed = [s for s in SESSION_STEPS if s[0] not in heads]
     assert replay._replayed("session", "clickhouse") == replayed
     seen: list[tuple[str, tuple[str, ...]]] = []
     checkpoints: list[dict[str, Any]] = []
@@ -2282,7 +2283,10 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     assert checkpoints[-1]["steps_completed"] == sorted(names)
 
 
-def test_a_postgres_restore_replays_the_session_thread_step_alone() -> None:
+def test_a_postgres_restore_replays_the_session_head_steps_alone() -> None:
     """A session's raw turns are only in ClickHouse, which a Postgres restore leaves; its
-    thread head is in Postgres, and the restore can bring it back."""
-    assert [n for n, _ in replay._replayed("session", "postgres")] == ["pg_threads.delete"]
+    thread head and message heads are in Postgres, and the restore can bring them back."""
+    assert [n for n, _ in replay._replayed("session", "postgres")] == [
+        "pg_threads.delete",
+        "pg_conversation_states.delete",
+    ]

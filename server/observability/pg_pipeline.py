@@ -362,8 +362,8 @@ def register(meter: Any) -> None:
         name="loom.pg.backlog",
         callbacks=[_backlog],
         description="Deliveries owed to ClickHouse by source "
-        "(memory|audit_outbox|knowledge|conversation_threads) and state (pending|parked), "
-        "from the last delivery pass",
+        "(memory|audit_outbox|knowledge|conversation_threads|conversation_states) and state "
+        "(pending|parked), from the last delivery pass",
         unit="1",
     )
     meter.create_observable_gauge(
@@ -372,8 +372,9 @@ def register(meter: Any) -> None:
         description="Age of the oldest pending delivery, by source: memory's (those a "
         "search waits for) from its commit, knowledge's from its source's latest commit, "
         "each among the first LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in "
-        "seconds past due, over every row past due; a publish kind's (conversation_threads) "
-        "from its job's enqueue, among the first LOOM_PG_BACKLOG_COUNT_CAP it counts",
+        "seconds past due, over every row past due; a publish kind's (conversation_threads, "
+        "conversation_states) from its job's enqueue, among the first "
+        "LOOM_PG_BACKLOG_COUNT_CAP it counts",
         unit="s",
     )
     meter.create_observable_gauge(

@@ -107,7 +107,7 @@ def _save(position: _Walk) -> None:
     pass_context.set_cursor(json.dumps(cursor, separators=(",", ":")))
 
 
-async def _windows(ch: Any) -> Callable[[str, str], int] | None:
+async def windows(ch: Any) -> Callable[[str, str], int] | None:
     """(org, namespace) -> the conversation window in days, 0 for none; None when no
     namespace, org or setting has one."""
     namespaces = {
@@ -135,7 +135,7 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
         _save(position)
     if position.ns is None:
         return Expired()  # no head
-    window = await _windows(ch)
+    window = await windows(ch)
     if window is None:
         # Every head is kept: the walk ends without reading one.
         _save(_Walk(None, None, now))

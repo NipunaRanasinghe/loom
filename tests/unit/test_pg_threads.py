@@ -59,7 +59,11 @@ def test_a_session_saga_deletes_its_thread_head_first_under_postgres_only(
 ) -> None:
     """Fails while the step is no Postgres authority step: a ClickHouse-only session saga
     would run it."""
-    assert _names(saga_steps.SESSION_STEPS)[:2] == [STEP, "conversations.tombstone"]
+    assert _names(saga_steps.SESSION_STEPS)[:3] == [
+        STEP,
+        "pg_conversation_states.delete",
+        "conversations.tombstone",
+    ]
     assert STEP in saga_steps.PG_ONLY_STEPS
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert _names(saga_steps.authority_steps(saga_steps.SESSION_STEPS)) == _names(
@@ -82,8 +86,11 @@ def test_every_scope_counts_the_heads_and_reopens_the_step(
     assert STEP not in census.step_owners(scope)
 
 
-def test_a_session_counts_its_thread_head_alone() -> None:
-    assert steps_pg.pg_census("session") == {TABLE: STEP}
+def test_a_session_counts_its_thread_and_message_heads() -> None:
+    assert steps_pg.pg_census("session") == {
+        TABLE: STEP,
+        "pg:loom.conversation_states": "pg_conversation_states.delete",
+    }
 
 
 def test_a_postgres_restore_replays_the_step_in_every_scope() -> None:
@@ -235,7 +242,10 @@ def test_a_session_census_of_a_name_postgres_cannot_store_counts_zero(
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     bad = '{"namespace": "n", "session_id": "s\\u0000"}'
-    assert asyncio.run(steps_pg.pg_residue("o", "session", bad)) == {TABLE: 0}
+    assert asyncio.run(steps_pg.pg_residue("o", "session", bad)) == {
+        TABLE: 0,
+        "pg:loom.conversation_states": 0,
+    }
 
 
 def test_a_clickhouse_only_census_sends_no_postgres_statement(

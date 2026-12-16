@@ -38,6 +38,11 @@ publishers.
 `pg_threads.delete` removes the scope's conversation thread heads, and refuses while the
 boot's copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`):
 a copy page between it and the ClickHouse step would bring an erased thread back.
+
+`pg_conversation_states.delete` removes the scope's conversation message heads. A user's
+pages record the keys they take in `loom.erased_messages`, with the erasure's ledger row,
+for `conversations.tombstone` to delete the messages by (`erased_messages`) and for a save
+to refuse while the erasure runs.
 """
 
 from __future__ import annotations
@@ -48,14 +53,21 @@ import logging
 import time
 from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import jobs, org_quota, pg, usage_counts
+from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.scopes import ERASED, parse_session_scope
-from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
-from server.knowledge.domain.conversations import THREAD_PUBLISH_KIND
+from server.erasure.store.predicates import (
+    ERASED_RELEASED,
+    ERASED_SAVED,
+    ERASED_SAVED_EMBEDDINGS,
+    PERSON_COLUMNS,
+    PRINCIPAL_KINDS,
+)
+from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -981,6 +993,194 @@ async def delete_pg_threads_by_session(org: str, namespace: str, session_id: str
     return int(heads) + deleted
 
 
+# A page of at most $2 of a scope's conversation message heads deleted, picked in key
+# order and locked: `{pred}` binds $3 (and $4), and `{order}` is the key past it, which the
+# scope's index serves. A user's page records the keys it deletes as the erasure's ($4).
+_DELETE_STATE_PAGE = """
+WITH picked AS (
+    SELECT namespace, thread_id, agent, msg_id FROM loom.conversation_states
+    WHERE org = $1 AND {pred} ORDER BY {order} LIMIT $2 FOR UPDATE
+), gone AS (
+    DELETE FROM loom.conversation_states s USING picked p
+    WHERE s.org = $1 AND s.namespace = p.namespace AND s.thread_id = p.thread_id
+      AND s.agent = p.agent AND s.msg_id = p.msg_id
+    RETURNING s.namespace, s.thread_id, s.agent, s.msg_id
+){record}
+SELECT count(*) FROM gone
+"""
+_RECORD_SAVED = """, recorded AS (
+    INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id)
+    SELECT $1, $4, namespace, thread_id, agent, msg_id FROM gone WHERE $4::uuid IS NOT NULL
+    ON CONFLICT DO NOTHING
+)"""
+# A page of the heads a user ($3) released, recorded with each head's `ts`: each deleted,
+# except one a later tombstone holds until its publication lands, which only loses the
+# user's id (the projection carries no `released_by`, and the landing deletes the head).
+_RELEASED_PAGE = """
+WITH picked AS (
+    SELECT namespace, thread_id, agent, msg_id, ts, tombstoned_at IS NOT NULL AS held
+    FROM loom.conversation_states WHERE org = $1 AND released_by = $3 AND released_by <> ''
+    ORDER BY namespace, thread_id, agent, msg_id LIMIT $2 FOR UPDATE
+), recorded AS (
+    INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id,
+        released_ts)
+    SELECT $1, $4, namespace, thread_id, agent, msg_id, ts FROM picked
+    WHERE $4::uuid IS NOT NULL ON CONFLICT DO NOTHING
+), cleared AS (
+    UPDATE loom.conversation_states s SET released_by = '' FROM picked p
+    WHERE p.held AND s.org = $1 AND s.namespace = p.namespace AND s.thread_id = p.thread_id
+      AND s.agent = p.agent AND s.msg_id = p.msg_id
+), gone AS (
+    DELETE FROM loom.conversation_states s USING picked p
+    WHERE NOT p.held AND s.org = $1 AND s.namespace = p.namespace
+      AND s.thread_id = p.thread_id AND s.agent = p.agent AND s.msg_id = p.msg_id
+)
+SELECT count(*) FROM picked
+"""
+
+
+def _state_page(pred: str, order: str, *, record: bool = False) -> str:
+    return _DELETE_STATE_PAGE.format(pred=pred, order=order, record=_RECORD_SAVED if record else "")
+
+
+def _erasure_id() -> UUID | None:
+    """The running saga's erasure id; None outside a saga."""
+    from server.erasure.store import mutations
+
+    saga, _ = mutations.current_saga()
+    return UUID(saga) if saga else None
+
+
+async def _erase_states(
+    org: str, pages: list[tuple[str, tuple[Any, ...]]], *, session: tuple[str, str] | None = None
+) -> int:
+    """The scope's conversation message heads out of Postgres, in pages of at most
+    `pg_erasure_page_rows`, each its own transaction, as `_erase_threads` deletes thread
+    heads. `pages` are the scope's page statements in order, each with its arguments from
+    $3. A page that picked fewer than it asked for ends its statement; only the last one's
+    marks the step. A session's last page also fences the thread's publish jobs
+    (`jobs.fence_thread`); once their runs can no longer send, the jobs it cancelled are
+    deleted, so none lands a projection row after `conversations.tombstone`. The namespace
+    and user scopes leave their jobs to `pg_cell_jobs.delete`, which runs next."""
+    limit = settings.pg_erasure_page_rows
+    removed = 0
+    fenced = None
+    # A large scope outlasts a request's statement budget: its own connection, with none.
+    async with pg.dedicated(session_class="long") as conn:
+        for n, (sql, args) in enumerate(pages):
+            picked = limit
+            while picked == limit:
+                async with conn.transaction():
+                    picked = int(await conn.fetchval(sql, org, limit, *args))
+                    if picked < limit and n == len(pages) - 1:
+                        if session is not None:
+                            fenced = await jobs.fence_thread(
+                                conn, org, STATE_PUBLISH_KIND, *session
+                            )
+                        await _mark_step(conn, org)
+                removed += picked
+    if fenced is not None:
+        await pg.wait_out(fenced.leases)
+        if fenced.dropped:
+            removed += await jobs.delete_ids(org, STATE_PUBLISH_KIND, fenced.dropped)
+    return removed
+
+
+async def delete_pg_conversation_states_by_namespace(
+    org: str, namespace: str | Sequence[str]
+) -> int:
+    names = sorted(
+        {
+            n
+            for n in ([namespace] if isinstance(namespace, str) else namespace)
+            if not pg.unstorable(n)
+        }
+    )
+    if pg.unstorable(org) or not names:
+        return 0
+    # One namespace at a time, so each page is a range of the primary key.
+    page = _state_page("namespace = $3", "thread_id, agent, msg_id")
+    return await _erase_states(org, [(page, (ns,)) for ns in names])
+
+
+async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
+    """The heads the user saved or claims, then those the user released, each page
+    recording its keys as the running erasure's (`erased_messages`)."""
+    if pg.unstorable((org, user_id)) or user_id == "-":
+        return 0
+    erasure = _erasure_id()
+    saved = _state_page(
+        "user_id = $3 AND user_id <> '-'", "namespace, thread_id, agent, msg_id", record=True
+    )
+    args = (user_id, erasure)
+    return await _erase_states(org, [(saved, args), (_RELEASED_PAGE, args)])
+
+
+async def delete_pg_conversation_states_by_session(
+    org: str, namespace: str, session_id: str
+) -> int:
+    """The session's message heads (`session_id` is the thread's id) and their
+    publications, fenced on the last page."""
+    if pg.unstorable((org, namespace, session_id)):
+        return 0  # no row holds what Postgres cannot store
+    page = _state_page("namespace = $3 AND thread_id = $4", "agent, msg_id")
+    return await _erase_states(
+        org, [(page, (namespace, session_id))], session=(namespace, session_id)
+    )
+
+
+class ErasedMessages(NamedTuple):
+    """The message keys a user erasure took from the heads, each (namespace, thread_id,
+    agent, msg_id): those the user saved or claimed, and those the user released, each
+    with the head's `ts`."""
+
+    saved: list[tuple[str, str, str, str]]
+    released: list[tuple[tuple[str, str, str, str], datetime]]
+
+
+async def erased_messages(org: str) -> ErasedMessages:
+    """The keys the running user erasure recorded; none outside a saga, or without the
+    Postgres authority."""
+    erasure = _erasure_id()
+    if not pg.enabled() or erasure is None or pg.unstorable(org):
+        return ErasedMessages([], [])
+    rows = await pg.fetch(
+        "SELECT namespace, thread_id, agent, msg_id, released_ts FROM loom.erased_messages "
+        "WHERE org = $1 AND erasure_id = $2 ORDER BY namespace, thread_id, agent, msg_id",
+        org,
+        erasure,
+    )
+    keys = [
+        ((r["namespace"], r["thread_id"], r["agent"], r["msg_id"]), r["released_ts"]) for r in rows
+    ]
+    return ErasedMessages(
+        saved=[k for k, ts in keys if ts is None],
+        released=[(k, to_naive_utc(ts)) for k, ts in keys if ts is not None],
+    )
+
+
+def erased_message_terms(erased: ErasedMessages) -> list[tuple[str, str, dict[str, Any]]]:
+    """Each ClickHouse statement a user erasure runs over its erased keys, as (table,
+    predicate, parameters): the messages and projection rows of the keys the user saved
+    or claimed, their embeddings (keyed without the agent), and the unowned rows of the
+    keys the user released up to the release, which the removing unsave had deleted."""
+    terms: list[tuple[str, str, dict[str, Any]]] = []
+    for chunk in chunks(erased.saved):
+        for table in ("loom.conversations", "loom.conversation_states"):
+            terms.append((table, ERASED_SAVED, {"saved": chunk}))
+        three = sorted({(n, t, m) for n, t, _, m in chunk})
+        terms.append(("loom.conversation_embeddings", ERASED_SAVED_EMBEDDINGS, {"saved3": three}))
+    for part in chunks(erased.released):
+        terms.append(
+            (
+                "loom.conversations",
+                ERASED_RELEASED,
+                {"released": [k for k, _ in part], "released_ts": [ts for _, ts in part]},
+            )
+        )
+    return terms
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -1047,11 +1247,14 @@ PG_CENSUS: dict[str, str] = {
     # A thread's title, metadata and run: by namespace, user and session. Its publish
     # jobs are counted with `loom.jobs` in a namespace's and a user's scope.
     "pg:loom.conversation_threads": "pg_threads.delete",
+    # A message's saved state and its saver, by namespace, session, saver and releaser.
+    "pg:loom.conversation_states": "pg_conversation_states.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
-# The one substrate of PG_CENSUS a session scope counts: the session's thread head.
-PG_SESSION = frozenset({"pg:loom.conversation_threads"})
+# The substrates of PG_CENSUS a session scope counts: the session's thread head and its
+# message heads.
+PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.conversation_states"})
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -1152,6 +1355,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
+    ),
+    "loom.erased_messages": (
+        "the message keys a user erasure took from the conversation heads, with its ledger "
+        "row; ids only, deleted with that row (ON DELETE CASCADE)."
+    ),
+    "loom.conversation_marks": (
+        "when a conversation-state publication last landed in a namespace; no content."
     ),
     "loom.threads_backfill": (
         "how far the copy of the ClickHouse thread rows has gone: when it ended, or the "
@@ -1268,18 +1478,36 @@ async def _session_threads(org: str, scope_value: str) -> int:
     return int(n or 0)
 
 
+async def _session_states(org: str, scope_value: str) -> int:
+    """The session's message heads."""
+    session = parse_session_scope(scope_value)
+    if pg.unstorable((org, session.namespace, session.session_id)):
+        return 0  # no row holds what Postgres cannot store
+    n = await pg.fetchval(
+        "SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND namespace = $2 "
+        "AND thread_id = $3",
+        org,
+        session.namespace,
+        session.session_id,
+    )
+    return int(n or 0)
+
+
 async def pg_residue(
     org: str, scope_type: str, scope_value: str | Sequence[str], *, spellings: Sequence[str] = ()
 ) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
     name the user (`spellings`, lower-cased) as their publisher, protector or
-    hidden-passage reviewer (`PERSON_COLUMNS`). A session scope counts its thread head
-    alone."""
+    hidden-passage reviewer (`PERSON_COLUMNS`). A session scope counts its thread head and
+    its message heads alone."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
-        return {"pg:loom.conversation_threads": await _session_threads(org, str(scope_value))}
+        return {
+            "pg:loom.conversation_threads": await _session_threads(org, str(scope_value)),
+            "pg:loom.conversation_states": await _session_states(org, str(scope_value)),
+        }
     arg: Any
     if scope_type == "namespace":
         names = [scope_value] if isinstance(scope_value, str) else scope_value
@@ -1339,6 +1567,16 @@ async def pg_residue(
                 await pg.lock_thread_user(conn, org, arg, exclusive=True)
             threads = await conn.fetchval(_THREAD_COUNT.format(pred=pred), org, arg)
         out["pg:loom.conversation_threads"] = int(threads or 0)
+        # A released head names its user only as `released_by`.
+        states_pred = pred if scope_type == "namespace" else "(user_id = $2 OR released_by = $2)"
+        out["pg:loom.conversation_states"] = int(
+            await conn.fetchval(
+                f"SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND {states_pred}",
+                org,
+                arg,
+            )
+            or 0
+        )
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts

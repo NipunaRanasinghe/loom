@@ -143,14 +143,14 @@ async def test_a_round_in_three_orgs_is_one_claim_and_one_insert_across_months(
         return rows
 
     inserts: list[int] = []
-    insert = loop._insert
+    insert = loop.insert
 
-    async def recorded(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def recorded(table: str, rows: list[dict[str, Any]]) -> None:
         inserts.append(len(rows))
-        await insert(publisher, rows)
+        await insert(table, rows)
 
     monkeypatch.setattr(pg, "fetch", counted)
-    monkeypatch.setattr(loop, "_insert", recorded)
+    monkeypatch.setattr(loop, "insert", recorded)
     run = await _publish()
     assert (run.claimed, run.completed, run.retried) == (6, 6, 0)
     assert claims[0] == 6 and sum(claims) == 6 and inserts == [6]
@@ -204,8 +204,8 @@ async def test_a_job_whose_head_moved_to_another_user_sends_nothing(
     assert await steps_pg.delete_pg_threads_by_user(org, "v") == 1
     await steps_pg.delete_pg_cell_jobs_by_user(org, "v")
     await steps_ledgers.delete_conversations_by_user(org, "v")
-    await loop._insert(_publisher(), rows)
-    assert await jobs.complete_many([job_u]) == 1
+    await loop.insert(_publisher().table, rows)
+    assert await jobs.complete_many([job_u]) == [job_u]
     assert _projection(ch_client, [org]) == {}
     assert rows == []
     assert (await steps_pg.pg_residue(org, "user", "v"))["pg:loom.conversation_threads"] == 0
@@ -252,10 +252,10 @@ async def test_a_refused_insert_retries_its_jobs_and_fails_none(
     for t in ("t1", "t2"):
         await _titled(org, t)
 
-    async def refused(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def refused(table: str, rows: list[dict[str, Any]]) -> None:
         raise ValueError("a row ClickHouse refused")
 
-    monkeypatch.setattr(loop, "_insert", refused)
+    monkeypatch.setattr(loop, "insert", refused)
     run = await _publish()
     assert (run.claimed, run.completed, run.retried) == (2, 0, 2)
     rows = await pg.fetch(

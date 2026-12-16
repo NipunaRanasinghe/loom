@@ -1547,7 +1547,9 @@ publish kind's jobs once done or cancelled and no run of them may send;
 deliveries and ingestion jobs no run has saved for 30 days, and walks the conversation
 thread heads namespace by namespace, deleting each one unchanged for longer than its
 namespace's conversation retention window whose thread holds no live turn
-(`server/knowledge/app/thread_retention.py`). They run whatever
+(`server/knowledge/app/thread_retention.py`), then the conversation message heads and
+projection rows whose message is gone (`server/knowledge/app/state_retention.py`). They
+run whatever
 `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
 does not stop retention, on the delivery passes' busy and idle intervals, and run only
 under the Postgres authority. Two workers, one per plane, because each plane's sweeps
