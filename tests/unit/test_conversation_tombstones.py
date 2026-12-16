@@ -381,15 +381,33 @@ async def _listed(ch: LocalCH, *, limit: int, offset: int = 0) -> list[tuple[str
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_thread_list_counts_the_whole_thread_in_both_modes(monkeypatch):
     """A thread with turns older than the window: its count and last turn cover the whole
-    thread, as ClickHouse-only reads them."""
-    ch = LocalCH(
-        ddl("conversations"),
-        ddl("conversation_states"),
-        _inserted([("t-A", "a1", 1), ("t-A", "a2", 40 * 24), ("t-A", "a3", 41 * 24)]),
-    )
-    for heads in (False, True):
+    thread, and its raw count and first seen the window alone, as ClickHouse-only reads
+    them. A thread whose only turn in the window was removed is not listed, however live its
+    older turns."""
+    live = [
+        ("t-A", "a1", 1),
+        ("t-A", "a2", 40 * 24),
+        ("t-A", "a3", 41 * 24),
+        ("t-B", "b1", 40 * 24),
+    ]
+    removed = [("t-B", "b2", 2)]
+    stores = {
+        True: LocalCH(
+            ddl("conversations"),
+            ddl("conversation_states"),
+            _inserted([*live, *removed]),
+            _tombstones(removed),
+        ),
+        False: LocalCH(ddl("conversations"), _inserted(live), _inserted(removed, stamped=True)),
+    }
+    for heads, ch in stores.items():
         monkeypatch.setattr(pg, "enabled", lambda heads=heads: heads)
         assert await _listed(ch, limit=5) == [("t-A", 3, "turn a1")]
+        rows = await conversation_repo.recent_threads(
+            "o", "n", window_days=30, limit=5, count_turns=False, reach=everyone("n"), ch=ch
+        )
+        assert [(r["thread_id"], r["msg_count"]) for r in rows] == [("t-A", 1)]
+        assert rows[0]["first_seen"] == rows[0]["last_seen"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -438,9 +456,8 @@ class _Threads:
 
 
 async def test_the_thread_list_reads_only_its_page_whole_and_only_when_asked(monkeypatch):
-    """The candidates are checked over their live turns in the window; the count and the
-    last turn read the page's threads whole, and nothing when the caller asks for
-    neither."""
+    """The page comes from the check of the candidates; the count and the last turn read the
+    page's threads whole, and nothing when the caller asks for neither."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     rows = [
         {"thread_id": f"t{i}", "msg_count": i, "first_seen": AT, "last_seen": AT - timedelta(i)}

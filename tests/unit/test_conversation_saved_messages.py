@@ -268,6 +268,11 @@ async def test_a_tombstone_still_in_its_head_refuses_the_save_under_postgres(
     if postgres:
         assert asked == [("o", "n", ("c-1", "client", "m-1"))]
         assert (out.indexed, out.reason, store.marked) == (False, "deleted", [])
+        # A key Postgres cannot store has no head, and is never sent to Postgres.
+        asked.clear()
+        nul = ConversationSaveMessageInput(**{**_save_input().model_dump(), "message_id": "m\x00"})
+        await conversations.handle_conversation_save_message(nul)
+        assert asked == []
     else:
         assert asked == []
         assert (out.indexed, out.reason) == (True, "")

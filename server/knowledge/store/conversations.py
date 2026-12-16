@@ -1140,52 +1140,9 @@ async def recent_threads(
         agent_clause = " AND agent = {agent:String}"
         params["agent"] = agent
     if pg.enabled():
-        page = await _recent_live_threads(ch, params, reach_clause + agent_clause)
-        return await _with_turns(
-            ch,
-            params,
-            page,
-            reach_clause,
-            agent_clause,
-            count_turns=count_turns,
-            last_turn=last_turn,
-        )
-    rows = await ch.query_all(
-        f"""
-        SELECT
-            thread_id,
-            count()                                          AS msg_count,
-            min(ts)                                          AS first_seen,
-            max(ts)                                          AS last_seen
-        FROM loom.conversations
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND ts > now() - toIntervalDay({{wd:UInt32}})
-          AND tombstoned_at IS NULL
-          AND {reach_clause}
-          {agent_clause}
-        GROUP BY thread_id
-        ORDER BY last_seen DESC, thread_id ASC
-        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
-        """,
-        params=params,
-    )
-    return await _with_turns(
-        ch, params, rows, reach_clause, agent_clause, count_turns=count_turns, last_turn=last_turn
-    )
-
-
-async def _with_turns(
-    ch: _CHClient,
-    params: dict[str, Any],
-    rows: list[dict[str, Any]],
-    reach_clause: str,
-    agent_clause: str,
-    *,
-    count_turns: bool,
-    last_turn: bool,
-) -> list[dict[str, Any]]:
-    """`recent_threads`' page `rows` with the message count and last turn each asks for."""
+        rows = await _recent_live_threads(ch, params, reach_clause + agent_clause)
+    else:
+        rows = await _recent_unstamped_threads(ch, params, reach_clause, agent_clause)
     blank = {"last_agent": "", "last_role": "", "last_content": ""}
     if not rows or not (count_turns or last_turn):
         return [{**r, **blank} for r in rows]
@@ -1196,7 +1153,7 @@ async def _with_turns(
     # come from one argMax, `msg_id` breaking a `ts` tie, so they name the same turn.
     selected = ["thread_id"]
     if count_turns:
-        count = "count()" if "agent" in params else f"uniqExact({TURN})"
+        count = "count()" if agent else f"uniqExact({TURN})"
         selected.append(f"{count} AS n")
     if last_turn:
         selected.append(
@@ -1238,6 +1195,33 @@ async def _with_turns(
             }
         )
     return out
+
+
+async def _recent_unstamped_threads(
+    ch: _CHClient, params: dict[str, Any], reach_clause: str, agent_clause: str
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page ClickHouse-only, where a removed turn's rows carry a stamp:
+    one statement over the window's unstamped rows."""
+    return await ch.query_all(
+        f"""
+        SELECT
+            thread_id,
+            count()                                          AS msg_count,
+            min(ts)                                          AS first_seen,
+            max(ts)                                          AS last_seen
+        FROM loom.conversations
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND ts > now() - toIntervalDay({{wd:UInt32}})
+          AND tombstoned_at IS NULL
+          AND {reach_clause}
+          {agent_clause}
+        GROUP BY thread_id
+        ORDER BY last_seen DESC, thread_id ASC
+        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
+        """,
+        params=params,
+    )
 
 
 # not a setting: the least a short page of `recent_threads` widens its candidates by

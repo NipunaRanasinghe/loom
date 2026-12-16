@@ -434,8 +434,8 @@ def test_every_switched_module_has_a_builder_in_calls() -> None:
 # Functions of a switched module that test the stamp of loom.conversations outside the
 # builders, by `<file>:<name>`, with why.
 KEPT_STAMP = {
-    "conversations.py:recent_threads": (
-        "its ClickHouse-only statement; the Postgres authority reads `_recent_live_threads`"
+    "conversations.py:_recent_unstamped_threads": (
+        "ClickHouse-only; the Postgres authority reads `_recent_live_threads`"
     ),
     "conversations.py:untitle_emptied_threads": (
         "its ClickHouse-only statement; the Postgres authority reads `thread_turns.live_threads`"
