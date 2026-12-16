@@ -24,8 +24,18 @@ from tests.unit.session_reach_fakes import everyone
 AT = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
 
 
+class _Conn:
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+
+    async def execute(self, sql: str) -> None:
+        self.executed.append(sql)
+
+
 class _Writes:
     def __init__(self) -> None:
+        self.conn = _Conn()
+        self.saved: set[tuple[str, str, str]] = set()
         self.upserted: list[Any] = []
         self.direct: list[dict[str, Any]] = []
         self.marked: list[Any] = []
@@ -36,12 +46,16 @@ class _Writes:
 @pytest.fixture
 def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
     """The transaction, the heads and the publication, recorded: a key named `saved` is
-    one a save claimed, which the upsert leaves as it is."""
+    one a save claimed, which the upsert leaves as it is, and the keys of `saved` are
+    those whose rows a save flagged."""
     state = _Writes()
 
     @asynccontextmanager
     async def transaction():
-        yield "conn"
+        yield state.conn
+
+    async def saved_turns(org, namespace, keys):
+        return {k for k in keys if k in state.saved}
 
     async def upsert(conn, org, namespace, keys, *, at, summary_msg_id=""):
         keys = list(keys)
@@ -59,6 +73,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
                 tombstoned_at=at,
                 summary_msg_id=summary_msg_id,
                 released_by="",
+                released_ts=None,
                 ts=ts,
                 version=7,
             )
@@ -67,11 +82,11 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
         ]
 
     async def publish(conn, org, namespace, heads, *, held):
-        assert conn == "conn" and held
+        assert conn is state.conn and held
         return [h.key for h in heads]
 
     async def clock_us(conn=None):
-        assert conn == "conn"
+        assert conn is state.conn
         return 9
 
     async def insert(table, rows):
@@ -87,6 +102,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
             raise PublicationPending
 
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(conversation_repo, "saved_turns", saved_turns)
     monkeypatch.setattr(states, "upsert_tombstones", upsert)
     monkeypatch.setattr(states, "publish", publish)
     monkeypatch.setattr(states, "clock_us", clock_us)
@@ -112,6 +128,7 @@ async def test_heads_take_each_keys_newest_ts_and_count_what_the_upsert_changed(
     assert keys == [("t", "a", "m1", AT + timedelta(seconds=5)), ("t", "a", "saved", AT)]
     assert writes.sent == [[("t", "a", "m1")]]
     assert writes.direct == [] and writes.marked == []
+    assert writes.conn.executed == []  # the transaction waits on no ClickHouse insert
 
 
 async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_projection(writes):
@@ -137,6 +154,45 @@ async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_proje
         "version": 9,
     }
     assert writes.marked == [[("o", "n")]]
+    # The transaction stays open across the direct insert, so it may idle that long.
+    idle_ms = pg.idle_across_ch_ms(reads=1, writes=1)
+    assert writes.conn.executed == [f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}"]
+
+
+async def test_a_turn_whose_rows_a_save_flagged_is_left_out(writes):
+    """A save still flags the rows: a turn saved since the caller read it is not
+    tombstoned, a key Postgres cannot store included, and is not counted."""
+    writes.saved = {("t", "a", "m2"), ("t", "a", "nul\x00id")}
+    rows = [("t", "a", "m1", AT), ("t", "a", "m2", AT), ("t", "a", "nul\x00id", AT)]
+    taken, pending = await state_tombstones.tombstone("o", "n", rows, at=AT)
+    assert taken == {("t", "a", "m1")} and pending is None
+    assert [keys for _, _, keys, _, _ in writes.upserted] == [[("t", "a", "m1", AT)]]
+    assert writes.direct == []
+
+
+async def test_a_window_saved_whole_writes_nothing(writes):
+    writes.saved = {("t", "a", "m1")}
+    assert await state_tombstones.tombstone("o", "n", [("t", "a", "m1", AT)], at=AT) == (
+        set(),
+        None,
+    )
+    assert writes.upserted == [] and writes.sent == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_saved_check_reads_the_flag_on_the_rows() -> None:
+    """A key with a flagged row is saved, whatever its other rows; another namespace's
+    flagged row is not."""
+    ch = LocalCH(
+        ddl("conversations"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
+        "content, is_saved) VALUES ('o', 'n', 'a', 't', 'm1', 'user', 'x', false), "
+        "('o', 'n', 'a', 't', 'm2', 'user', 'x', false), "
+        "('o', 'n', 'a', 't', 'm2', 'user', 'x', true), "
+        "('o', 'other', 'a', 't', 'm3', 'user', 'x', true)",
+    )
+    keys = [("t", "a", "m1"), ("t", "a", "m2"), ("t", "a", "m3")]
+    assert await conversation_repo.saved_turns("o", "n", keys, ch=ch) == {("t", "a", "m2")}
 
 
 async def test_a_late_publication_is_returned_for_the_caller_to_raise(writes):
@@ -287,3 +343,75 @@ async def test_the_thread_list_drops_an_emptied_thread_before_offset_and_limit(m
     assert await page(2) == []
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await page(0) == [("t-emptied", 2)]  # ClickHouse-only reads the stamp alone
+
+
+def _inserted(rows: list[tuple[str, str, int]], *, stamped: bool = False) -> str:
+    """Turns of agent `a`, each (thread_id, msg_id, hours ago); `stamped` as
+    ClickHouse-only removes them."""
+    at = "now()" if stamped else "NULL"
+    values = ", ".join(
+        f"('o', 'n', 'a', '{tid}', '{mid}', 'user', 'turn {mid}', '{_ago(h)}', {at})"
+        for tid, mid, h in rows
+    )
+    return (
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
+        f"content, ts, tombstoned_at) VALUES {values}"
+    )
+
+
+def _tombstones(rows: list[tuple[str, str, int]]) -> str:
+    values = ", ".join(
+        f"('o', 'n', '{tid}', 'a', '{mid}', now(), '{_ago(h)}', 1)" for tid, mid, h in rows
+    )
+    return (
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        f"tombstoned_at, ts, version) VALUES {values}"
+    )
+
+
+async def _listed(ch: LocalCH, *, limit: int, offset: int = 0) -> list[tuple[str, int, str]]:
+    rows = await conversation_repo.recent_threads(
+        "o", "n", window_days=30, limit=limit, offset=offset, reach=everyone("n"), ch=ch
+    )
+    return [(r["thread_id"], r["msg_count"], r["last_content"]) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_thread_list_counts_the_whole_thread_in_both_modes(monkeypatch):
+    """A thread with turns older than the window: its count and last turn cover the whole
+    thread, as ClickHouse-only reads them."""
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("conversation_states"),
+        _inserted([("t-A", "a1", 1), ("t-A", "a2", 40 * 24), ("t-A", "a3", 41 * 24)]),
+    )
+    for heads in (False, True):
+        monkeypatch.setattr(pg, "enabled", lambda heads=heads: heads)
+        assert await _listed(ch, limit=5) == [("t-A", 3, "turn a1")]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_thread_whose_newest_turns_were_removed_takes_its_place_by_its_live_ones(
+    monkeypatch,
+):
+    """Threads A and B rank first by their unstamped rows, but their newest turns were
+    removed: the newer live turn of C comes first on every page, as ClickHouse-only
+    lists it."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    removed = [("t-A", "a2", 1), ("t-B", "b2", 2)]
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("conversation_states"),
+        _inserted([("t-A", "a1", 100), ("t-B", "b1", 90), ("t-C", "c1", 50), *removed]),
+        _tombstones(removed),
+    )
+    assert [t for t, _, _ in await _listed(ch, limit=1)] == ["t-C"]
+    assert [t for t, _, _ in await _listed(ch, limit=1, offset=1)] == ["t-B"]
+    assert [t for t, _, _ in await _listed(ch, limit=10)] == ["t-C", "t-B", "t-A"]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    stamped = LocalCH(
+        ddl("conversations"),
+        _inserted([("t-A", "a1", 100), ("t-B", "b1", 90), ("t-C", "c1", 50)]),
+        _inserted(removed, stamped=True),
+    )
+    assert [t for t, _, _ in await _listed(stamped, limit=10)] == ["t-C", "t-B", "t-A"]

@@ -53,8 +53,8 @@ _THREADS_BOUND = (
 )
 
 
-def _live(bound: str, alias: str = "") -> str:
-    return turn_liveness.live_sql(bound, heads=pg.enabled(), alias=alias)
+def _live(bound: str) -> str:
+    return turn_liveness.live_sql(bound, heads=pg.enabled())
 
 
 @asynccontextmanager
@@ -721,6 +721,34 @@ async def saved_message_ids(
     return {str(r["msg_id"]) for r in rows}
 
 
+async def saved_turns(
+    org: str,
+    namespace: str,
+    keys: Collection[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str, str]]:
+    """Those of `keys`, each (thread_id, agent, msg_id), with a row a save flagged. Read
+    sequentially, so under the saved-message lock it sees every save that finished."""
+    if not keys:
+        return set()
+    ch = ch or _default_client()
+    found: set[tuple[str, str, str]] = set()
+    with sequential_reads():
+        for part in chunks(sorted(keys)):
+            rows = await ch.query_all(
+                """
+                SELECT DISTINCT thread_id, agent, msg_id FROM loom.conversations
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND (thread_id, agent, msg_id) IN {keys:Array(Tuple(String, String, String))}
+                  AND is_saved
+                """,
+                params={"org": org, "ns": namespace, "keys": part},
+            )
+            found.update((str(r["thread_id"]), str(r["agent"]), str(r["msg_id"])) for r in rows)
+    return found
+
+
 async def namespace_logging_enabled(
     org: str,
     namespace: str,
@@ -1196,14 +1224,14 @@ _RECENT_WIDEN = 4
 async def _recent_live_threads(
     ch: _CHClient, params: dict[str, Any], terms: str, *, count_turns: bool, last_turn: bool
 ) -> list[dict[str, Any]]:
-    """`recent_threads` under the Postgres authority, where a thread whose turns were all
-    removed still has unstamped rows. The first statement takes `offset + 2 x limit`
-    candidate threads by their unstamped rows, with no OFFSET; the second reads the live
-    turns of those threads alone, and a candidate with none is dropped before `offset`
-    and `limit` apply. A short page whose candidate read came back full reads again
-    with more candidates."""
+    """`recent_threads` under the Postgres authority, where a removed turn's rows carry no
+    stamp. Candidate threads come from their unstamped rows, and the page from their live
+    turns: the candidates widen until the page's last thread sorts before every thread
+    they leave out."""
     limit, offset = int(params["lim"]), int(params["off"])
     asked = offset + 2 * limit
+    recent = "ts > now() - toIntervalDay({wd:UInt32})"
+    # The count and the last turn cover the whole thread, as ClickHouse-only reads them.
     count = "count()" if "agent" in params else f"uniqExact({TURN})"
     turn = (
         "argMax((agent, toString(role), substringUTF8(content, 1, {listed:UInt32})), (ts, msg_id))"
@@ -1216,26 +1244,26 @@ async def _recent_live_threads(
             SELECT thread_id, max(ts) AS last_seen
             FROM loom.conversations
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND ts > now() - toIntervalDay({{wd:UInt32}})
-              AND {turn_liveness.stamp_sql()} AND {terms}
+              AND {recent} AND {turn_liveness.stamp_sql()} AND {terms}
             GROUP BY thread_id
             ORDER BY last_seen DESC, thread_id ASC
             LIMIT {{asked:UInt32}}
             """,
             params={**params, "asked": asked},
         )
-        live: dict[str, dict[str, Any]] = {}
+        kept: list[dict[str, Any]] = []
         for part in chunks([str(r["thread_id"]) for r in candidates]):
-            rows = await ch.query_all(
+            kept += await ch.query_all(
                 f"""
-                SELECT thread_id, count() AS msg_count, min(ts) AS first_seen,
-                       max(ts) AS last_seen, {count} AS n, {turn} AS last_turn
+                SELECT thread_id, countIf({recent}) AS msg_count,
+                       minIf(ts, {recent}) AS first_seen, maxIf(ts, {recent}) AS last_seen,
+                       {count} AS n, {turn} AS last_turn
                 FROM loom.conversations
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND ts > now() - toIntervalDay({{wd:UInt32}})
                   AND thread_id IN {{tids:Array(String)}} AND {_live(_THREADS_BOUND)}
                   AND {terms}
                 GROUP BY thread_id
+                HAVING msg_count > 0
                 """,
                 params={
                     **params,
@@ -1243,17 +1271,18 @@ async def _recent_live_threads(
                     "listed": THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS,
                 },
             )
-            live.update((str(r["thread_id"]), r) for r in rows)
-        kept = [live[t] for t in (str(r["thread_id"]) for r in candidates) if t in live]
-        if len(kept) >= offset + limit or len(candidates) < asked:
+        # Newest live turn first, ties by thread_id.
+        kept.sort(key=lambda r: str(r["thread_id"]))
+        kept.sort(key=lambda r: r["last_seen"], reverse=True)
+        end = offset + limit
+        if len(candidates) < asked:
+            break
+        # A thread left out has no live turn newer than the last candidate's rows.
+        if len(kept) >= end and _sorts_before(kept[end - 1], candidates[-1]):
             break
         asked *= max(_RECENT_WIDEN, math.ceil(2 * limit / max(len(kept), 1)))
-    # Ordered by the live turns, which a removal can only make older: newest first, ties by
-    # thread_id.
-    kept.sort(key=lambda r: str(r["thread_id"]))
-    kept.sort(key=lambda r: r["last_seen"], reverse=True)
     out = []
-    for r in kept[offset : offset + limit]:
+    for r in kept[offset:end]:
         last_agent, last_role, last_content = r["last_turn"]
         out.append(
             {
@@ -1267,6 +1296,14 @@ async def _recent_live_threads(
             }
         )
     return out
+
+
+def _sorts_before(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether thread `a` comes no later than `b` in the list: newer first, ties by
+    thread_id."""
+    if a["last_seen"] != b["last_seen"]:
+        return bool(a["last_seen"] > b["last_seen"])
+    return str(a["thread_id"]) <= str(b["thread_id"])
 
 
 async def thread_titles(

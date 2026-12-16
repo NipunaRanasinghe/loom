@@ -633,8 +633,9 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
   (`state_publish.conversation_reads`).
 - **Tombstones.** A compaction and an undo page tombstone their turns in one transaction
   (`server/knowledge/app/state_tombstones.py`): each head at the newest `ts` of the
-  message's rows the writer read, with the compaction's summary, skipping a saved head.
-  They count only the keys the upsert changed, send the publication themselves and answer
+  message's rows the writer read, with the compaction's summary, skipping a saved head
+  and, under the threads' saved-message lock, a turn whose rows a save flagged. They
+  count only the keys the upsert changed, send the publication themselves and answer
   `PUBLICATION_PENDING` once their other writes are done when it has not landed. A key
   Postgres cannot store gets its projection row in a waited insert before the transaction
   commits. A replay finds its keys' publication job unfinished (`publication_pending`) and
@@ -650,12 +651,17 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
   projection's tombstones of exactly the keys its own bound names (a key, a thread, a page
   of threads or sessions) through `server/knowledge/domain/turn_liveness.py`, and
   ClickHouse-only reads the stamp alone. A session search ranks once and checks its
-  candidates by key in slices (`rank_live_conversations`); the thread list checks its
-  candidate threads' live turns before `offset` and `limit` apply; the exports and the
-  term-statistics rebuild join the tombstones with a `LEFT JOIN` that spills to disk
-  (`grace_hash`). `tests/unit/test_conversation_live_reads.py` pins each reader's
-  ClickHouse-only text and fails on a statement that reads `tombstoned_at` outside the
-  builders.
+  candidates by key in slices (`rank_live_conversations`): its `20 x window` candidates
+  fill the window while at most 95% of them are compacted, and past that it ranks again.
+  The thread list ranks candidate threads by their unstamped rows, reads their live
+  turns, and widens the candidates until the page's last thread sorts before every
+  thread left out; its counts and last turns cover the whole thread, as ClickHouse-only
+  reads them. The exports and the term-statistics rebuild join the tombstones with a
+  `LEFT JOIN` that spills to disk (`grace_hash`).
+  `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text,
+  renders it under Postgres and fails on a function of a reader's module that tests
+  `tombstoned_at` on `conversations` outside the builders, but for the ClickHouse-only
+  branches and saved-message readers it names.
 - **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
   `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
   projection's versions per key under the same grants, a key any version tombstones left

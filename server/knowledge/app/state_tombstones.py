@@ -3,6 +3,10 @@ commit each turn's tombstone as a Postgres head and publish it before they answe
 ClickHouse-only stamps `tombstoned_at` with a waited mutation (docs/architecture/
 storage-layout.md, "Conversation state").
 
+A save still flags the turn's rows, so the caller holds the saved-message lock of the
+threads and the rows are read again under it: a turn saved since the caller read it keeps
+its rows live.
+
 A key Postgres cannot store (`pg.unstorable`) has no head. Its tombstone version goes
 straight into the projection, in a waited insert sent before the transaction of the other
 keys commits: no save can claim such a key, so nothing needs a head to order against it.
@@ -17,6 +21,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import state_publish
+from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_conversation_states as states
 from server.workers import pg_publish_jobs
 
@@ -39,15 +44,25 @@ def newest(rows: Sequence[Read]) -> list[Read]:
 async def tombstone(
     org: str, namespace: str, rows: Sequence[Read], *, at: datetime, summary_msg_id: str = ""
 ) -> tuple[set[states.Key], PublicationPending | None]:
-    """Tombstone the turns of `rows` at `at` and publish them: the keys tombstoned (a key
-    saved or tombstoned since the caller read it is not), and the PublicationPending the
-    caller raises once its other writes are done, or None once the rows landed.
-    `summary_msg_id` names the compaction summary, '' for an undo."""
+    """Tombstone the turns of `rows` at `at` and publish them, under the saved-message
+    lock of their threads: the keys tombstoned (a key saved or tombstoned since the caller
+    read it is not), and the PublicationPending the caller raises once its other writes
+    are done, or None once the rows landed. `summary_msg_id` names the compaction summary,
+    '' for an undo."""
     read = newest(rows)
+    saved = await conversation_repo.saved_turns(org, namespace, [r[:3] for r in read])
+    read = [r for r in read if r[:3] not in saved]
+    if not read:
+        return set(), None
     at = as_aware_utc(at)
     direct = [r for r in read if pg.unstorable(r[:3])]
     stored = [r for r in read if not pg.unstorable(r[:3])]
     async with pg.transaction() as conn:
+        if direct:
+            # The transaction waits on the direct insert, and on the read of the
+            # projection's partition key the first insert into it makes.
+            idle_ms = pg.idle_across_ch_ms(reads=1, writes=1)
+            await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         heads = await states.upsert_tombstones(
             conn, org, namespace, stored, at=at, summary_msg_id=summary_msg_id
         )
@@ -84,6 +99,7 @@ def _row(
         tombstoned_at=at,
         summary_msg_id=summary_msg_id,
         released_by="",
+        released_ts=None,
         ts=ts,
         version=version,
     )

@@ -132,11 +132,9 @@ async def _tombstone_page_heads(
     taken, pending = await state_tombstones.tombstone(
         org, namespace, [(t, a, m, newest[(a, t, m)]) for t, a, m in keys], at=when
     )
-    # Sequential: the emptied threads are read through the projection rows just sent.
-    with sequential_reads():
-        await conversation_repo.untitle_emptied_threads(
-            org, namespace, {tid for _, tid in page}, when=when
-        )
+    await conversation_repo.untitle_emptied_threads(
+        org, namespace, {tid for _, tid in page}, when=when
+    )
     for (agent, tid), ids in page.items():
         await conversation_repo.tombstone_embeddings(
             org, namespace, agent, tid, msg_ids=list(ids), when=when
