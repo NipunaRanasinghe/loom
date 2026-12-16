@@ -35,7 +35,6 @@ class _Conn:
 class _Writes:
     def __init__(self) -> None:
         self.conn = _Conn()
-        self.flagged: set[tuple[str, str, str]] = set()
         self.upserted: list[Any] = []
         self.direct: list[dict[str, Any]] = []
         self.marked: list[Any] = []
@@ -46,16 +45,12 @@ class _Writes:
 @pytest.fixture
 def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
     """The transaction, the heads and the publication, recorded: a key named `saved` is
-    one a save claimed, which the upsert leaves as it is, and the keys of `flagged` are
-    those whose rows a save flagged."""
+    one a save claimed, which the upsert leaves as it is."""
     state = _Writes()
 
     @asynccontextmanager
     async def transaction():
         yield state.conn
-
-    async def saved_turns(org, namespace, keys):
-        return {k for k in keys if k in state.flagged}
 
     async def upsert(conn, org, namespace, keys, *, at, summary_msg_id=""):
         keys = list(keys)
@@ -102,7 +97,6 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
             raise PublicationPending
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(conversation_repo, "saved_turns", saved_turns)
     monkeypatch.setattr(states, "upsert_tombstones", upsert)
     monkeypatch.setattr(states, "publish", publish)
     monkeypatch.setattr(states, "clock_us", clock_us)
@@ -159,40 +153,11 @@ async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_proje
     assert writes.conn.executed == [f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}"]
 
 
-async def test_a_turn_whose_rows_a_save_flagged_is_left_out(writes):
-    """A save still flags the rows: a turn saved since the caller read it is not
-    tombstoned, a key Postgres cannot store included, and is not counted."""
-    writes.flagged = {("t", "a", "m2"), ("t", "a", "nul\x00id")}
-    rows = [("t", "a", "m1", AT), ("t", "a", "m2", AT), ("t", "a", "nul\x00id", AT)]
-    taken, pending = await state_tombstones.tombstone("o", "n", rows, at=AT)
-    assert taken == {("t", "a", "m1")} and pending is None
-    assert [keys for _, _, keys, _, _ in writes.upserted] == [[("t", "a", "m1", AT)]]
+async def test_a_window_saved_whole_tombstones_nothing(writes):
+    """A save claims the head under the lock the caller holds, so the upsert skips it."""
+    taken, pending = await state_tombstones.tombstone("o", "n", [("t", "a", "saved", AT)], at=AT)
+    assert taken == set() and pending is None
     assert writes.direct == []
-
-
-async def test_a_window_saved_whole_writes_nothing(writes):
-    writes.flagged = {("t", "a", "m1")}
-    assert await state_tombstones.tombstone("o", "n", [("t", "a", "m1", AT)], at=AT) == (
-        set(),
-        None,
-    )
-    assert writes.upserted == [] and writes.sent == []
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_saved_check_reads_the_flag_on_the_rows() -> None:
-    """A key with a flagged row is saved, whatever its other rows; another namespace's
-    flagged row is not."""
-    ch = LocalCH(
-        ddl("conversations"),
-        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
-        "content, is_saved) VALUES ('o', 'n', 'a', 't', 'm1', 'user', 'x', false), "
-        "('o', 'n', 'a', 't', 'm2', 'user', 'x', false), "
-        "('o', 'n', 'a', 't', 'm2', 'user', 'x', true), "
-        "('o', 'other', 'a', 't', 'm3', 'user', 'x', true)",
-    )
-    keys = [("t", "a", "m1"), ("t", "a", "m2"), ("t", "a", "m3")]
-    assert await conversation_repo.saved_turns("o", "n", keys, ch=ch) == {("t", "a", "m2")}
 
 
 async def test_a_late_publication_is_returned_for_the_caller_to_raise(writes):
@@ -212,10 +177,10 @@ async def test_a_replay_answers_pending_while_a_publication_of_its_keys_is_unfin
 
     monkeypatch.setattr(states, "publication_pending", unfinished)
     with pytest.raises(PublicationPending):
-        await state_tombstones.replayed("o", "n", [("t", "a", "m1")])
-    await state_tombstones.replayed("o", "n", [])
+        await state_publish.replayed("o", "n", [("t", "a", "m1")])
+    await state_publish.replayed("o", "n", [])
     # A key Postgres cannot store has no job, and Postgres would refuse it as a parameter.
-    await state_tombstones.replayed("o", "n", [("t", "a", "nul\x00id")])
+    await state_publish.replayed("o", "n", [("t", "a", "nul\x00id")])
     assert asked == [("o", "n", [("t", "a", "m1")]), ("o", "n", []), ("o", "n", [])]
 
 

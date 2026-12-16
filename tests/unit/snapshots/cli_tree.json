@@ -11954,6 +11954,51 @@
            "metavar": null
           }
          ]
+        },
+        "copy-saved": {
+         "prog": "loom knowledge copy-saved",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.knowledge:_cmd_copy_saved"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -11963,7 +12008,8 @@
         "schema-checks": "loom knowledge schema-checks",
         "query-history": "loom knowledge query-history",
         "migrate-originals": "loom knowledge migrate-originals",
-        "copy-threads": "loom knowledge copy-threads"
+        "copy-threads": "loom knowledge copy-threads",
+        "copy-saved": "loom knowledge copy-saved"
        },
        "choices_help": [
         {
@@ -12000,6 +12046,11 @@
          "dest": "copy-threads",
          "help": "Under the Postgres authority, copy the conversation thread rows ClickHouse holds into their Postgres heads, the walk a boot runs, with no time bound: for a table larger than a boot copies. Run it with every server and worker of the deployment stopped; cut short, it goes on from where it stopped when run again, and returns at once once the copy has ended. See docs/operations/upgrades.md.",
          "metavar": "copy-threads"
+        },
+        {
+         "dest": "copy-saved",
+         "help": "Under the Postgres authority, copy the saved state of the conversation messages ClickHouse holds into their Postgres heads, the walk a boot runs, with no time bound: for more saved messages than a boot copies. Run it with every server and worker of the deployment stopped; cut short, it goes on from where it stopped when run again, and returns at once once the copy has ended. See docs/operations/upgrades.md.",
+         "metavar": "copy-saved"
         }
        ]
       }

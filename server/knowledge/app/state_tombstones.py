@@ -3,9 +3,9 @@ commit each turn's tombstone as a Postgres head and publish it before they answe
 ClickHouse-only stamps `tombstoned_at` with a waited mutation (docs/architecture/
 storage-layout.md, "Conversation state").
 
-A save still flags the turn's rows, so the caller holds the saved-message lock of the
-threads and the rows are read again under it: a turn saved since the caller read it keeps
-its rows live.
+The caller holds the saved-message lock of the threads, under which a save claims its
+message's head, and the upsert skips a saved head: a turn saved since the caller read it
+stays live.
 
 A key Postgres cannot store (`pg.unstorable`) has no head. Its tombstone version goes
 straight into the projection, in a waited insert sent before the transaction of the other
@@ -14,14 +14,13 @@ keys commits: no save can claim such a key, so nothing needs a head to order aga
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import state_publish
-from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_conversation_states as states
 from server.workers import pg_publish_jobs
 
@@ -50,8 +49,6 @@ async def tombstone(
     are done, or None once the rows landed. `summary_msg_id` names the compaction summary,
     '' for an undo."""
     read = newest(rows)
-    saved = await conversation_repo.saved_turns(org, namespace, [r[:3] for r in read])
-    read = [r for r in read if r[:3] not in saved]
     if not read:
         return set(), None
     at = as_aware_utc(at)
@@ -104,23 +101,3 @@ def _row(
         version=version,
     )
     return state_publish.head_row(head)
-
-
-async def head_tombstoned(org: str, namespace: str, key: states.Key) -> bool:
-    """Whether the head of `key` holds a tombstone. A save reads it under the lock before
-    the projection: the projection shows a tombstone only once its publication lands, and
-    the landing deletes the head only after that. A key Postgres cannot store has no head,
-    and its tombstone is in the projection before the lock is released."""
-    if pg.unstorable(key):
-        return False
-    head = (await states.read_by_keys([(org, namespace, key)])).get((org, namespace, key))
-    return head is not None and head.tombstoned_at is not None
-
-
-async def replayed(org: str, namespace: str, keys: Collection[states.Key]) -> None:
-    """PublicationPending while a publication of one of `keys`, which the request read, has
-    not landed: a replay of the write that enqueued it answers so until it does. A key
-    Postgres cannot store has no publication job."""
-    stored = [k for k in keys if not pg.unstorable(k)]
-    if await states.publication_pending(org, namespace, stored):
-        raise PublicationPending

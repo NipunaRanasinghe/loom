@@ -62,3 +62,14 @@ def after_key_sql(columns: Sequence[str], types: Sequence[str]) -> str:
 def after_key_params(after: Sequence[Any]) -> dict[str, Any]:
     """The values `after_key_sql` binds, from the cursor's key."""
     return {f"a{i}": v for i, v in enumerate(after)}
+
+
+def upto_key_sql(columns: Sequence[str], types: Sequence[str]) -> str:
+    """SQL: `columns` sort at or before the bound {u0}, {u1}, …, column by column so the
+    primary index reads it as a range; its values come from `upto_key_params`."""
+    return _compare_by_column(columns, [f"u{i}" for i in range(len(columns))], "<=", types)
+
+
+def upto_key_params(upto: Sequence[Any]) -> dict[str, Any]:
+    """The values `upto_key_sql` binds, from the bound's key."""
+    return {f"u{i}": v for i, v in enumerate(upto)}

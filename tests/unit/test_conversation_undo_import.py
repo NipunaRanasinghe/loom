@@ -463,7 +463,7 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     loom.conversations, each head at the newest ts the page read, and the turns and
     threads counted from the keys the heads took, which leave out a turn saved since."""
     from server.core import pg
-    from server.knowledge.app import state_tombstones
+    from server.knowledge.app import state_publish, state_tombstones
 
     at = datetime(2026, 9, 1, 12, 0)
     page = [
@@ -504,7 +504,7 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     monkeypatch.setattr(conversation_undo.conversation_repo, "untitle_emptied_threads", untitle)
     monkeypatch.setattr(conversation_undo, "_left_titled_heads", no_left)
     monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
-    monkeypatch.setattr(state_tombstones, "replayed", replayed)
+    monkeypatch.setattr(state_publish, "replayed", replayed)
 
     out = await _undo()
 

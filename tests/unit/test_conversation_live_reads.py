@@ -420,20 +420,19 @@ async def test_postgres_reads_tombstones_through_the_builders(
 
 # --- saved state and the message's user ---------------------------------------------------
 
-# A test of a turn's saved state or of its user against loom.conversations' own columns: an
-# `AS is_saved` naming a column read through `turn_saves` is none, and neither is an
-# unqualified name the SELECT itself defines, which reads that expression.
-_STATE_TEST = re.compile(
-    r"(?<!AS )(?<![.\w])(?P<q>\w+\.)?\b(?P<c>is_saved|saved_at)\b"
-    r"|(?<![.\w])(?P<uq>\w+\.)?\b(?P<u>user_id)\s*(?:=|!=|\bIN\b)"
-)
+# A read of a turn's saved state or of its user from loom.conversations' own columns: a
+# selected, grouped or tested `is_saved`, `saved_at` or `user_id`. An `AS user_id` naming a
+# column read through `turn_saves` is none, and neither is an unqualified name the SELECT
+# itself defines, which reads that expression.
+_STATE_COLUMN = re.compile(r"(?<![.\w])(?P<q>\w+\.)?\b(?P<c>is_saved|saved_at|user_id)\b")
 
 
-def _tests_a_column(block: str) -> bool:
-    defined = set(re.findall(r"\bAS (\w+)", block))
-    for m in _STATE_TEST.finditer(block):
-        name, qualified = (m["c"], m["q"]) if m["c"] else (m["u"], m["uq"])
-        if qualified or name not in defined:
+def _reads_a_column(select: str) -> bool:
+    defined = set(re.findall(r"\bAS (\w+)", select))
+    for m in _STATE_COLUMN.finditer(select):
+        if select[: m.start()].endswith("AS "):
+            continue
+        if m["q"] or m["c"] not in defined:
             return True
     return False
 
@@ -445,6 +444,10 @@ OWN_COLUMNS = {
     # state and adds its saver (`conversations._with_head`).
     "message_state": "the head replaces the rows' saved state",
     "embedding_state": "conversation_embeddings' own saved state (A8)",
+    # The page is read as ClickHouse-only reads it, and an outer read replaces each row's
+    # `user_id` with the message's (`turn_saves.user_column`).
+    "list_thread.agent": "the outer read replaces the row's user_id",
+    "list_thread.any_agent": "the outer read replaces the row's user_id",
 }
 
 
@@ -460,22 +463,25 @@ def marked_states(monkeypatch: pytest.MonkeyPatch, marked: None) -> None:
 
 
 def state_tests(sql: str) -> list[str]:
-    """The SELECTs of `sql` over loom.conversations that still test a row's saved state or
+    """The SELECTs of `sql` over loom.conversations that still read a row's saved state or
     user once the builders' text is taken out."""
-    sql = _unmarked(sql)
-    blocks = [_flat(_level(sql, m.start())) for m in _CONVERSATIONS.finditer(sql)]
-    return [b for b in blocks if _tests_a_column(b)]
+    return [s for s in _selects(_unmarked(sql)) if _CONVERSATIONS.search(s) and _reads_a_column(s)]
 
 
-def test_the_check_finds_a_saved_or_user_test() -> None:
+def test_the_check_finds_a_saved_or_user_read() -> None:
     assert state_tests("SELECT a FROM loom.conversations WHERE org = 'o' AND is_saved")
-    assert state_tests("SELECT a FROM loom.conversations WHERE user_id = {u:String}")
-    assert not state_tests("SELECT s.x AS is_saved, user_id FROM loom.conversations AS c")
+    for read in ("user_id = {u:String}", "user_id <> 'x'", "user_id NOT IN ('-')"):
+        assert state_tests(f"SELECT a FROM loom.conversations WHERE {read}")
+    assert state_tests("SELECT msg_id, user_id FROM loom.conversations WHERE org = 'o'")
+    assert state_tests("SELECT argMax(user_id, ts) AS u FROM loom.conversations GROUP BY k")
+    assert not state_tests("SELECT s.x AS is_saved FROM loom.conversations AS c")
     defined = "SELECT max(s.t) AS saved_at FROM loom.conversations ORDER BY saved_at"
     assert not state_tests(defined)
     assert state_tests(defined.replace("ORDER BY saved_at", "WHERE c.saved_at > 0"))
     marked = f"SELECT a FROM loom.conversations WHERE {_OPEN}user_id = {{u:String}}{_CLOSE}"
     assert not state_tests(marked)
+    column = f"SELECT {_OPEN}if(s.u != '', s.u, user_id){_CLOSE} AS user_id FROM loom.conversations"
+    assert not state_tests(column)
 
 
 @pytest.mark.asyncio
@@ -583,6 +589,11 @@ KEPT_STAMP = {
     ),
     "conversations.py:list_saved_messages": "a saved turn, which a tombstone skips",
     "conversations.py:saved_message_ids": "a saved turn, which a tombstone skips",
+    "conversations.py:saved_page": "the first boot's copy, run before any tombstone head",
+    "conversations.py:unsave_message": (
+        "its ClickHouse-only statement; the Postgres authority deletes a saved key's rows, "
+        "whose head holds no tombstone"
+    ),
 }
 _FROM = re.compile(r"\bFROM\b")
 

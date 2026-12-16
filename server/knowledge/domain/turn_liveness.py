@@ -16,7 +16,7 @@ from __future__ import annotations
 STATES = "loom.conversation_states"
 # A message's key, in the projection's sort order.
 KEY = ("org", "namespace", "thread_id", "agent", "msg_id")
-_KEY_LIST = ", ".join(KEY)
+KEY_LIST = ", ".join(KEY)
 # Rows of a key the projection tombstoned read 1 in this column of `gone_join`.
 GONE = "gone"
 # `gone_join`'s statements spill the tombstoned keys to disk past this many bytes instead of
@@ -25,7 +25,7 @@ GONE_JOIN_SETTINGS = {"join_algorithm": "grace_hash", "max_bytes_in_join": 26843
 
 
 def _tombstoned_keys(bound: str) -> str:
-    return f"SELECT {_KEY_LIST} FROM {STATES} WHERE {bound} AND tombstoned_at IS NOT NULL"
+    return f"SELECT {KEY_LIST} FROM {STATES} WHERE {bound} AND tombstoned_at IS NOT NULL"
 
 
 def stamp_sql(alias: str = "") -> str:
@@ -41,7 +41,7 @@ def live_sql(bound: str, *, heads: bool) -> str:
     the key in the projection within `bound`."""
     if not heads:
         return stamp_sql()
-    return f"{stamp_sql()} AND ({_KEY_LIST}) NOT IN ({_tombstoned_keys(bound)})"
+    return f"{stamp_sql()} AND ({KEY_LIST}) NOT IN ({_tombstoned_keys(bound)})"
 
 
 def tombstoned_sql(bound: str, *, heads: bool) -> str:
@@ -50,7 +50,7 @@ def tombstoned_sql(bound: str, *, heads: bool) -> str:
     stamp = "tombstoned_at IS NOT NULL"
     if not heads:
         return stamp
-    return f"({stamp} OR ({_KEY_LIST}) IN ({_tombstoned_keys(bound)}))"
+    return f"({stamp} OR ({KEY_LIST}) IN ({_tombstoned_keys(bound)}))"
 
 
 def removed_at_sql(bound: str, *, heads: bool) -> str:
@@ -72,9 +72,9 @@ def gone_join(bound: str) -> str:
     of a namespace, where the keys would not fit an IN set. The statement sends
     `GONE_JOIN_SETTINGS`, and its unqualified key columns read the left side's."""
     return (
-        f" LEFT JOIN (SELECT {_KEY_LIST}, 1 AS {GONE}, max(tombstoned_at) AS gone_at"
-        f" FROM {STATES} WHERE {bound} AND tombstoned_at IS NOT NULL GROUP BY {_KEY_LIST})"
-        f" AS gone_keys USING ({_KEY_LIST})"
+        f" LEFT JOIN (SELECT {KEY_LIST}, 1 AS {GONE}, max(tombstoned_at) AS gone_at"
+        f" FROM {STATES} WHERE {bound} AND tombstoned_at IS NOT NULL GROUP BY {KEY_LIST})"
+        f" AS gone_keys USING ({KEY_LIST})"
     )
 
 

@@ -20,7 +20,7 @@ import pytest
 from server.core import ch, pg
 from server.erasure.store import exports
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.knowledge.app import saved_boot, state_saves
+from server.knowledge.app import saved_boot, state_publish, state_saves
 from server.knowledge.store import conversation_batches as batches
 from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_conversation_states as states
@@ -85,7 +85,7 @@ def _rows(ch_client: Any, rows: list[dict[str, Any]]) -> None:
 async def _save(org: str, msg_id: str, user: str, *, thread: str = "t") -> None:
     held = await state_saves.claim(org, NS, (thread, "a", msg_id), ts=_now(), user_id=user)
     assert held is not None
-    assert await state_saves.send(held) is None
+    await state_publish.send(held)
 
 
 def _own(user: str) -> ReadFilters:
@@ -131,7 +131,7 @@ async def test_a_save_shows_at_once_and_an_unsave_hides_it(stores: str, ch_clien
 
     # A flag-clearing unsave: unsaved, still U's.
     held = await state_saves.unsave(org, NS, ("t", "a", "m1"), user_id="u", remove=False)
-    assert await state_saves.send(held) is None
+    await state_publish.send(held)
     assert (
         await conversation_repo.list_saved_messages(
             org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
@@ -147,7 +147,7 @@ async def test_a_save_shows_at_once_and_an_unsave_hides_it(stores: str, ch_clien
         "loom.conversations", org, NS, "a", "t", "m1", user_id="u", remove=True, when=_now()
     )
     held = await state_saves.unsave(org, NS, ("t", "a", "m1"), user_id="u", remove=True)
-    assert await state_saves.send(held) is None
+    await state_publish.send(held)
     assert await conversation_repo.message_state(org, NS, "a", "t", "m1", user_id="u") is None
     assert await conversation_repo.saved_message_owner(org, NS, "a", "t", "m1") is None
     assert (
@@ -220,11 +220,28 @@ async def test_an_undo_page_leaves_a_saved_turn_out(stores: str, ch_client: Any)
     assert [r["msg_id"] for r in page] == ["m2", "m3"]
 
 
+# Three ids of 256 four-byte characters, the longest the wire takes: a head of them would
+# pass the index entry Postgres takes.
+LONG = "\U0001f600" * 256
+
+
+def _projection(ch_client: Any, org: str) -> dict[tuple[str, str], tuple[int, int]]:
+    """Each key's projection versions in `org`: how many, and the latest."""
+    rows = ch_client.query(
+        "SELECT thread_id, msg_id, count(), max(version) FROM loom.conversation_states "
+        "WHERE org = {o:String} GROUP BY thread_id, msg_id",
+        parameters={"o": org},
+    ).result_rows
+    return {(t, m): (int(n), int(v)) for t, m, n, v in rows}
+
+
 async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client: Any) -> None:
-    """The copy writes one head per saved message at its rows' newest ts, sends its
-    projection rows and marks its namespace; a key Postgres cannot store gets its
-    projection row alone and still lists; an unfinished erasure's user is left out; a
-    second run copies nothing, and a run cut off after its send goes on from its walk."""
+    """The copy writes one head per saved message at the newest ts of its live rows, sends
+    its projection rows and marks its namespace; a message whose head Postgres cannot store
+    (a NUL in its key or its saver, or a key too long for the indexes) gets its projection
+    row alone, and the first still lists; an unfinished erasure's user is left out; a second
+    run copies nothing, and a run over heads that exist, as after a Postgres restore to a
+    point before the copy ended, keeps them and sends no newer version."""
     org = unique_org("saves")
     t0 = _now() - timedelta(minutes=5)
     t0 = t0.replace(microsecond=t0.microsecond // 1000 * 1000)  # the rows' milliseconds
@@ -236,7 +253,12 @@ async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client
             # a second row of the saved message, written later
             {"org": org, "msg_id": "m0", "ts": t0 + timedelta(seconds=9), "user_id": "u", **saved},
             {"org": org, "msg_id": "m1", "ts": t0, "user_id": "-"},
+            # a saved message and the later row an append raced in, not flagged
+            {"org": org, "msg_id": "m2", "ts": t0, "user_id": "u", **saved},
+            {"org": org, "msg_id": "m2", "ts": t0 + timedelta(seconds=20), "user_id": "x"},
             {"org": org, "msg_id": "nul\x00id", "ts": t0, "user_id": "u", **saved},
+            {"org": org, "msg_id": "m3", "ts": t0, "user_id": "u\x00v", **saved},
+            {"org": org, "thread_id": LONG, "msg_id": LONG, "ts": t0, "user_id": LONG, **saved},
             {"org": org, "thread_id": "t2", "msg_id": "m5", "ts": t0, "user_id": "w", **saved},
         ],
     )
@@ -248,28 +270,114 @@ async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client
         erasure,
     )
     copied = await saved_boot.copy_at_boot(ch.get_client())
-    assert copied.unstorable >= 1 and copied.left_out >= 1
+    assert copied.unstorable >= 3 and copied.left_out >= 1
 
-    head = (await states.read_by_keys([(org, NS, ("t", "a", "m0"))]))[(org, NS, ("t", "a", "m0"))]
+    heads = await states.read_by_keys(
+        [(org, NS, ("t", "a", m)) for m in ("m0", "m2", "m3")] + [(org, NS, ("t2", "a", "m5"))]
+    )
+    assert sorted(k[2][2] for k in heads) == ["m0", "m2"]
+    head = heads[(org, NS, ("t", "a", "m0"))]
     assert (head.user_id, head.is_saved) == ("u", True)
     assert head.ts == t0 + timedelta(seconds=9)
-    assert await states.read_by_keys([(org, NS, ("t2", "a", "m5"))]) == {}
+    raced = heads[(org, NS, ("t", "a", "m2"))]
+    assert (raced.user_id, raced.ts) == ("u", t0 + timedelta(seconds=20))
+    projected = _projection(ch_client, org)
+    assert set(projected) == {
+        ("t", "m0"),
+        ("t", "m2"),
+        ("t", "nul\x00id"),
+        ("t", "m3"),
+        (LONG, LONG),
+    }
     assert await states.marked_within(org, [NS], 60)
     listed = await conversation_repo.list_saved_messages(
         org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
     )
-    assert sorted(r["msg_id"] for r in listed) == ["m0", "nul\x00id"]
+    assert sorted(r["msg_id"] for r in listed) == ["m0", "m2", "nul\x00id"]
     assert await states.copy_ended()
     assert (await saved_boot.copy_at_boot(ch.get_client())).pages == 0
 
-    # A copy cut off between its send and its commit reads the page again from its walk.
+    # Run again over the heads: they stay, and the projection gets no newer version of them.
     await pg.execute(
         "UPDATE loom.saved_states_backfill SET copied_through = NULL, walk_org = '', "
         "walk_namespace = '', walk_thread = ''"
     )
     await saved_boot.copy_at_boot(ch.get_client())
-    again = (await states.read_by_keys([(org, NS, ("t", "a", "m0"))]))[(org, NS, ("t", "a", "m0"))]
-    assert again == head
+    again = await states.read_by_keys([(org, NS, ("t", "a", "m0"))])
+    assert again[(org, NS, ("t", "a", "m0"))] == head
+    after = _projection(ch_client, org)
+    assert after[("t", "m0")][1] == projected[("t", "m0")][1]
+    assert after[("t", "m2")][1] == projected[("t", "m2")][1]
+
+
+async def test_a_copy_cut_short_goes_on_from_its_last_committed_page(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pages of two saved rows over three threads, the first holding three: a page cut off
+    between its send and its commit leaves no head and is read again; a walk stopped after
+    a committed page goes on from that page's thread. No key is skipped, and each key's
+    latest projection row carries its head's version, sent again after the cut."""
+    org = unique_org("saves")
+    t0 = _now() - timedelta(minutes=5)
+    saved = {"is_saved": True, "saved_at": t0, "user_id": "u"}
+    keys = [("t1", "m1"), ("t1", "m2"), ("t1", "m3"), ("t2", "m1"), ("t3", "m1"), ("t3", "m2")]
+    _rows(
+        ch_client,
+        [{"org": org, "thread_id": t, "msg_id": m, "ts": t0, **saved} for t, m in keys]
+        + [{"org": org, "thread_id": "t2", "msg_id": "m9", "ts": t0}],
+    )
+    monkeypatch.setattr(saved_boot, "PAGE_ROWS", 2)
+    real_page = conversation_repo.saved_page
+
+    async def this_org(after: Any, rows: int, *, ch: Any = None) -> Any:
+        # The walk ends with this org: the shared ClickHouse holds other tests' rows.
+        found, last = await real_page(after, rows, ch=ch)
+        mine = [r for r in found if r["org"] == org]
+        return mine, (last if last is not None and last[0] == org else None)
+
+    monkeypatch.setattr(conversation_repo, "saved_page", this_org)
+    # The walk starts at this org.
+    await pg.execute(
+        "INSERT INTO loom.saved_states_backfill (id, walk_org) VALUES (true, $1)", json.dumps(org)
+    )
+
+    async def own_heads() -> dict[tuple[str, str], int]:
+        found = await states.read_by_keys([(org, NS, (t, "a", m)) for t, m in keys])
+        return {(k[2][0], k[2][2]): head.version for k, head in found.items()}
+
+    real_advance = states.advance_copy
+
+    async def cut(conn: Any, last: Any) -> None:
+        raise RuntimeError("cut off before the commit")
+
+    monkeypatch.setattr(states, "advance_copy", cut)
+    with pytest.raises(RuntimeError, match="cut off"):
+        await saved_boot.walk(ch.get_client())
+    assert await own_heads() == {}
+    cut_off = _projection(ch_client, org)
+    assert set(cut_off) == {("t1", "m1"), ("t1", "m2"), ("t1", "m3")}
+    monkeypatch.setattr(states, "advance_copy", real_advance)
+
+    class Stop(Exception):
+        pass
+
+    def stop(copied: saved_boot.Copied) -> None:
+        raise Stop
+
+    with pytest.raises(Stop):
+        await saved_boot.walk(ch.get_client(), say=stop)
+    assert set(await own_heads()) == set(cut_off)
+    async with pg.transaction() as conn:
+        assert await states.lock_copy(conn) == (org, NS, "t1")
+
+    copied = await saved_boot.walk(ch.get_client())
+    assert copied.heads == 3 and await states.copy_ended()
+    heads = await own_heads()
+    assert set(heads) == set(keys)
+    # Counted by version, not by rows: a merge keeps only a key's latest row.
+    latest = {key: version for key, (_, version) in _projection(ch_client, org).items()}
+    assert latest == heads
+    assert all(latest[key] > version for key, (_, version) in cut_off.items())
 
 
 async def test_a_hand_off_writes_the_savers_state_onto_the_embedding(
@@ -302,7 +410,8 @@ async def test_a_hand_off_writes_the_savers_state_onto_the_embedding(
     }
     await ch.get_client().insert("loom.conversation_embeddings", [row])
     held = await state_saves.claim(org, NS, ("t", "b", "m0"), ts=t0, user_id="u")
-    assert held is not None and await state_saves.send(held) is None
+    assert held is not None
+    await state_publish.send(held)
 
     from server.knowledge.app import state_tombstones
 

@@ -889,7 +889,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    first minutes, against the count above, give the hours to plan into the stop. Each
    page reads only its own key range of ClickHouse's table: with both stores on one host
    it copied 1,000,000 rows in 34 seconds and read 10,000,000 rows from ClickHouse at
-   about 42,000 rows a second; stores across a network copy slower.
+   about 42,000 rows a second; stores across a network copy slower. Count the saved
+   conversation messages the same boot copies into their Postgres heads too:
+
+   ```sql
+   SELECT count() FROM loom.conversations WHERE is_saved AND tombstoned_at IS NULL
+   ```
+
+   Above 1,000,000 that boot refuses as well: run the new build's
+   `loom knowledge copy-saved` first, in the same way.
 
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
