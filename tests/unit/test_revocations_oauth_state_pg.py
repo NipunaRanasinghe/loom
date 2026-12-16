@@ -312,7 +312,7 @@ async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
 ) -> None:
     postgres.answers["LEFT JOIN LATERAL"] = [{"counter": 0, "source": None}]
     postgres.answers["SELECT coalesce((SELECT seq FROM loom.revocation_seq), 0)"] = 0
-    postgres.answers["expires_at > clock_timestamp() UNION ALL"] = [
+    postgres.answers["expires_at > clock_timestamp()) UNION ALL"] = [
         _read(SCIM_PREFIX + "bob\x00x", version=3),
         _read(CUTOFF_PREFIX + "carol", issued_before=datetime(2026, 1, 1, tzinfo=UTC)),
         _read("fam-1", source="oauth_state", kind="", version=0),

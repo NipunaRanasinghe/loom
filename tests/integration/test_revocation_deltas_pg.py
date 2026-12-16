@@ -5,8 +5,8 @@ seqs commit in order and a rolled-back seq is handed out again; another process'
 revocations, cutoffs and owed revocations reach a process at its next delta; a steady
 refresh is one statement on the two seq indexes that returns only the rows the process keeps
 to check it by; a burst is read in pages; a failover that lost commits makes a full read,
-and the newest revocation written again does not; and a row the upgrade copied (seq 0) is in
-the snapshot after boot."""
+and the newest revocation written again does not, even in a process that booted after one
+key took most seqs; and a row the upgrade copied (seq 0) is in the snapshot after boot."""
 
 from __future__ import annotations
 
@@ -269,6 +269,21 @@ async def test_the_newest_revocation_written_again_costs_no_full_read(
         await revocation.revoke("tok", reason="again", revoked_by="cli")  # leaves seq 2
     await revocation.refresh()
     assert reads["full"] == 1 and revocation._pg.seq == 3 and revocation.is_revoked("tok")
+
+
+async def test_a_process_booted_after_one_key_was_written_again_and_again_keeps_its_deltas(
+    admin: Any, reads: dict[str, int]
+) -> None:
+    await revocation.revoke("first", reason="", revoked_by="cli")
+    for _ in range(20):
+        await revocation.revoke("tok", reason="", revoked_by="cli")
+    await revocation.refresh()
+    # The last row of each key, not the rows at the last seqs, which hold "tok" alone.
+    assert [(row.key, row.seq) for row in revocation._pg.kept] == [("first", 1), ("tok", 21)]
+    with another_process():
+        await revocation.revoke("tok", reason="again", revoked_by="cli")  # leaves seq 21
+    await revocation.refresh()
+    assert reads["full"] == 1 and revocation._pg.seq == 22 and revocation.is_revoked("tok")
 
 
 async def test_a_copied_row_is_in_the_snapshot_after_boot(

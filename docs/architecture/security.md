@@ -169,9 +169,10 @@ per org. Each process loads a snapshot at boot and refreshes it on its own loop 
 `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (30 s). Under the Postgres authority a refresh reads
 only the revocations written since the last one: each write takes the next value of the one
 `loom.revocation_seq` row, locked to its commit, so the seqs have no gaps and commit in
-order, and the refresh reads past the last seq it applied, from the oldest of the last few
-rows it read, one per key. A row it finds at a seq it read must be the one it read there, at
-least one of those rows must still be there, and one no longer there must have lapsed or
+order, and the refresh reads past the last seq it applied, from the oldest of the rows it
+keeps: the last row it read of each of the last few keys. A row it finds at a seq it read
+must be the one it read there, at least one kept row must still be there, and one no longer
+there must have been swept (ten days past its expiry, an owed revocation at its expiry) or
 have its key written again since. When the counter fell back or a check fails (a failover
 lost commits and new writes took their seqs), it reads every revocation again, as it does at
 boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A full read keeps the

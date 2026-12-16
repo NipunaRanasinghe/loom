@@ -2,11 +2,11 @@
 `server/auth/pg_revocation.py`'s `full_read` and `delta`): a refresh applies only the rows
 written since the last seq it read, in place; a full read runs at boot, every
 `jwt_revocation_full_read_seconds` and whenever the delta cannot be trusted (the counter
-fell back, another row holds a seq the snapshot read, or a row it kept left its seq unlapsed
-with its key not written again, or every row it kept left), and keeps this process's writes
-made while it is in flight. The store here is a fake that hands out seqs as
-`loom.revocation_seq` does; tests/integration/test_revocation_deltas_pg.py runs the same on
-a real Postgres. Under ClickHouse-only every refresh still reads in full."""
+fell back, another row holds a seq the snapshot read, a row it kept left its seq before the
+sweep could delete it with its key not written again, or every row it kept left), and keeps
+this process's writes made while it is in flight. The store here is a fake that hands out
+seqs as `loom.revocation_seq` does; tests/integration/test_revocation_deltas_pg.py runs the
+same on a real Postgres. Under ClickHouse-only every refresh still reads in full."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ class _Store:
     def __init__(self) -> None:
         self.counter = 0
         self.rows: dict[tuple[str, str], Revocation] = {}
+        self.written: list[Revocation] = []  # every write, for a failover to roll back
         self.full_reads = 0
         self.deltas = 0
         # Awaited by a full read once it has read its rows, and by a delta before it reads.
@@ -52,6 +53,7 @@ class _Store:
         version = 0 if owed else max(time.time_ns(), old.version + 1 if old else 0)
         row = Revocation(table, key, cutoff, expires, version, self.counter)
         self.rows[(table, key)] = row
+        self.written.append(row)
         return row
 
     def copy(self, key: str) -> None:
@@ -59,8 +61,12 @@ class _Store:
         self.rows[("revoked_tokens", key)] = Revocation("revoked_tokens", key, None, NEVER, 1, 0)
 
     def lose_after(self, seq: int) -> None:
-        """A failover that lost every commit after `seq`."""
+        """A failover that lost every commit after `seq`: a key written again since holds
+        its earlier row again."""
+        self.written = [r for r in self.written if r.seq <= seq]
         self.rows = {k: r for k, r in self.rows.items() if r.seq <= seq}
+        for row in self.written:  # in seq order, so each key ends at its last kept write
+            self.rows[(row.table, row.key)] = row
         self.counter = seq
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,8 +85,8 @@ class _Store:
         if self.hold_full is not None:
             self.full_read_paused.set()
             await self.hold_full.wait()
-        top = [r for r in rows if max(seq - count + 1, 1) <= r.seq <= seq]
-        return seq, sorted(top, key=lambda r: r.seq)
+        top = sorted((r for r in rows if r.seq > 0), key=lambda r: r.seq)
+        return seq, top[-count:]
 
     async def delta(self, after: int, limit: int) -> tuple[int, list[Revocation]]:
         if self.hold_delta is not None:
@@ -306,31 +312,53 @@ async def test_a_failover_whose_new_writes_left_the_lost_seqs_makes_a_full_read(
     assert not revocation.is_revoked("tok-3") and revocation.is_revoked("new-0", issued_at=0)
 
 
-@pytest.mark.parametrize("how", ["written again", "swept"])
+@pytest.mark.parametrize("how", ["written again", "swept", "swept owed"])
 async def test_the_newest_row_leaving_its_seq_costs_no_caught_up_process_a_full_read(
     store: _Store, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     clock = ManualClock(t=time.time())
     monkeypatch.setattr(revocation.time, "time", clock.time)
     store.write("tok-0")
-    store.write(SCIM_PREFIX + "bob", expires=clock.t + 60)
+    owed = how == "swept owed"
+    key = "fam-1" if owed else SCIM_PREFIX + "bob"
+    newest = store.write(key, expires=clock.t + 60, owed=owed)
     await revocation.refresh()
     with another_process():
         await revocation.refresh()  # both hold the same last rows
         other = revocation._pg
     if how == "written again":
-        store.write(SCIM_PREFIX + "bob", int(clock.t))  # reactivated: narrowed to a cutoff
+        store.write(key, int(clock.t))  # reactivated: narrowed to a cutoff
     else:
-        clock.advance(60)
-        del store.rows[("revoked_tokens", SCIM_PREFIX + "bob")]
+        # The sweep deletes a revocation ten days past its expiry, an owed one past it.
+        clock.advance(61 + (0 if owed else pg_revocation.KEPT_DAYS * 86_400))
+        del store.rows[(newest.table, key)]
     await revocation.refresh()
-    assert not revocation.is_revoked(SCIM_PREFIX + "bob", issued_at=int(clock.t))
+    assert not revocation.is_revoked(key, issued_at=int(clock.t))
     with another_process():
         revocation._install(other)
         revocation._loaded = True
         await revocation.refresh()
-        assert not revocation.is_revoked(SCIM_PREFIX + "bob", issued_at=int(clock.t))
+        assert not revocation.is_revoked(key, issued_at=int(clock.t))
     assert store.full_reads == 2  # each process's boot
+
+
+async def test_a_lost_revocation_that_lapsed_since_makes_a_full_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=time.time())
+    monkeypatch.setattr(revocation.time, "time", clock.time)
+    store.write("tok", expires=clock.t + 30 * 86_400)  # below the rows the process keeps
+    for n in range(revocation._KEPT):
+        store.write(f"tok-{n}")
+    await revocation.refresh()
+    shorter = store.write("tok", expires=clock.t + 60)
+    await revocation.refresh()
+    store.lose_after(shorter.seq - 1)  # a failover: tok holds its 30-day revocation again
+    clock.advance(61)  # the lost one lapsed, so the snapshot drops tok
+    store.write(SCIM_PREFIX + "bob")  # deactivated, taking the lost seq,
+    store.write(SCIM_PREFIX + "bob", int(clock.t))  # then reactivated past it
+    await revocation.refresh()
+    assert store.full_reads == 2 and revocation.is_revoked("tok")
 
 
 async def test_one_key_written_again_and_again_costs_no_full_read(store: _Store) -> None:
@@ -340,6 +368,19 @@ async def test_one_key_written_again_and_again_costs_no_full_read(store: _Store)
         store.write(CUTOFF_PREFIX + "carol", int(time.time()))
         await revocation.refresh()
     assert store.full_reads == 1 and revocation._pg.seq == revocation._KEPT + 3
+
+
+async def test_a_process_booted_after_one_key_was_written_again_and_again_keeps_its_deltas(
+    store: _Store,
+) -> None:
+    store.write("tok-0")
+    for _ in range(revocation._KEPT + 4):
+        store.write(CUTOFF_PREFIX + "carol", int(time.time()))
+    await revocation.refresh()
+    assert [row.key for row in revocation._pg.kept] == ["tok-0", CUTOFF_PREFIX + "carol"]
+    store.write(CUTOFF_PREFIX + "carol", int(time.time()))
+    await revocation.refresh()
+    assert store.full_reads == 1 and revocation.is_revoked("carol", issued_at=0)
 
 
 async def test_every_kept_row_leaving_between_two_reads_makes_a_full_read(

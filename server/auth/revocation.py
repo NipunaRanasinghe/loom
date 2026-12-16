@@ -155,8 +155,8 @@ class _Snapshot:
     """The Postgres mode's revocations, changed one row at a time: each key's version, the
     outright keys with a count of the keys each lower-cased spelling stands for, the
     cutoffs, and each lapsing key's expiry with a heap of them, so a key leaves at its
-    expiry with no read. `seq` is the last revocation seq read into it and `kept` the rows
-    its reads returned at the last few seqs, one per key, oldest first (`_read_delta`)."""
+    expiry with no read. `seq` is the last revocation seq read into it and `kept` the last
+    row its reads returned of each of the last few keys, oldest first (`_read_delta`)."""
 
     def __init__(self) -> None:
         self.versions: dict[str, int] = {}
@@ -226,7 +226,8 @@ _refreshing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] 
 )
 # not a setting: the rows a delta read returns at a time
 _DELTA_PAGE = 10_000
-# not a setting: how many keys' last rows read a snapshot keeps to check the next delta by
+# not a setting: the number of keys whose last row a snapshot keeps, to check the next
+# delta against
 _KEPT = 16
 
 
@@ -436,13 +437,13 @@ async def _read_delta() -> bool:
     So each row a page reads up to the snapshot's seq must be the one kept at that seq, and
     at least one kept row must still be there: it is below every lost seq, so each seq a new
     write took is read. A kept row leaves its seq when its key is written again, or when the
-    sweep deletes it after it lapsed; one that left otherwise was lost. Without a failover,
-    a refresh reads in full here only when every kept row left between two reads."""
+    sweep deletes it (`pg_revocation.swept`); one that left otherwise was lost. Without a
+    failover, only every kept row leaving between two reads makes a full read here."""
     from server.auth import pg_revocation
 
     snap = _pg
     if not snap.kept:
-        # No row held the snapshot's seq (none written since the copy, or swept): a moved
+        # No row holds a seq (none written since the copy, or every one swept): a moved
         # counter cannot be checked.
         counter, _ = await pg_revocation.delta(snap.seq, 0)
         return counter == snap.seq
@@ -453,9 +454,10 @@ async def _read_delta() -> bool:
         old = [row for row in rows if row.seq <= snap.seq]
         if counter < snap.seq or not old or any(kept.get(row.seq) != row for row in old):
             return False
-        # A kept row no longer there must have lapsed, or its key be read again past it.
+        # A kept row no longer there must have been swept, or its key be read again past it.
         now = time.time()
-        gone |= {(r.table, r.key) for r in snap.kept if r not in old and r.expires > now}
+        left = [r for r in snap.kept if r not in old]
+        gone |= {(r.table, r.key) for r in left if not pg_revocation.swept(r, now)}
         new = rows[len(old) :]
         gone -= {(row.table, row.key) for row in new}
         for row in new:

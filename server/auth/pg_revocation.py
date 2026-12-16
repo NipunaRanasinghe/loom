@@ -41,13 +41,14 @@ NEXT_SEQ = (
     "ON CONFLICT (one) DO UPDATE SET seq = c.seq + 1 RETURNING c.seq) "
 )
 _COUNTER = "coalesce((SELECT seq FROM loom.revocation_seq), 0)"
-# Both tables' revocations as the snapshot applies them, each `WHERE` filled in; an owed
-# revocation is keyed by its session family, outright at version 0.
+# Both tables' revocations as the snapshot applies them, each `WHERE` filled in (a table's
+# own ORDER BY and LIMIT may follow it); an owed revocation is keyed by its session family,
+# outright at version 0.
 _ROWS = (
-    "SELECT 'revoked_tokens' AS source, kind, key, issued_before, expires_at, version, seq "
-    "FROM loom.revoked_tokens WHERE {tokens} UNION ALL "
-    "SELECT 'oauth_state', '', id, NULL, to_timestamp(expires_at), 0, seq "
-    "FROM loom.oauth_state WHERE org = '' AND record_type = 'revocation_owed' AND {owed}"
+    "(SELECT 'revoked_tokens' AS source, kind, key, issued_before, expires_at, version, seq "
+    "FROM loom.revoked_tokens WHERE {tokens}) UNION ALL "
+    "(SELECT 'oauth_state', '', id, NULL, to_timestamp(expires_at), 0, seq "
+    "FROM loom.oauth_state WHERE org = '' AND record_type = 'revocation_owed' AND {owed})"
 )
 # not a setting: rows a full read's cursor fetches at a time
 _FETCH = 10_000
@@ -135,25 +136,24 @@ async def full_read(
     apply: Callable[[Revocation], None], count: int
 ) -> tuple[int, list[Revocation]]:
     """Pass every unexpired revocation and owed revocation to `apply`, then return the
-    counter and the rows at the `count` seqs that end at it, in seq order, all read at one
-    snapshot."""
+    counter and the newest `count` rows that hold a seq, in seq order, all read at one
+    snapshot. A key holds one row, so these are the last rows of the last `count` keys."""
     async with (
         pg.connection() as conn,
         conn.transaction(isolation="repeatable_read", readonly=True),
     ):
         seq = int(await conn.fetchval(f"SELECT {_COUNTER}"))
         top: list[Any] = []
-        if seq:
-            between = "seq BETWEEN $1 AND $2"
+        if seq:  # else no row holds a seq
+            # Each table's newest rows first, read backwards on its seq index.
+            newest = "seq > 0 ORDER BY seq DESC LIMIT $1"
             top = await conn.fetch(
-                _ROWS.format(tokens=between, owed=between) + " ORDER BY seq",
-                max(seq - count + 1, 1),
-                seq,
+                _ROWS.format(tokens=newest, owed=newest) + " ORDER BY seq DESC LIMIT $1", count
             )
         live = _ROWS.format(tokens=_UNEXPIRED, owed=f"expires_at > {NOW_S}")
         async for r in conn.cursor(live, prefetch=_FETCH):
             apply(_revocation(r))
-    return seq, [_revocation(r) for r in top]
+    return seq, [_revocation(r) for r in reversed(top)]
 
 
 async def revoked_outright(keys: Sequence[str], owed: str) -> bool:
@@ -313,17 +313,28 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 # -- the retention sweep (`server.auth.pg_retention_sweep`) --------------------------------
 
-# Kept 10 days past its expiry, as ClickHouse's TTL keeps the row; one that never lapses
-# holds the latest expiry and is never due.
+# Days a revocation is kept past its expiry, as ClickHouse's TTL keeps the row; one that
+# never lapses holds the latest expiry and is never due. A revocation delta counts a kept
+# row as swept only once they have passed (`swept`).
+# not a setting: ClickHouse's TTL on loom.revoked_tokens keeps the rows as long
+KEPT_DAYS = 10
 _DUE = (
-    "expires_at < now() - interval '10 days' "
+    f"expires_at < now() - interval '{KEPT_DAYS} days' "
     "AND expires_at >= coalesce($1::timestamptz, '-infinity')"
 )
 
 
+def swept(row: Revocation, now: float) -> bool:
+    """Whether a retention sweep can have deleted `row` by `now` (unix seconds): a
+    revocation `KEPT_DAYS` past its expiry, an owed revocation once past it
+    (`pg_oauth_store.expire`)."""
+    kept = KEPT_DAYS * 86_400 if row.table == "revoked_tokens" else 0
+    return row.expires + kept < now
+
+
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
-    """Delete up to `limit` revocations 10 days past their expiry, the earliest first from
-    `after`: how many, and the latest expiry deleted."""
+    """Delete up to `limit` revocations `KEPT_DAYS` past their expiry, the earliest first
+    from `after`: how many, and the latest expiry deleted."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.revoked_tokens WHERE (kind, key) IN ("
         "SELECT kind, key FROM loom.revoked_tokens WHERE "
@@ -340,7 +351,7 @@ async def expired_age(after: datetime | None) -> float:
     """Seconds since the first revocation `expire` would delete from `after` became due;
     0 for none."""
     age = await pg.fetchval(
-        "SELECT extract(epoch FROM now() - interval '10 days' - expires_at) "
+        f"SELECT extract(epoch FROM now() - interval '{KEPT_DAYS} days' - expires_at) "
         f"FROM loom.revoked_tokens WHERE {_DUE} ORDER BY expires_at LIMIT 1",
         after,
     )
