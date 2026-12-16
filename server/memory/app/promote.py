@@ -667,4 +667,9 @@ async def _retire_head(
             # the delete while one may still land.
             lease_s=settings.pg_request_lease_seconds + wait_s,
         )
-    return _Retired(job, wait_s, bool(until) and until >= now_naive, now_naive)
+    return _Retired(
+        job=job,
+        wait_s=wait_s,
+        was_reversible=bool(until) and until >= now_naive,
+        tombstoned_at=now_naive,
+    )

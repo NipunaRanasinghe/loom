@@ -440,12 +440,15 @@ async def test_a_held_job_released_after_a_failed_send_is_claimed_again(dsn: str
 
 
 async def test_a_no_publish_demote_of_a_finished_jobs_head_holds_its_job_a_full_lease(
-    dsn: str,
+    dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A finished job's lease ended at its completion, so past its quiet time a demote that
     scrubs it waits for nothing and holds its own job for the request's lease."""
     from server.memory.api.models_lifecycle import MemoryDemoteInput
     from server.memory.app import promote
+
+    # Well above the checks' 5 s slack, so a shorter lease fails them.
+    monkeypatch.setattr(settings, "pg_request_lease_seconds", 30)
 
     unprovable = "other/n/agent/alice/-/k"  # names another org: no source user is proved
     async with pg.transaction() as conn:
