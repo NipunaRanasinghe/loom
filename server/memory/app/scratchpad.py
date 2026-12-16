@@ -18,7 +18,9 @@ request's read scope, so a token bounded to one user never reads another
 user's run by naming its run id.
 
 Inert by construction when no block exists for the scope: indexed point
-reads on the `working_memory` primary key, no LLM call.
+reads on the `working_memory` primary key, no LLM call. Under the Postgres
+authority the same reads go to Postgres's `loom.working_memory`, through its
+run and session indexes.
 """
 
 from __future__ import annotations
@@ -26,9 +28,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import pg
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
+from server.memory.store import pg_working_memory
 
 TRUNCATED_MARK = "\n(truncated)"
 
@@ -103,6 +107,10 @@ async def run_rows(
     ch: Any, org: str, namespace: str, run_id: str, *, limit: int
 ) -> list[dict[str, Any]]:
     """The run's blocks. The run id is unique to one execution: it IS the scope."""
+    if pg.enabled():
+        return await pg_working_memory.run_blocks(
+            org, namespace, run_id, scope=request_scope(), limit=limit
+        )
     params = {"org": org, "ns": namespace, "run": run_id}
     return await _select(ch, f"{_LIVE} AND run_id = {{run:String}}", params, limit)
 
@@ -119,6 +127,16 @@ async def _session_rows(
 ) -> list[dict[str, Any]]:
     """The session axis's blocks written without a run, on the identity axes the
     caller named."""
+    if pg.enabled():
+        return await pg_working_memory.session_blocks(
+            org,
+            namespace,
+            session_id,
+            agent=agent,
+            user_id=user_id,
+            scope=request_scope(),
+            limit=limit,
+        )
     clauses = [_LIVE, "session_id = {sid:String}", "run_id = {norun:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "sid": session_id, "norun": SENTINEL}
     if agent:

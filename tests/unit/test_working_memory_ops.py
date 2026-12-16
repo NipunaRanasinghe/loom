@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg
+from server.core import lease_writes
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.memory.api.models_working_memory import (
@@ -523,25 +523,3 @@ async def test_a_resend_after_an_uncertain_send_is_refused_and_writes_nothing(
     assert resent.value.extra["outcome_unknown"] is False
     assert (resent.value.kind, resent.value.fence) == ("admission_deadline", _FENCE)
     assert ch.events == []
-
-
-async def test_the_postgres_mode_takes_the_same_lease_and_opens_no_postgres_session(
-    monkeypatch,
-) -> None:
-    def no_postgres(*_: Any, **__: Any) -> Any:
-        raise AssertionError("a working-memory write opened a Postgres session")
-
-    async def run() -> list[tuple[Any, ...]]:
-        ch = StubCH()
-        ch.query_one_returns.append(_head())
-        _patch_ch(monkeypatch, ch)
-        _record_lease(monkeypatch, ch)
-        await _call("append")
-        return [e if e[0] != "insert" else ("insert",) for e in ch.events]
-
-    clickhouse_only = await run()
-    assert clickhouse_only[0] == ("take", _LEASE, 0.0)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    for name in ("dedicated", "connection", "_acquire", "connect_dedicated"):
-        monkeypatch.setattr(pg, name, no_postgres)
-    assert await run() == clickhouse_only

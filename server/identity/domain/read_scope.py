@@ -184,6 +184,18 @@ def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> st
     return "".join(f" AND {p}" for p in scope_where(scope, params, alias))
 
 
+def pg_scope_and(scope: ReadFilters, args: list[Any]) -> str:
+    """`scope_and` for a Postgres statement; its values go on the end of `args`."""
+    if not scope.narrowed:
+        return ""
+    args.append(scope.user_id)
+    sql = f" AND user_id = ${len(args)}"
+    if scope.scope == "own_session":
+        args.append(scope.session_id)
+        sql += f" AND session_id = ${len(args)}"
+    return sql
+
+
 def row_in_read_scope(scope: ReadFilters, user_id: Any, session_id: Any) -> bool:
     """Whether a row already fetched (by id, or by a wildcard lookup) lies inside `scope`."""
     if not scope.narrowed:

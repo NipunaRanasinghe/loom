@@ -3956,7 +3956,9 @@ settings:
   # memory_scratchpad_max_chars: 2000
 
   # Seconds a working_memory.set, append, replace or delete waits for another write to
-  # the same block to finish; past it the write answers 503 and writes nothing. [live]
+  # the same block to finish; past it the write answers 503 and writes nothing. Under
+  # the Postgres authority a write waits on the block's row instead, as long as any
+  # commit waits for a lock (`pg_commit_lock_timeout_ms`). [live]
   # working_memory_lease_wait_s: 1.0
 
   # --- pre-edit block ---

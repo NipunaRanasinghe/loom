@@ -807,7 +807,21 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure).
+   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
+   unfinished erasures whose scope is a namespace list or a session:
+
+   ```sql
+   SELECT org, id, scope_type, scope_value
+   FROM loom.erasure_ledger
+   WHERE completed_at IS NULL AND scope_type NOT IN ('user_id', 'namespace')
+   ```
+
+   A `namespace_list` value is a JSON array of namespace names, or an object with a
+   `namespaces` array, and a `session` value an object of `namespace` and `session_id`. The
+   new build's first boot does not copy the working-memory blocks while an unfinished row
+   holds another scope type or a value that does not read so, and its log names the row's
+   org: correct the row's scope before step 3.
+
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
 3. Stop every process of the old build, each with its grace period so it drains:
@@ -881,8 +895,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    also copies the document sources' sync states into Postgres, which a boot would do under
    the startup probe's budget, and no sync state is read before that copy ends
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
-   query that sizes it). A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   query that sizes it). Before it serves, the first process under the Postgres authority
+   also copies each live working-memory block into Postgres, about five minutes for a
+   million blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`, and with the
+   chart raise `probes.startup.failureThreshold` by 30 for each million, as the startup
+   probe allows 15 minutes, migrations included. A process stopped during the copy loses
+   at most one page of it: the next boot goes on from there. A router runs
+   `loom router migrate` and starts on the new build before the cells
+   ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its
    end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`

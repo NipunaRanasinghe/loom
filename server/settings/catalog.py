@@ -3388,7 +3388,9 @@ class MemorySettings(BaseModel):
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
     # Seconds a working_memory.set, append, replace or delete waits for another write to the
-    # same block to finish; past it the write answers 503 and writes nothing.
+    # same block to finish; past it the write answers 503 and writes nothing. Under the
+    # Postgres authority a write waits on the block's row instead, as long as any commit
+    # waits for a lock (`pg_commit_lock_timeout_ms`).
     working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
@@ -8384,7 +8386,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.remove": 400,
     # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
     # statements), a sequential head read, a clock read and one guarded insert; uncontended
-    # p99 115-125 ms on a local server.
+    # p99 115-125 ms on a local server. Under the Postgres authority, one transaction.
     "working_memory.append": 160,
     "working_memory.delete": 160,
     "working_memory.get": 40,

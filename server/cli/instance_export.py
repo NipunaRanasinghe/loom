@@ -646,12 +646,22 @@ async def _left_behind(
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
+    from server.core import pg
+    from server.memory.store import pg_working_memory
+
+    # Under the Postgres authority the working-memory blocks are Postgres's.
+    moved = {"working_memory"} if pg.enabled() else set()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
+        if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    if moved:
+        blocks = await pg_working_memory.counts(orgs, None if only is None else keys)
+        rows += [{"kind": "working_memory", **r} for r in blocks]
+        rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 

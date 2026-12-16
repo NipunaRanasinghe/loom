@@ -42,6 +42,10 @@ publishers.
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
 rows per transaction under the org's definition lock (docs/architecture/storage-layout.md,
 the Postgres tables).
+
+`pg_working_memory.delete` removes the scope's working-memory blocks in pages, each under
+the same refusal locks a memory page takes. ClickHouse holds none of the blocks it
+removes, so it waits for nothing.
 """
 
 from __future__ import annotations
@@ -900,6 +904,70 @@ async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]
     return total
 
 
+# A page of a scope's working-memory blocks deleted by primary key: `{pred}` binds $2.
+_DELETE_BLOCKS = """
+WITH gone AS (
+    DELETE FROM loom.working_memory
+    WHERE (org, namespace, agent, user_id, session_id, run_id, block_key) IN (
+        SELECT org, namespace, agent, user_id, session_id, run_id, block_key
+        FROM loom.working_memory WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+
+
+async def _erase_working_memory(org: str, parts: list[tuple[str, Any]], user_id: str | None) -> int:
+    """The scope's working-memory blocks out of Postgres, in pages of at most
+    `pg_erasure_page_rows`, each its own transaction under the erasure's refusal locks
+    (`lock_erasure`, then a namespace's own lock), so a write of the scope answers
+    `RefusalLocked` while a page runs and none commits beside it. `parts` are the scope's
+    predicates, each with its argument; a page that deleted fewer than it asked for ends
+    its part, and only the last part's marks the step."""
+    from server.erasure.store.consent import current_policy
+
+    refusals = current_policy()
+    limit = settings.pg_erasure_page_rows
+    removed = 0
+    # A large scope outlasts a request's statement budget: its own connection, with none.
+    async with pg.dedicated(session_class="long") as conn:
+        for n, (pred, arg) in enumerate(parts):
+            deleted = limit
+            while deleted == limit:
+                async with conn.transaction():
+                    await refusals.lock_erasure(conn, org, user_id)
+                    if user_id is None:
+                        await refusals.lock_namespaces(conn, org, [arg])
+                    sql = _DELETE_BLOCKS.format(pred=pred)
+                    deleted = int(await conn.fetchval(sql, org, arg, limit))
+                    if deleted < limit and n == len(parts) - 1:
+                        await _mark_step(conn, org)
+                removed += deleted
+    return removed
+
+
+async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    # A name Postgres cannot store holds no row there.
+    names = sorted(
+        {
+            n
+            for n in ([namespace] if isinstance(namespace, str) else namespace)
+            if not pg.unstorable(n)
+        }
+    )
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_working_memory(org, [("namespace = $2", ns) for ns in names], None)
+
+
+async def delete_pg_working_memory_by_user(org: str, user_id: str) -> int:
+    """The user's blocks in every namespace of the org."""
+    if pg.unstorable((org, user_id)):
+        return 0  # no row holds what Postgres cannot store
+    return await _erase_working_memory(org, [("user_id = $2", user_id)], user_id)
+
+
 def _pg_names_user(key: str, param: str) -> str:
     """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
     their spellings (`param`, lower-cased)."""
@@ -1345,6 +1413,7 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.learning_candidates": "pg_learnings.delete",
     "pg:loom.learning_supporters": "pg_learnings.delete",
     **{f"pg:{table}": "pg_suites.delete" for table in _PG_SUITES},
+    "pg:loom.working_memory": "pg_working_memory.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
@@ -1538,10 +1607,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, datasets,
-# source worker metadata, jobs or learnings queue live in, which the in-use check reads. A
-# redaction's row is not among them: it would hold the namespace in use for the journal's
-# horizon after its last memory went. Nor is the journal: each of its rows has its
-# revision, and a statement on it plans and locks every hourly partition.
+# source worker metadata, jobs, learnings queue or working-memory blocks live in, which the
+# in-use check reads. A redaction's row is not among them: it would hold the namespace in
+# use for the journal's horizon after its last memory went. Nor is the journal: each of its
+# rows has its revision, and a statement on it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -1555,15 +1624,16 @@ PG_IN_USE_TABLES = (
     "loom.jobs",
     "loom.learning_candidates",
     "loom.learning_supporters",
+    "loom.working_memory",
 )
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, a dataset catalog row, a
-    source worker enrollment challenge, approval, account or reader row, a job, or a
-    learning candidate or supporter of (org, namespace): one committed but not yet
-    delivered to ClickHouse is in no census table there."""
+    source worker enrollment challenge, approval, account or reader row, a job, a learning
+    candidate or supporter, or a working-memory block of (org, namespace): one committed but
+    not yet delivered to ClickHouse is in no census table there, and a block is in none."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1701,6 +1771,7 @@ _WRITE_TIMES = {
     "loom.suite_drafts": "drafted_at",
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
+    "loom.working_memory": "updated_at",
 }
 
 

@@ -158,6 +158,98 @@ def test_each_restore_replays_its_own_half_of_the_suites_erasure() -> None:
     assert "knowledge_suites.delete" in on_clickhouse and "pg_suites.delete" not in on_clickhouse
 
 
+@pytest.mark.parametrize(
+    "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
+)
+def test_each_restore_replays_its_own_half_of_the_working_memory_erasure(
+    scope_type: str, steps: Any
+) -> None:
+    """The blocks' Postgres rows go by a Postgres step before every ClickHouse step: a
+    Postgres restore runs it alone, and a ClickHouse restore runs the ClickHouse step
+    alone, never deleting a block written after the erasure."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in steps]
+    at = names.index("pg_working_memory.delete")
+    assert "pg_working_memory.delete" in PG_ONLY_STEPS
+    assert at == names.index("pg_cell_jobs.delete") + 1
+    assert names.index("working_memory.tombstone") > at
+    assert steps_pg.PG_CENSUS["pg:loom.working_memory"] == "pg_working_memory.delete"
+    assert "pg:loom.working_memory" in steps_pg.pg_census(scope_type)
+    on_postgres = _names(replay._replayed(scope_type, "postgres"))
+    on_clickhouse = _names(replay._replayed(scope_type, "clickhouse"))
+    assert "pg_working_memory.delete" in on_postgres
+    assert "working_memory.tombstone" not in on_postgres
+    assert "working_memory.tombstone" in on_clickhouse
+    assert "pg_working_memory.delete" not in on_clickhouse
+
+
+def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's refusal locks, and only the
+    page that found the scope's last blocks marks the step; a user's page holds the user's
+    locks, a namespace's page each namespace's own."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1, "u1": 3}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.working_memory" in sql and org == "o"
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_working_memory_by_namespace("o", ["ns-b", "ns-a"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u1")) == 3
+    assert events == [
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 2), ("commit",),
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
+
+
 def _row(**kw: Any) -> dict[str, Any]:
     return {"memory_type": "semantic", "sensitivity": "", **kw}
 
@@ -374,6 +466,13 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
+    assert "loom.working_memory" not in sql
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_working_memory.delete"})) == 2
+    sql, _ = asked.pop()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.working_memory "
+        "WHERE org = $1 AND user_id = $2 AND updated_at > $3)"
+    )
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
     sql, args = asked.pop()
     assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
@@ -387,6 +486,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.suite_drafts": "drafted_at",
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
+        "loom.working_memory": "updated_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql

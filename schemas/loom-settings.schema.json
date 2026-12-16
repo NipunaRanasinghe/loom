@@ -8765,7 +8765,7 @@
           "default": 1.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. Under the Postgres authority a write waits on the block's row instead, as long as any commit waits for a lock (`pg_commit_lock_timeout_ms`)."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

@@ -16,10 +16,10 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import lease_writes
+from server.core import lease_writes, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -38,6 +38,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemorySetInput,
 )
 from server.memory.app.scratchpad import run_rows
+from server.memory.store import pg_working_memory
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -108,7 +109,10 @@ def _in_read_scope(input: Any) -> bool:
 async def _top_row(input: Any) -> dict[str, Any] | None:
     """The block's newest row, a tombstone included: a write stamps its version above
     it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
-    read sees the caller's own last write."""
+    read sees the caller's own last write. Under the Postgres authority, the block's row,
+    which no tombstone replaces."""
+    if pg.enabled():
+        return await pg_working_memory.get(_row_identity(input), input.block_key)
     with own_write_reads():
         return await get_client().query_one(
             f"""
@@ -182,6 +186,10 @@ class _NoBlock(Exception):
     """Raised by `delete`'s change when the block has no live head."""
 
 
+# The answer to a write whose send or commit may have landed.
+_MAY_HAVE_LANDED = "the working-memory write may have landed; read the block before resending"
+
+
 async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -> dict[str, Any]:
     """Write one version row of the block from its live head, with the block's lease held
     from the read to the end of the insert, so concurrent writes to one block each build
@@ -189,7 +197,9 @@ async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -
 
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
-    Every earlier refusal wrote nothing."""
+    Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
+    if pg.enabled():
+        return await _write_pg(input, change, delete=tombstone)
     try:
         async with lease_writes.fenced_many(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
@@ -217,15 +227,33 @@ async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -
                 await get_client().insert("loom.working_memory", [row])
             except Exception as e:  # any failure after the send may have landed
                 raise BackendUnavailableError(
-                    "the working-memory write may have landed; read the block before resending",
-                    operation="working_memory",
-                    outcome_unknown=True,
+                    _MAY_HAVE_LANDED, operation="working_memory", outcome_unknown=True
                 ) from e
             uncertain(False)
             return row
     except lease_writes.FenceUnavailableError as e:
         # Refused before the read: the same call can be sent again, append included.
         e.extra["retryable"] = True
+        raise
+
+
+async def _write_pg(input: Any, change: Change, *, delete: bool) -> dict[str, Any]:
+    """The write under the Postgres authority: one transaction that locks the block's row
+    from the read to the commit, with no lease and no ClickHouse statement
+    (`pg_working_memory.write`). A failure before the commit wrote nothing, so the same
+    call can be sent again; a commit whose answer was lost answers 503 `outcome_unknown`,
+    as the ClickHouse write does, and the block can be read at once."""
+    identity = _row_identity(input)
+    if pg_working_memory.unstorable_key(identity, input.block_key):
+        raise ValidationError(
+            "the block's key holds a NUL character or a lone surrogate, or is longer than "
+            "Postgres can index"
+        )
+    try:
+        return await pg_working_memory.write(identity, input.block_key, change, delete=delete)
+    except pg.PostgresUnavailableError as e:
+        if pg.may_have_committed(e):
+            raise pg.PostgresUnavailableError(_MAY_HAVE_LANDED, outcome_unknown=True) from e
         raise
 
 
@@ -322,19 +350,19 @@ async def handle_working_memory_delete(
     return WorkingMemoryDeleteOutput(deleted=True, block_key=input.block_key)
 
 
-async def handle_working_memory_render(
-    input: WorkingMemoryRenderInput,
-) -> WorkingMemoryRenderOutput:
-    if not _in_read_scope(input):
-        return WorkingMemoryRenderOutput(rendered="", block_count=0, total_chars=0)
-    ch = get_client()
+async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
+    """The identity's live blocks in `block_key` order, only `block_keys` when given."""
+    if pg.enabled():
+        return await pg_working_memory.blocks(
+            _row_identity(input), input.block_keys, int(input.limit)
+        )
     where = [_scope_where(), "tombstoned_at IS NULL"]
     params = _params(input)
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)
     with own_write_reads():  # must see the note written a call ago
-        rows = await ch.query_all(
+        return await get_client().query_all(
             f"""
             SELECT block_key, content, char_limit, version, updated_at
             FROM loom.working_memory FINAL
@@ -344,6 +372,14 @@ async def handle_working_memory_render(
             """,
             params={**params, "lim": int(input.limit)},
         )
+
+
+async def handle_working_memory_render(
+    input: WorkingMemoryRenderInput,
+) -> WorkingMemoryRenderOutput:
+    if not _in_read_scope(input):
+        return WorkingMemoryRenderOutput(rendered="", block_count=0, total_chars=0)
+    rows = await _render_rows(input)
     blocks = [
         WorkingMemoryBlock(
             block_key=str(row["block_key"]),

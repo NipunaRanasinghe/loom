@@ -81,6 +81,14 @@ is lost.
   `set`. An SDK raises the answer of its last attempt, so the refusal it raises can follow
   an earlier attempt that landed.
 
+Under the Postgres authority a block is a Postgres row, and a write is one transaction that
+holds the row's lock from its read to its commit, with no lease. A write that fails before
+its commit wrote nothing and answers 503 `POSTGRES_UNAVAILABLE`; one whose commit's answer
+was lost answers 503 with `outcome_unknown` true, and the block can be read at once. A
+delete removes the row, so the next write to the key starts a new block. While an erasure
+of the block's namespace or user deletes a page of blocks, a write of that scope answers
+503 and wrote nothing.
+
 ## Profiles
 
 A profile section is a memory row with `memory_type='profile'` whose key is the section
