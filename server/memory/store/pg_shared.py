@@ -597,7 +597,8 @@ _DEFINITIONS = (
 )
 # Their names: a plain value's `term` and `aliases`, taken out here so that no other part
 # of it leaves the store. A sealed row comes whole, to be opened, and so does one whose
-# value Postgres does not read as JSON though `json.loads` does (NaN, `\u0000`).
+# value Postgres does not read as JSON though `json.loads` does (NaN, `\u0000`). OFFSET 0
+# keeps the planner from copying the parse into each of the four uses of `v.value`.
 _DEFINITION_NAMES = (
     "SELECT c.memory_key, c.row->'promoted_from' AS promoted_from, "
     "c.row->>'promoted_at' AS promoted_at, c.row->>'promotion_event' AS promotion_event, "
@@ -605,8 +606,8 @@ _DEFINITION_NAMES = (
     "CASE WHEN v.value IS NULL THEN c.row END AS row, "
     f"CASE WHEN v.value IS NULL THEN {key_sql('c')} END AS content_key "
     "FROM loom.shared_current c CROSS JOIN LATERAL (SELECT CASE WHEN "
-    "pg_input_is_valid(c.row->>'value', 'jsonb') THEN (c.row->>'value')::jsonb END AS value) v "
-    f"WHERE {_LIVE_DEFINITION}"
+    "pg_input_is_valid(c.row->>'value', 'jsonb') THEN (c.row->>'value')::jsonb END AS value "
+    f"OFFSET 0) v WHERE {_LIVE_DEFINITION}"
 )
 
 

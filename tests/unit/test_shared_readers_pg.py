@@ -27,6 +27,7 @@ from server.memory.app.search import term_leg
 from server.memory.app.search.payload import _expand_unit_bodies
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.promotion_source import promotion_source
+from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_shared
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import SHARED_PERSISTED_COLS
@@ -298,7 +299,7 @@ async def test_memory_lineage_traces_the_head(
         return None
 
     monkeypatch.setattr(audit_repo, "list_by_request_id", no_audit)
-    monkeypatch.setattr(shared_repo, "find_candidate_for_promotion", no_candidate)
+    monkeypatch.setattr(learnings_repo, "find_candidate_for_promotion", no_candidate)
     heads.put(_row("k", "the promoted value", promoted_by="auto"))
     out = await handle_memory_lineage(
         MemoryLineageInput(org="o", namespace="n", agent="a", memory_key="k")
