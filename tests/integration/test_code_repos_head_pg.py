@@ -6,8 +6,9 @@ from the test ClickHouse's tables, the boot step copies each row with its token 
 but those of an org whose deletion has passed its Postgres batches, and swaps in a mirror
 without the token, a restricted add answers once the sender landed it, the step run again
 over the rebuilt table, as after a Postgres restored to before it, takes the mirror's rows
-without a token and logs their keys, and the name-in-use check reads the head and waits on
-no delivery of the mirror."""
+without a token and logs their keys, `loom reconcile` records the step only over a mirror
+without the token, and the name-in-use check refuses before the step and then reads the
+head and waits on no delivery of the mirror."""
 
 from __future__ import annotations
 
@@ -24,7 +25,8 @@ import pytest
 
 from server.core import ch, mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.ch import CHClient
-from server.erasure.store import org_deletions
+from server.erasure.app import ledger_reads
+from server.erasure.store import org_deletions, steps_pg
 from server.identity.store import namespace_census
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -334,13 +336,44 @@ async def test_the_step_run_again_over_the_mirror_takes_its_rows_without_a_token
 
 
 async def test_the_name_in_use_check_reads_the_head_and_waits_on_no_delivery(
-    copied: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org = unique_org("repos-in-use")
+    # Before the step has passed the head is empty: the check refuses, sending nothing.
+    with pytest.raises(pg.PostgresUnavailableError, match=pg_code_repos.STEP):
+        await steps_pg.pg_holds_namespace(org, "code-app")
+    await _fetch(
+        dsn,
+        "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())",
+        pg_code_repos.STEP,
+    )
     pg_code_repos.register_mirror()
     # A standard add owes its delivery and does not wait for it; no sender runs.
     await pg_code_repos.put(_entry(org, "code-app"))
+    await pg_code_repos.put(_entry(org, "code-gone", active=False))
     monkeypatch.setattr(settings, "pg_mirror_wait_s", 0.2)
-    assert await namespace_census.in_use(org, "code-app", [], ch=client)
-    assert not await namespace_census.in_use(org, "code-other", [], ch=client)
-    assert await _owed(copied, org) == [["code-app"]]
+    assert await steps_pg.pg_holds_namespace(org, "code-app")
+    assert not await steps_pg.pg_holds_namespace(org, "code-gone")
+    heads = ledger_reads.pg_in_use_heads()
+    for namespace in ("code-app", "code-gone", "code-other"):
+        assert not await namespace_census.in_use(org, namespace, [], ch=client, heads=heads)
+    assert await _owed(dsn, org) == [["code-app"], ["code-gone"]]
+
+
+async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(
+    dsn: str, client: CHClient
+) -> None:
+    """After a Postgres restored to before the step passed, `loom reconcile` runs the step
+    whole before it reads the registry, which can stop the run: its pass is recorded only
+    once the mirror holds no token, so a later boot that finds it passed has nothing left
+    to do."""
+    from server.cli import restore
+
+    org = unique_org("repos-reconcile")
+    await client.insert(TABLE, [_source(org, "code-app", 7)], settings={"async_insert": 0})
+    pg_code_repos.register_mirror()
+    await restore._code_repos_mirror(client, [])
+    assert await mode_steps.open_steps([pg_code_repos.STEP]) == []
+    assert pg_code_repos.TOKEN not in await _columns(client)
+    head = await pg_code_repos.row(org, "code-app")
+    assert head is not None and head["github_token_enc"] == "sealed:one"

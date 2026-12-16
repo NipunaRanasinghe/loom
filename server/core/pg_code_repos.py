@@ -97,11 +97,11 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A registry row as a writer builds it for ClickHouse, as the head's values: times
     aware UTC in whole seconds. A column the table lacks, or text Postgres cannot store,
     is refused (ValidationError naming the field) before anything is written."""
+    pg.refuse_unstorable(row)
     out: dict[str, Any] = {}
     for column, value in row.items():
         if column not in TYPES:
             raise ValidationError(f"loom.code_repos has no column {column!r}")
-        pg.refuse_unstorable({column: value})
         kind = _kind(column)
         if kind == "seconds":
             value = value if isinstance(value, datetime) else datetime.fromtimestamp(0, UTC)
@@ -208,22 +208,6 @@ async def is_registered(org: str, namespace: str) -> bool:
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1 AND namespace = $2 "
             "AND active AND row_kind <> 'access')",
-            org,
-            namespace,
-        )
-    )
-
-
-async def holds(org: str, namespace: str) -> bool:
-    """Whether the namespace holds an active row, a maintainer's access row included: a
-    later owner of the name would inherit the entry (the name-in-use check)."""
-    await _copied()
-    if pg.unstorable((org, namespace)):
-        return False
-    return bool(
-        await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1 AND namespace = $2 "
-            "AND active)",
             org,
             namespace,
         )

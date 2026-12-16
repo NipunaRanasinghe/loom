@@ -500,7 +500,8 @@ async def _require_repo_room(org: str) -> None:
 
 
 def _skipped_branches(out: CodeRepoAddOutput) -> bool:
-    # A skipped branch may be partly set up, and the answer is the only record of it.
+    # A replay is refused before any write, so the answer is the only record of the
+    # branches this add did not add, and why.
     return bool(out.skipped)
 
 

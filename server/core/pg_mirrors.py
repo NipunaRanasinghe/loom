@@ -445,7 +445,7 @@ def waits_once[**P, R](
     op waits for them all once, after its last step and outside every claim. An op that
     raises answers its own error and waits on nothing; the senders land what it owes.
 
-    An answer that `undone` says reports work the op left undone (a branch partly set up,
+    An answer that `undone` says reports work the op left undone (a branch an add skipped,
     one retired and not erased) is the only record of it, so it is returned even when the
     wait runs out, rather than replaced by PUBLICATION_PENDING."""
 

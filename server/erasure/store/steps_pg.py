@@ -53,7 +53,16 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
+from server.core import (
+    jobs,
+    lease_writes,
+    mode_steps,
+    org_quota,
+    pg,
+    pg_code_repos,
+    pg_cursors,
+    usage_counts,
+)
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED, parse_session_scope
@@ -1697,16 +1706,32 @@ PG_IN_USE_TABLES = (
     "loom.conversation_threads",
 )
 
+# The Postgres heads the in-use check reads in place of their ClickHouse mirrors'
+# `namespace_census.STATE_TABLES` legs (a mirror's read would wait on the org's deliveries
+# of it), each with the condition of a row a later owner of the name would inherit and the
+# first boot's one-time step that fills the head.
+PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
+    "loom.code_repos": ("active", pg_code_repos.STEP),
+}
+
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog
     row, a source worker enrollment challenge, approval, account or reader row, a job, a
-    learning candidate or supporter, or a conversation thread head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there."""
+    learning candidate or supporter, a conversation thread head, or a live repository entry
+    of (org, namespace): one committed but not yet delivered to ClickHouse is in no census
+    table there.
+
+    Refuses (503) until the step that fills each head of `PG_IN_USE_LIVE` has passed: the
+    head reads empty before."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
-    branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
+    for _, step in PG_IN_USE_LIVE.values():
+        await mode_steps.require_passed(step)
+    at = "WHERE org = $1 AND namespace = $2"
+    branches = [f"SELECT 1 FROM {t} {at}" for t in PG_IN_USE_TABLES]
+    branches += [f"SELECT 1 FROM {t} {at} AND {live}" for t, (live, _) in PG_IN_USE_LIVE.items()]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org, namespace)
     return row is not None
 

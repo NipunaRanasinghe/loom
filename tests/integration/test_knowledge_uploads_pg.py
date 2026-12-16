@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import mode_steps, pg, pg_cursors
+from server.core import mode_steps, pg, pg_code_repos, pg_cursors
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_memory, steps_pg
 from server.knowledge.app import uploads_boot
@@ -34,6 +34,9 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_cursors, "_done", set())
+        # The repository registry's head was copied, as a boot leaves it: the in-use
+        # check reads it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         try:
             # The sync states' copy has ended, as a boot leaves it: a namespace's
             # knowledge step waits for it.

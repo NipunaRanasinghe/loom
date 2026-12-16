@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core import pg
+from server.core import mode_steps, pg, pg_code_repos
 from server.erasure.store import steps_pg
 from server.settings import settings
 from tests.integration._in_process import stores
@@ -39,6 +39,9 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
+        # The repository registry's head was copied, as a boot leaves it: the in-use
+        # check reads it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         conn = await asyncpg.connect(dsn)
         try:
             yield conn

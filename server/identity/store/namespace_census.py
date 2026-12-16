@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg, pg_code_repos, pg_mirrors, pg_registry
+from server.core import ch_names, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -146,7 +146,12 @@ REQUEST_TRACES: frozenset[str] = frozenset(
 
 
 async def in_use(
-    org: str, namespace: str, tables: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tables: list[str],
+    *,
+    ch: _CHClient | None = None,
+    heads: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
     `STATE_TABLES`, registered or not. A data row counts whether or not it is
@@ -158,16 +163,13 @@ async def in_use(
     never another org's. On a replicated or shared table, each table read under
     `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
 
-    Under the Postgres authority the repository registry's live rows are read from its head
-    first: its ClickHouse table is a mirror, whose read would wait on the org's deliveries
-    of it."""
+    A state table in `heads` is left out: the caller read its Postgres head instead (under
+    the Postgres authority, `steps_pg.PG_IN_USE_LIVE`), since a read of its mirror would
+    wait on the org's deliveries of it."""
     ch = ch or _default_client()
-    state = STATE_TABLES
-    if pg.enabled():
-        if await pg_code_repos.holds(org, namespace):
-            return True
-        state = {t: c for t, c in STATE_TABLES.items() if t != pg_code_repos.TABLE}
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in state.items()]
+    branches = [
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
+    ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]

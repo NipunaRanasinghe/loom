@@ -366,14 +366,13 @@ async def _reconcile(
         return failed
     from server.code.app.index import repo_registry
 
-    await _copy_code_repos(ch)
+    await _code_repos_mirror(ch, steps)
     # A redaction checks the code registry (`require_registry_read`), which only a
     # server's boot reads otherwise.
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
     await _rebuild_namespaces_mirror(ch, steps)
-    await _rebuild_code_repos_mirror(ch, steps)
     if store == "clickhouse":
         # No rows: a revision held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -448,27 +447,24 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
-async def _copy_code_repos(ch: Any) -> None:
-    """The repository registry is read from its head, which a Postgres restored to before
-    the head's copy holds empty until the copy runs again; otherwise one read of the step's
-    record. The mirror is rebuilt after the registry read (`_rebuild_code_repos_mirror`), so
-    the copy runs without its own rebuild."""
+async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The repository registry's head is the authority whichever store went back, and the
+    registry read that follows reads it. A Postgres restored to before the head's copy runs
+    the copy again, which rebuilds the mirror before it records its pass; otherwise the
+    mirror is rebuilt from the head. Either way the mirror ends without the sealed tokens
+    (a ClickHouse restored from before the upgrade holds them), and the deliveries it owed
+    are met."""
     from server.core import mode_steps, pg_code_repos
     from server.erasure.store import org_deletions
 
-    step = pg_code_repos.copy_step(ch, org_deletions.past_batches)
-    await mode_steps.run_once(pg_code_repos.STEP, step._replace(clear=None))
-
-
-async def _rebuild_code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
-    """The repository registry's head is the authority whichever store went back: its
-    mirror is rebuilt from it without the sealed tokens (a ClickHouse restored from before
-    the upgrade holds them), and the deliveries it owed are met."""
-    from server.core import pg_code_repos
-
     with _timed(steps, "code_repos_mirror") as step:
-        step.rows = await pg_code_repos.rebuild_mirror(ch)
-    print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
+        if await mode_steps.open_steps([pg_code_repos.STEP]):
+            copy = pg_code_repos.copy_step(ch, org_deletions.past_batches)
+            step.rows = await mode_steps.run_once(pg_code_repos.STEP, copy)
+            print(f"  code_repos head: {step.rows} rows copied from ClickHouse, mirror rebuilt")
+        else:
+            step.rows = await pg_code_repos.rebuild_mirror(ch)
+            print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
 async def _erasures(

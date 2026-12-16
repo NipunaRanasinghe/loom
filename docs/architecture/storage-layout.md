@@ -626,7 +626,8 @@ The wave that moves each head builds its mirror before any view reads it (wave 1
 `namespaces`, `org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of
 write answer only once the sender has landed their rows, else 503 `PUBLICATION_PENDING`
 with `committed: true` past `LOOM_PG_MIRROR_WAIT_S`, as a memory write does, and their
-replay answers the same until they land (a code op's replay excepted, below):
+replay answers the same until they land (a code op's answer that reports undone work,
+and its replay, excepted, below):
 
 - a change that narrows what a scan or a view may take (a namespace deactivated, opted
   out or restricted, or registered restricted, a repository likewise, an SQL-access
@@ -648,9 +649,9 @@ A code op that writes both the namespace registry and the repository registry
 of its writes records the deliveries it owes, and the op answers after its last step,
 outside its claims, once every one has landed (`waits_once` in
 `server/core/pg_mirrors.py`), so no step after a write is skipped for a slow sender. An
-answer that reports work the op left undone (an extra branch an add may have partly set
-up, a branch `remove_all` retired and did not erase) is the only record of that work, so
-it is returned even when the wait runs out. Its replay is refused as on ClickHouse-only,
+answer that reports work the op left undone (an extra branch an add skipped, a branch
+`remove_all` retired and did not erase) is the only record of that work, so it is
+returned even when the wait runs out. The op's replay is refused as on ClickHouse-only,
 before any write (`REPO_EXISTS` for an add, `NOT_A_REPO` for a removal), whether or not
 the rows have landed, and the sender lands them either way.
 

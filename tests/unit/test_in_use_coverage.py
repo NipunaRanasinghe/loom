@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,10 +169,6 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
-    "loom.code_repos": (
-        "the repository registry's head, whose live rows the check reads in place of its "
-        "ClickHouse mirror's STATE_TABLES leg (`namespace_census.in_use`)"
-    ),
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal": "each row beside its revision, which the in-use check reads",
@@ -242,8 +238,15 @@ def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
         p.read_text() for p in sorted((ROOT / "schemas" / "pg_migrations").glob("*.sql"))
     )
     keyed = _keyed_by_name(sql)
-    read = set(PG_IN_USE_TABLES)
+    read = set(PG_IN_USE_TABLES) | set(PG_IN_USE_LIVE)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"
     assert not missing, f"read by the in-use check, or exempt with a reason: {sorted(missing)}"
     assert set(PG_EXEMPT) <= keyed, f"exempt but gone: {sorted(set(PG_EXEMPT) - keyed)}"
+
+
+def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
+    """Under Postgres the ClickHouse statement leaves out the mirror of each head
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
+    assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
+    assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)

@@ -22,6 +22,7 @@ from server.code.app.index import repo_registry
 from server.code.store.index import CodeRepo
 from server.core import mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.errors import ValidationError
+from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "064_code_repos.sql"
@@ -57,10 +58,32 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
 
 
-def _gated_steps() -> dict[str, str]:
-    """Each `require_passed(...)` call under server/, by `<path>:<line>`, and the step name
-    its argument resolves to: a constant, a name of its module, or a name of a module it
-    imports."""
+def _looped(tree: ast.AST, module: Any) -> dict[str, list[Any]]:
+    """Each name a `for` statement binds over the values of a dict of its module (`for _,
+    step in TABLE.values()`), and every value it takes."""
+    out: dict[str, list[Any]] = {}
+    for loop in ast.walk(tree):
+        if not isinstance(loop, ast.For | ast.AsyncFor) or not isinstance(loop.iter, ast.Call):
+            continue
+        func = loop.iter.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "values"):
+            continue
+        table = getattr(module, func.value.id, None) if isinstance(func.value, ast.Name) else None
+        if not isinstance(table, dict):
+            continue
+        if isinstance(loop.target, ast.Name):
+            out[loop.target.id] = list(table.values())
+        elif isinstance(loop.target, ast.Tuple):
+            for i, target in enumerate(loop.target.elts):
+                if isinstance(target, ast.Name):
+                    out[target.id] = [v[i] for v in table.values()]
+    return out
+
+
+def _gated_steps() -> dict[str, list[str]]:
+    """Each `require_passed(...)` call under server/, by `<path>:<line>`, and the step names
+    its argument resolves to: a constant, a name of its module, a name of a module it
+    imports, or each value a loop over a table of its module binds."""
     found = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -74,6 +97,7 @@ def _gated_steps() -> dict[str, str]:
             if isinstance(node, ast.ImportFrom)
             for alias in node.names
         }
+        looped = _looped(tree, module)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -83,15 +107,17 @@ def _gated_steps() -> dict[str, str]:
                 continue
             (arg,) = call.args
             if isinstance(arg, ast.Constant):
-                value = arg.value
+                values = [arg.value]
+            elif isinstance(arg, ast.Name) and arg.id in looped:
+                values = looped[arg.id]
             elif isinstance(arg, ast.Name):
-                value = getattr(module, arg.id)
+                values = [getattr(module, arg.id)]
             else:
                 assert isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name), (
                     f"{path}:{call.lineno}: pass a step name this test can resolve"
                 )
-                value = getattr(importlib.import_module(imported[arg.value.id]), arg.attr)
-            found[f"{path.relative_to(ROOT)}:{call.lineno}"] = value
+                values = [getattr(importlib.import_module(imported[arg.value.id]), arg.attr)]
+            found[f"{path.relative_to(ROOT)}:{call.lineno}"] = values
     return found
 
 
@@ -99,8 +125,14 @@ def test_every_gate_names_a_step_the_first_boot_runs() -> None:
     assert pg_code_repos.STEP == boot.COPY_CODE_REPOS
     gated = _gated_steps()
     assert gated, "no require_passed call found"
-    unknown = {site: step for site, step in gated.items() if step not in boot.MODE_STEPS}
+    unknown = {
+        site: step for site, steps in gated.items() for step in steps if step not in boot.MODE_STEPS
+    }
     assert unknown == {}
+    # The in-use check's gate reads each step from the table of the heads it reads.
+    assert any(
+        steps == [pg_code_repos.STEP] and "steps_pg" in site for site, steps in gated.items()
+    )
 
 
 # -- fakes ----------------------------------------------------------------------------------
@@ -339,7 +371,7 @@ async def test_every_statement_refuses_until_the_step_has_passed(
         pg_code_repos.active_count(ORG),
         pg_code_repos.row(ORG, "n"),
         pg_code_repos.is_registered(ORG, "n"),
-        pg_code_repos.holds(ORG, "n"),
+        steps_pg.pg_holds_namespace(ORG, "n"),
         pg_code_repos.registered_namespaces(ORG),
         pg_code_repos.restricted("*"),
         pg_code_repos.active_entries([ORG], None),
@@ -596,15 +628,15 @@ async def test_sql_access_under_clickhouse_only_sends_one_statement(
 async def test_the_name_in_use_check_reads_live_entries_from_the_head(
     head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The ClickHouse table is a mirror under Postgres: the check reads no row of it, so it
-    never waits on the org's deliveries of the registry."""
+    """The ClickHouse table is a mirror under Postgres: its live rows are a leg of the one
+    Postgres statement of the check, and the ClickHouse statement reads no row of it, so
+    the check never waits on the org's deliveries of the registry."""
+    from server.erasure.app import ledger_reads
     from server.identity.store import namespace_census
 
-    held: list[bool] = [True]
-
-    async def fetchval(sql: str, *args: Any) -> Any:
+    async def fetchrow(sql: str, *args: Any) -> Any:
         head["reads"].append((sql, args))
-        return held[0]
+        return None
 
     class Ch:
         def __init__(self) -> None:
@@ -614,15 +646,16 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
             self.sent.append(sql)
             return None
 
-    monkeypatch.setattr(pg, "fetchval", fetchval)
-    ch = Ch()
-    assert await namespace_census.in_use(ORG, "code-a", [], ch=ch)
-    assert ch.sent == []
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert not await steps_pg.pg_holds_namespace(ORG, "code-a")
     ((sql, args),) = head["reads"]
-    assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in sql
-    assert args == (ORG, "code-a")
-    held[0] = False
-    assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch)
+    assert "SELECT 1 FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in sql
+    assert "loom.memory_current" in sql and args == (ORG, "code-a")
+
+    ch = Ch()
+    heads = ledger_reads.pg_in_use_heads()
+    assert heads == {pg_code_repos.TABLE}
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, heads=heads)
     (statement,) = ch.sent
     assert "loom.code_repos" not in statement and "loom.knowledge_sources" in statement
 
@@ -630,13 +663,15 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
 async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.erasure.app import ledger_reads
     from server.identity.store import namespace_census
 
     async def refuse(*a: Any, **k: Any) -> Any:
         raise AssertionError("no Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg_code_repos, "holds", refuse)
+    monkeypatch.setattr(pg, "fetchrow", refuse)
+    monkeypatch.setattr(mode_steps, "open_steps", refuse)
     sent: list[str] = []
 
     class Ch:
@@ -644,7 +679,10 @@ async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
             sent.append(sql)
             return None
 
-    assert not await namespace_census.in_use(ORG, "code-a", [], ch=Ch())
+    assert not await steps_pg.pg_holds_namespace(ORG, "code-a")
+    heads = ledger_reads.pg_in_use_heads()
+    assert heads == frozenset()
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=Ch(), heads=heads)
     (statement,) = sent
     assert "(SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String}" in statement
 

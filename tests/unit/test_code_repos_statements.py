@@ -41,7 +41,6 @@ SITES = {
     "server/core/pg_code_repos.py::active_count": "pg",
     "server/core/pg_code_repos.py::row": "pg",
     "server/core/pg_code_repos.py::is_registered": "pg",
-    "server/core/pg_code_repos.py::holds": "pg",
     "server/core/pg_code_repos.py::registered_namespaces": "pg",
     "server/core/pg_code_repos.py::restricted": "pg",
     "server/core/pg_code_repos.py::active_entries": "pg",
@@ -54,7 +53,8 @@ SITES = {
     "server/core/pg_code_repos.py::page": "copy",
     "server/erasure/store/census.py::classified_tables": "mention",
     "server/erasure/store/org_scope.py::pg_counts": "pg",
-    "server/identity/store/namespace_census.py::in_use": "ch_only",
+    "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg",
+    "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/insights/store/sql_access.py::restricted": "ch_only",
 }
 KINDS = ("pg", "copy", "ch_only", "orgs", "mention")
