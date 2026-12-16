@@ -39,7 +39,8 @@ Each webhook is served in turn: its event, renewed if it waited for a slot, is c
 above, then POSTed and ended in one statement that saves its counted attempts and last HTTP
 status; then the webhook's next event is claimed, up to
 `memory_webhook_posts_per_webhook`. A wait, a failed check or write, or the budget's end
-spends no counted attempt: an unfinished event keeps its lease and goes again once it ends.
+spends no counted attempt and ends the webhook's turn: an unfinished event keeps its lease
+and goes again once it ends.
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ SECRET_DEADLINE = timedelta(days=store.KEEP_DAYS) - timedelta(hours=12)
 # not a setting: derived from the tables' 3-day TTL (store.KEEP_DAYS)
 DELIVERY_DEADLINE = timedelta(days=store.KEEP_DAYS) - timedelta(hours=6)
 USER_AGENT = "loom-memory-webhook/1"
-REMOVED = "the webhook was removed"
+REMOVED_REASON = "the webhook was removed"
 # Under the Postgres authority, events a pass deletes once enqueued 3 days ago.
 _SWEEP_PER_PASS = 1000  # not a setting: the rest are deleted on the next passes
 
@@ -317,7 +318,7 @@ async def _skip(row: Mapping[str, Any], started: datetime) -> tuple[str, datetim
         return "the webhook is cooling down", until
     # The pass read the registrations once; a webhook.remove since then stops its sends.
     if await store.webhook_removed_since(_hook(row), started):
-        return REMOVED, None
+        return REMOVED_REASON, None
     # memory.erased names no key; any other event names the memory it is about.
     # Read right before the POST: only an erasure during the POST can let it out.
     if row["memory_key"] and not await store.keys_with_history([_key(row)]):
@@ -460,7 +461,9 @@ async def deliver_once(
             dead=ended[Ended.DEAD] + ended[Ended.REMOVED],
             waiting=waiting,
         )
-    await store.mark_dead(now, since=since, hooks=removed, reason=REMOVED, version=next_version())
+    await store.mark_dead(
+        now, since=since, hooks=removed, reason=REMOVED_REASON, version=next_version()
+    )
     await store.mark_dead(
         now,
         since=since,
@@ -524,7 +527,7 @@ async def _deliver_jobs(
 ) -> Counter[Ended]:
     """One pass under the Postgres authority (the module's docstring), `secrets` holding the
     webhooks with a usable one; returns how many of its events ended each way."""
-    await pg_hooks.give_up(removed, REMOVED)
+    await pg_hooks.give_up(removed, REMOVED_REASON)
     await pg_hooks.give_up(
         unsecured, "no usable secret", older_than_s=SECRET_DEADLINE.total_seconds()
     )
@@ -558,8 +561,10 @@ async def _deliver_jobs(
                     transport, job, hooks[key], urls, secrets, started, renew=waits
                 )
             ended[how] += 1
+            # A removed webhook has nothing left to send, and an event left under its lease
+            # holds the webhook's serial key, so no claim could take its next one.
             more = (
-                how is not Ended.REMOVED
+                how not in (Ended.REMOVED, Ended.LEFT)
                 and _cooling_until(key[1]) is None
                 and taken < settings.memory_webhook_posts_per_webhook
                 and claimed < settings.memory_webhook_max_posts_per_pass
@@ -614,7 +619,7 @@ async def _run_job(
             why, until = skip
             if until is None:
                 await jobs.fail(job, why)
-                return Ended.REMOVED if why == REMOVED else Ended.DEAD
+                return Ended.REMOVED if why == REMOVED_REASON else Ended.DEAD
             wait = max(0.0, (until - naive_utc_now()).total_seconds())
             await jobs.fail(job, why, retry_after_s=wait)
             return Ended.WAITING

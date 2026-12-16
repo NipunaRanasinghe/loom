@@ -6112,7 +6112,7 @@ full stop covers it.
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
-310. **Memory webhook events are jobs under the Postgres authority** (no migration): N
+318. **Memory webhook events are jobs under the Postgres authority** (no migration): N
      announces each (event, webhook) as a job of kind `webhook` in `loom.jobs` at its event
      id, its webhook the fairness and serial key, in one transaction after the write, a
      `memory.erased` event in namespace `''`; the `memory_webhook_deliver` worker gives up

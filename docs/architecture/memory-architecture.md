@@ -3116,11 +3116,11 @@ events), at most `memory_webhook_max_posts_per_pass`, under the lease above. Eac
 served in turn: its event is renewed if it waited for a slot (one an erasure took meanwhile
 is not sent), checked, POSTed, and ended in one statement that saves its counted attempts
 and last HTTP status in the job's summary; then the webhook's next event is claimed, up to
-`memory_webhook_posts_per_webhook`. A cooldown counts no attempt, and neither does a check
-or write that fails or the budget's end, after which the event keeps its lease and goes
-again once it ends. `webhook.deliveries` reads the jobs. The first boot copies the events of
-the last 3 days not delivered, with their newest attempt, and empties both tables
-(`server/memory/app/webhook_boot.py`).
+`memory_webhook_posts_per_webhook`. A cooldown, a check or write that fails, or the budget's
+end counts no attempt and ends the webhook's turn; after the last two the event keeps its
+lease and goes again once it ends. `webhook.deliveries` reads the jobs. The first boot
+copies the events of the last 3 days not delivered, with their newest attempt, and empties
+both tables (`server/memory/app/webhook_boot.py`).
 [Change webhooks](../features/memory/writing.md#change-webhooks) has the caller's view.
 
 ## Invariants

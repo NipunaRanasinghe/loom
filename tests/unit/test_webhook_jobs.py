@@ -7,6 +7,7 @@ server/memory/workers/webhook_deliver.py).
   its key under its user, and `memory.erased` in namespace '' with no user;
 - a pass and webhook.deliveries send no statement on the outbox or its attempts, and the
   ClickHouse authority's pass and announcement reach no job;
+- an event whose end fails keeps its lease and ends its webhook's turn with no next claim;
 - the first boot's copy carries an event not delivered by the state of its newest attempt,
   and keys every page that read an event, so it ends on a read that finds none.
 
@@ -353,6 +354,25 @@ async def test_a_pass_under_postgres_sends_no_outbox_or_attempt_statement(
         "complete",
         "claim_keys webhook [('acme', 'wh1')]",
     ]
+
+
+async def test_an_event_left_under_its_lease_ends_its_webhooks_turn(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _Jobs(monkeypatch)
+    _registry(monkeypatch)
+
+    async def reset(*_: Any, **__: Any) -> None:
+        fake.calls.append("complete")
+        raise ConnectionResetError("the connection was reset")
+
+    monkeypatch.setattr(jobs, "complete", reset)
+    async with httpx.MockTransport(lambda _: httpx.Response(204)) as transport:
+        result = await worker.deliver_once(transport=transport, env={REF: SECRET})
+
+    # The left event holds the webhook's serial key, so no claim follows its failed end.
+    assert result.total == 0
+    assert fake.calls[-2:] == ["claim_keys webhook [('acme', 'wh1')]", "complete"]
 
 
 async def test_the_clickhouse_authority_reaches_no_job(monkeypatch: pytest.MonkeyPatch) -> None:
