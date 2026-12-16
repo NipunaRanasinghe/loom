@@ -2535,8 +2535,8 @@ versions.
   the table again (`loom.memory_extraction_queue`, step
   `queue_carried:memory_extraction_queue`; `loom.memory_projection_failures`, step
   `queue_carried:memory_projection_failures`; `loom.memory_webhook_outbox` and
-  `loom.memory_webhook_attempts`, step `queue_carried:memory_webhook_outbox`; `loom.code_coverage_watches`, step
-  `queue_carried:code_coverage_watches`).
+  `loom.memory_webhook_attempts`, step `queue_carried:memory_webhook_outbox`;
+  `loom.code_coverage_watches`, step `queue_carried:code_coverage_watches`).
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its

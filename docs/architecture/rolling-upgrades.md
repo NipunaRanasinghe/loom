@@ -6137,16 +6137,17 @@ full stop covers it.
      N's `code.coverage.watch` upserts the watch's row by its key, `code.coverage.unwatch`
      deletes it and a delivery marks it once; the `code_coverage_notify` pass reads the
      undelivered watches by key from the key its last pass reached, and first deletes the
-     watches delivered 3 days ago and those undelivered 30 days after they were made. The
-     code index's purge deletes a namespace's watches. N's first boot runs the step
+     watches delivered 3 days ago and those undelivered 30 days after they were last
+     watched. A namespace's erasure deletes its watches in the Postgres step
+     `pg_cell_jobs.delete`. N's first boot runs the step
      `queue_carried:code_coverage_watches`, which copies the live undelivered ClickHouse
-     watches made in the last 30 days and then deletes every row of the ClickHouse
-     table. N-1 watches and delivers in ClickHouse alone, where N neither reads nor
-     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N watches and delivers in
-     ClickHouse with the statements N-1 runs and keeps every watch. A rollback is the
-     full stop's restore; N-1 ignores the Postgres table, so a watch made on N is not
-     delivered by N-1. `tests/unit/test_code_coverage_watch.py`,
+     watches made in the last 30 days and then deletes every row of the ClickHouse table.
+     N-1 watches and delivers in ClickHouse alone, where N neither reads nor writes: N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N watches and delivers in ClickHouse with the
+     statements N-1 runs and keeps every watch. A rollback is the full stop's restore; N-1
+     ignores the Postgres table, so a watch made on N is not delivered by N-1.
+     `tests/unit/test_code_coverage_watch.py`,
      `tests/unit/test_coverage_watches_pg.py` and
      `tests/integration/test_code_coverage_watches_pg.py` check the paths; the
      mixed-version gate does not check this rule.

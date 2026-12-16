@@ -728,8 +728,9 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     first cancels the jobs the step deletes and scrubs the scope's part from the others,
     raising each token, so no run starts on what the step erases and a run in flight writes
     nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
-    and the scrubbed jobs' index rows of what their payloads no longer hold. A run of the
-    step after a crash between any two finds the rest and waits again."""
+    and the scrubbed jobs' index rows of what their payloads no longer hold, and a
+    namespace's coverage watches. A run of the step after a crash between any two finds
+    the rest and waits again."""
     finished = await jobs.erase_finished(org, namespaces=namespaces, user_id=user_id)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         if user_id is None:
@@ -739,8 +740,24 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     await pg.wait_out(fenced.leases)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
+        if namespaces is not None:
+            removed += await _delete_coverage_watches(conn, org, namespaces)
         await _mark_step(conn, org)
     return finished + removed
+
+
+async def _delete_coverage_watches(conn: Any, org: str, namespaces: list[str]) -> int:
+    """The namespaces' coverage watches (`loom.code_coverage_watches`), which name commits
+    of their code indexes. Deleted under this Postgres step's mark: a replay after a
+    Postgres restore deletes them again, and one after a ClickHouse restore leaves the
+    watches made since alone."""
+    gone = await conn.fetchval(
+        "WITH gone AS (DELETE FROM loom.code_coverage_watches"
+        " WHERE org = $1 AND namespace = ANY($2::text[]) RETURNING 1) SELECT count(*) FROM gone",
+        org,
+        namespaces,
+    )
+    return int(gone)
 
 
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1129,8 +1146,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.code_coverage_watches": (
         "a commit, an inbox and its creator's subject per watch; no memory content; "
-        "deleted by code_index.purge, with the org, and by the notify pass 3 days after "
-        "delivery or 30 days undelivered."
+        "deleted with its namespace (`pg_cell_jobs.delete`), with the org, and by the "
+        "notify pass 3 days after delivery or 30 days undelivered."
     ),
     "loom.job_users": (
         "the users whose content a job's payload carries, by id; no content; deleted with "

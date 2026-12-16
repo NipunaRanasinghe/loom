@@ -400,8 +400,8 @@ def test_a_watch_carries_every_column_of_the_table() -> None:
 
 
 class PgWatches:
-    """Postgres's loom.code_coverage_watches: one row a key, deleted by unwatch, marked
-    delivered once."""
+    """Postgres's loom.code_coverage_watches: one row a key, whose undelivered watch starts
+    its 30 days again at each watch, deleted by unwatch, marked delivered once."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str, str, str], CoverageWatch] = {}
@@ -409,10 +409,14 @@ class PgWatches:
 
     async def watch(self, org, ns, sha, inbox, created_by):
         key = (org, ns, sha, inbox)
-        if key not in self.rows:
-            now = datetime.now(UTC).replace(tzinfo=None)
-            self.rows[key] = CoverageWatch(org, ns, sha, inbox, created_by, now, None, 0, 0)
-        return self.rows[key]
+        now = datetime.now(UTC).replace(tzinfo=None)
+        row = self.rows.get(key)
+        if row is None:
+            row = CoverageWatch(org, ns, sha, inbox, created_by, now, None, 0, 0)
+        elif row.delivered_at is None:
+            row = dataclasses.replace(row, created_at=now)
+        self.rows[key] = row
+        return row
 
     async def unwatch(self, org, ns, sha, inbox):
         return self.rows.pop((org, ns, sha, inbox), None) is not None
@@ -511,6 +515,40 @@ async def test_under_postgres_the_walk_reaches_watches_behind_a_page_never_cover
     assert (second.pending, second.delivered, second.emitted) == (1, 1, 1)
     assert (third.pending, third.unknown_namespace) == (2, 2)
     assert [e["task_id"] for e in fake.events] == [wrepo.event_id(ORG, NS, a, INBOX)]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_pass_that_fails_reads_its_page_again(
+    fake: Fake,
+    pg_fake: PgWatches,
+    history: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk moves past a page only once a pass handled it: a state read that fails
+    leaves the next pass on the same page, not past it."""
+    from server.code.store import index as code_repo
+
+    _, (a, _b, c) = history
+    fake.set_heads(fast=c, clang=c)
+    for sha in (a, c):
+        await pg_fake.watch(ORG, NS, sha, INBOX, "")
+    await pg_fake.watch("z-org", NS, a, INBOX, "")  # past the first page
+    stub = code_repo.CodeRepo
+    read = stub.all_state_many
+    calls: list[Any] = []
+
+    async def down_once(self: Any, pairs: Any) -> Any:
+        calls.append(pairs)
+        if len(calls) == 1:
+            raise ConnectionError("ClickHouse did not answer")
+        return await read(self, pairs)
+
+    monkeypatch.setattr(stub, "all_state_many", down_once)
+    with pytest.raises(ConnectionError):
+        await svc.notify_once(limit=2)
+    got = await svc.notify_once(limit=2)
+
+    assert (got.pending, got.delivered, got.emitted) == (2, 2, 2)
 
 
 @pytest.mark.asyncio

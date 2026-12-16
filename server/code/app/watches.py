@@ -17,7 +17,7 @@ Under the Postgres authority a watch is a row of Postgres's
 loom.code_coverage_watches: delivered is one update of it, and the pass walks the
 undelivered watches by key, so every watch is reached in turn however many wait on a
 commit no tier covers. A watch is deleted 3 days after its delivery, or 30 days after
-it was made while still undelivered; a watcher that still wants it watches again.
+it was last watched while still undelivered: watching it again keeps it waiting.
 """
 
 from __future__ import annotations
@@ -118,6 +118,32 @@ def next_watch_version(
     )
 
 
+async def watch(
+    org: str, namespace: str, commit_sha: str, inbox: str, created_by: str
+) -> CoverageWatch:
+    """The watch of the key, made now unless one is there. Under the Postgres authority
+    it is one upsert, which restarts an undelivered watch's 30 days."""
+    if pg.enabled():
+        return await pg_repo.watch(org, namespace, commit_sha, inbox, created_by)
+    found = await repo.fetch_watch(org, namespace, commit_sha, inbox)
+    if found is not None:
+        return found
+    made = new_watch(org, namespace, commit_sha, inbox, created_by)
+    await repo.insert_watch_version(made)
+    return made
+
+
+async def unwatch(org: str, namespace: str, commit_sha: str, inbox: str) -> bool:
+    """Delete the watch of the key; whether there was one."""
+    if pg.enabled():
+        return await pg_repo.unwatch(org, namespace, commit_sha, inbox)
+    found = await repo.fetch_watch(org, namespace, commit_sha, inbox)
+    if found is None:
+        return False
+    await repo.insert_watch_version(next_watch_version(found, is_deleted=1))
+    return True
+
+
 def _event_row(
     watch: CoverageWatch, task_id: str, tiers: list[dict[str, Any]], seq: int
 ) -> dict[str, Any]:
@@ -182,7 +208,7 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     read per namespace; the covered ones are delivered. Under the Postgres
     authority the pass first deletes the watches past their time
     (`pg_coverage_watches.expire`) and reads up to `limit` watches from the key the
-    last pass read, starting again from the first after a short page."""
+    last pass handled, starting again from the first after a short page."""
     from server.code.domain.index.repos import derived_once, repo_for_namespace
     from server.code.store.index import CodeRepo
 
@@ -191,14 +217,17 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     if refused is None:  # a shut cell gate: nothing may be taken
         return NotifyResult(pending=0)
     expired = 0
+    walked_to: tuple[str, str, str, str] | None = None
     if pg.enabled():
         expired = await pg_repo.expire()
         watches = await pg_repo.pending(_walked_to, limit=limit, refused=refused)
-        _walked_to = pg_repo.key_of(watches[-1]) if len(watches) == limit else None
+        if len(watches) == limit:
+            walked_to = pg_repo.key_of(watches[-1])
     else:
         watches = await repo.pending_watches(limit=limit, refused=refused)
     watches = [w for w in watches if org_registry.takes_work(w.org, refused)]
     if not watches:
+        _walked_to = walked_to
         return NotifyResult(pending=0, expired=expired)
     delivered = emitted = unknown = 0
     groups: dict[tuple[str, str], list[CoverageWatch]] = {}
@@ -223,6 +252,8 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                     continue
                 delivered += 1
                 emitted += int(posted)
+    # Only now: a pass that failed before here reads the same page again.
+    _walked_to = walked_to
     return NotifyResult(
         pending=len(watches),
         delivered=delivered,

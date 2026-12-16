@@ -171,7 +171,8 @@ def test_the_jobs_step_runs_under_postgres_only_before_the_clickhouse_steps(
 
 
 def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
-    """Each transaction, fence, wait, erase and step mark of a `pg_cell_jobs.delete` run."""
+    """Each transaction, fence, wait, erase, watch delete and step mark of a
+    `pg_cell_jobs.delete` run."""
     done: list[Any] = []
 
     class _Conn:
@@ -196,6 +197,10 @@ def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
         done.append(("erase", scope))
         return 3
 
+    async def _watches(conn: Any, org: str, namespaces: list[str]) -> int:
+        done.append(("watches", namespaces))
+        return 1
+
     async def _mark(conn: Any, org: str) -> None:
         done.append("mark")
 
@@ -209,6 +214,7 @@ def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
     monkeypatch.setattr(jobs, "fence_user", _fence)
     monkeypatch.setattr(jobs, "fence_namespaces", _fence)
     monkeypatch.setattr(jobs, "erase_fenced", _erase)
+    monkeypatch.setattr(steps_pg, "_delete_coverage_watches", _watches)
     monkeypatch.setattr(steps_pg, "_mark_step", _mark)
     return done
 
@@ -219,7 +225,8 @@ def test_the_step_fences_waits_out_the_runs_then_erases_and_marks_itself(
     """The scope's quiet finished jobs go first, in batches of their own, so the fence locks
     only what is left. The fence commits before the wait, and the step is marked only in
     the transaction that erases: a run of the step after a crash between the two fences
-    and waits again."""
+    and waits again. A namespace's coverage watches go in that transaction too, so a
+    replay after a Postgres restore deletes them with the step."""
     fenced = jobs.Fenced(dropped=[UUID(int=1)], kept=[UUID(int=2)], leases=[12.5])
     done = _record(monkeypatch, fenced)
     assert asyncio.run(steps_pg.delete_pg_cell_jobs_by_user("o", "u1")) == 5
@@ -235,10 +242,16 @@ def test_the_step_fences_waits_out_the_runs_then_erases_and_marks_itself(
         "commit",
     ]
     done.clear()
-    assert asyncio.run(steps_pg.delete_pg_cell_jobs_by_namespace("o", ["b", "a", "b"])) == 5
+    assert asyncio.run(steps_pg.delete_pg_cell_jobs_by_namespace("o", ["b", "a", "b"])) == 6
     assert done[0] == ("finished", {"namespaces": ["a", "b"], "user_id": None})
     assert done[2] == ("fence", ["a", "b"])
-    assert done[6] == ("erase", {"namespaces": ["a", "b"], "user_id": None})
+    assert done[5:] == [
+        "begin",
+        ("erase", {"namespaces": ["a", "b"], "user_id": None}),
+        ("watches", ["a", "b"]),
+        "mark",
+        "commit",
+    ]
 
 
 def _job(deadline: float) -> jobs.Job:

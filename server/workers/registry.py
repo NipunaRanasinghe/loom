@@ -1323,7 +1323,7 @@ NOT_PICKS: dict[str, str] = {
         "deletes watches delivered 3 days ago"
     ),
     "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
-        "deletes watches still undelivered 30 days after they were made"
+        "deletes watches still undelivered 30 days after they were last watched"
     ),
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",

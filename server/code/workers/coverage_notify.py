@@ -6,7 +6,7 @@ namespace with one `code_index_state` read per pass, each checked with the
 gets one `code.coverage.ready` event on the watcher's inbox and the watch's
 delivered version (`server.code.app.watches`). Under the Postgres authority the
 pass reads the watches from the key the last pass reached, and first deletes those
-delivered 3 days ago or made 30 days ago and still undelivered. The supervisor
+delivered 3 days ago or last watched 30 days ago and still undelivered. The supervisor
 runs the pass in the lease-holding process only.
 """
 

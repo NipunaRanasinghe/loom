@@ -1,12 +1,12 @@
 """Coverage watches under the Postgres authority (`loom.code_coverage_watches`,
 server/code/store/pg_coverage_watches.py), on a database of the test's own (LOOM_PG_DSN):
-two racing watches of one key leave one row and answer it; unwatch deletes; the delivered
-mark lands once; the notify walk reads the undelivered watches by key from a cursor,
-leaving out refused and deleted orgs; a pass deletes the watches delivered over 3 days
-ago and the undelivered ones made over 30 days ago and keeps younger ones; the code
-index's purge deletes a namespace's watches; and the first boot's step copies the
-undelivered ClickHouse watches page by page, keeping a row Postgres holds already, and a
-later watch of a copied key answers that row."""
+two racing watches of one key leave one row and answer it; a watch again restarts an
+undelivered watch's 30 days; unwatch deletes; the delivered mark lands once; the notify
+walk reads the undelivered watches by key from a cursor, leaving out refused and deleted
+orgs; a pass deletes the watches delivered over 3 days ago and the undelivered ones last
+watched over 30 days ago and keeps younger ones; a namespace's erasure deletes its
+watches in `pg_cell_jobs.delete`; and the first boot's step copies the undelivered
+ClickHouse watches page by page, keeping a row Postgres holds already."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import pytest
 from server.code.app import watches_boot
 from server.code.store import coverage_watches, pg_coverage_watches
 from server.core import mode_steps, pg
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_pg
 from server.settings import settings
@@ -59,12 +60,30 @@ async def test_two_racing_watches_of_a_key_leave_one_row_and_answer_it(dsn: str)
         pg_coverage_watches.watch("o", "code-a", _sha(1), "bot", "user:bob"),
     )
 
-    assert first == second
+    assert pg_coverage_watches.key_of(first) == pg_coverage_watches.key_of(second)
+    assert first.created_by == second.created_by
     assert first.created_by in ("user:alice", "user:bob") and first.delivered_at is None
     assert first.created_at.tzinfo is None  # naive UTC, as a ClickHouse row reads
     assert await _keys() == [("o", "code-a", _sha(1), "bot")]
-    again = await pg_coverage_watches.watch("o", "code-a", _sha(1), "bot", "user:carol")
-    assert again == first
+
+
+async def test_a_watch_again_restarts_an_undelivered_watch_s_30_days(dsn: str) -> None:
+    """Watched again on day 29, a watch waits 30 days more and keeps its creator; a
+    delivered watch keeps its times."""
+    await pg_coverage_watches.watch("o", "code-a", _sha(1), "bot", "user:alice")
+    delivered = await pg_coverage_watches.watch("o", "code-a", _sha(2), "bot", "user:alice")
+    marked = await pg_coverage_watches.mark_delivered(delivered)
+    await pg.execute(
+        "UPDATE loom.code_coverage_watches SET created_at = now() - make_interval(days => 29)"
+    )
+
+    again = await pg_coverage_watches.watch("o", "code-a", _sha(1), "bot", "user:bob")
+    kept = await pg_coverage_watches.watch("o", "code-a", _sha(2), "bot", "user:bob")
+
+    assert again.created_by == "user:alice"
+    assert naive_utc_now() - again.created_at < timedelta(minutes=5)
+    assert kept.delivered_at == marked
+    assert naive_utc_now() - kept.created_at > timedelta(days=28)
 
 
 async def test_unwatch_deletes_and_the_delivered_mark_lands_once(dsn: str) -> None:
@@ -125,14 +144,16 @@ async def test_a_pass_deletes_watches_past_their_time_and_keeps_younger_ones(dsn
     assert await pg_coverage_watches.expire() == 0
 
 
-async def test_the_code_index_purge_deletes_the_namespace_s_watches(dsn: str) -> None:
+async def test_a_namespace_erasure_deletes_its_watches(dsn: str) -> None:
+    """The Postgres step `pg_cell_jobs.delete` deletes a namespace scope's watches; a
+    user's scope holds none."""
     for org, ns in (("o", "code-a"), ("o", "code-b"), ("o", "code-c"), ("p", "code-a")):
-        await pg_coverage_watches.watch(org, ns, _sha(1), "bot", "")
+        await pg_coverage_watches.watch(org, ns, _sha(1), "bot", "user:alice")
 
-    assert await steps_pg.delete_coverage_watches("o", ["code-a", "code-b"]) == 2
+    assert await steps_pg.delete_pg_cell_jobs_by_user("o", "user:alice") == 0
+    assert await steps_pg.delete_pg_cell_jobs_by_namespace("o", ["code-a", "code-b"]) == 2
 
     assert await _keys() == [("o", "code-c", _sha(1), "bot"), ("p", "code-a", _sha(1), "bot")]
-    assert await steps_pg.delete_coverage_watches("o\x00", "code-c") == 0
 
 
 async def test_the_first_boot_copies_the_undelivered_watches_once_page_by_page(
@@ -140,8 +161,7 @@ async def test_the_first_boot_copies_the_undelivered_watches_once_page_by_page(
 ) -> None:
     """The step's pages against a ClickHouse table of five watches, two a page: each
     cursor is JSON Postgres stores, a watch Postgres holds already stays as it is, a
-    watch of an unfinished erasure is left out, and the clear runs once. A later watch of
-    a copied key answers the copied row."""
+    watch of an unfinished erasure is left out, and the clear runs once."""
     made = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=1)
     rows = [
         {
@@ -170,13 +190,17 @@ async def test_the_first_boot_copies_the_undelivered_watches_once_page_by_page(
     monkeypatch.setattr(watches_boot, "_PAGE", 2)
     step = watches_boot.mode_step(None, Unfinished(namespaces=frozenset({("o", "code-c")})))
 
-    copied = await mode_steps.run_once(STEP, step.page, step.clear)
-    again = await mode_steps.run_once(STEP, step.page, step.clear)
+    copied = await mode_steps.run_once(STEP, step)
+    again = await mode_steps.run_once(STEP, step)
 
     assert (copied, again, clears) == (3, 0, [True])
-    assert [k[1] for k in await _keys()] == ["code-a", "code-b", "code-d", "code-e"]
-    kept = await pg_coverage_watches.watch("o", "code-b", _sha(1), "bot", "user:other")
-    assert kept == held
-    copy = await pg_coverage_watches.watch("o", "code-d", _sha(1), "bot", "user:other")
-    assert (copy.created_by, copy.created_at, copy.delivered_at) == ("user:code-d", made, None)
+    stored = {
+        r["namespace"]: (r["created_by"], to_naive_utc(r["created_at"]), r["delivered_at"])
+        for r in await pg.fetch(
+            "SELECT namespace, created_by, created_at, delivered_at FROM loom.code_coverage_watches"
+        )
+    }
+    assert sorted(stored) == ["code-a", "code-b", "code-d", "code-e"]
+    assert stored["code-b"] == ("user:kept", held.created_at, None)
+    assert stored["code-d"] == ("user:code-d", made, None)
     assert await mode_steps.open_steps([STEP]) == []

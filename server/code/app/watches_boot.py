@@ -32,7 +32,8 @@ _PAGE = 1000  # not a setting: a one-time copy's page
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     since = naive_utc_now() - timedelta(days=pg_coverage_watches.UNDELIVERED_DAYS)
 
-    async def page(after: Any) -> mode_steps.Page:
+    async def page(cursor: list[str] | None) -> mode_steps.Page:
+        after = None if cursor is None else mode_steps.key_of(cursor)
         rows = await coverage_watches.undelivered_watches(after, _PAGE, since=since, ch=ch)
         # A watch names no user: only an org's or a namespace's scope reaches it.
         kept = [r for r in rows if not unfinished.covers(r["org"], r["namespace"], "-")]
@@ -47,9 +48,10 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             return await pg_coverage_watches.copy(conn, copied)
 
         # A short page is the last: nothing past it is left to read.
-        last = rows[-1] if len(rows) == _PAGE else None
-        key = None if last is None else [str(last[c]) for c in pg_coverage_watches.KEY]
-        return mode_steps.Page(insert, key)
+        if len(rows) < _PAGE:
+            return mode_steps.Page(insert, None)
+        key = [str(rows[-1][c]) for c in pg_coverage_watches.KEY]
+        return mode_steps.Page(insert, mode_steps.cursor(key))
 
     async def clear() -> None:
         await coverage_watches.clear_watches(ch=ch)

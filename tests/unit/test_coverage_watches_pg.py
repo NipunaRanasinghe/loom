@@ -1,13 +1,13 @@
 """Coverage watches under the Postgres authority (`server/code/store/pg_coverage_watches.py`):
 the first boot's step copies the undelivered ClickHouse watches of the last 30 days a page
 at a time, leaves out an unfinished erasure's scope and what Postgres cannot store, then
-empties the table; the code index's purge, the org deletion and the classifications
-reach the Postgres table. The ClickHouse authority keeps its statements."""
+empties the table; the org deletion and the classifications reach the Postgres table,
+and the code index's purge leaves it to the Postgres step `pg_cell_jobs.delete`. The
+ClickHouse authority keeps its statements."""
 
 from __future__ import annotations
 
 import asyncio
-import importlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -95,7 +95,7 @@ def test_the_step_copies_the_undelivered_watches_page_by_page(
 
     before = datetime.now(UTC).replace(tzinfo=None)
     asyncio.run(walk())
-    assert reads == [None, ["o", "code-a", rows[2]["commit_sha"], "bot"]]
+    assert reads == [None, ("o", "code-a", rows[2]["commit_sha"], "bot")]
     assert [r["commit_sha"] for r in copied] == [rows[0]["commit_sha"], rows[4]["commit_sha"]]
     assert cleared == [True]
     assert sinces[0] == sinces[1]
@@ -105,8 +105,7 @@ def test_the_step_copies_the_undelivered_watches_page_by_page(
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_step_reads_only_live_undelivered_watches_and_its_clear_empties_the_table() -> None:
     """Each watch's newest version decides: a delivered, an unwatched or an old watch is
-    not read, and one delivered then watched anew is not either until a newer version
-    says so."""
+    not read."""
 
     def insert(i: int, ns: str, delivered: str, deleted: int, version: int, made: str) -> str:
         return (
@@ -161,8 +160,17 @@ def test_the_step_reads_only_live_undelivered_watches_and_its_clear_empties_the_
         assert left == [{"n": 0}]
 
 
-def test_the_boot_names_the_watches_step() -> None:
-    assert importlib.import_module(boot.MODE_STEPS[STEP]) is watches_boot
+def test_the_boot_names_the_watches_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    def mode_step(ch: Any, left_out: Unfinished) -> Any:
+        seen.append((ch, left_out))
+        return "step"
+
+    monkeypatch.setattr(watches_boot, "mode_step", mode_step)
+    ch, left_out = object(), Unfinished()
+    assert boot.MODE_STEPS[STEP](ch, left_out) == "step"
+    assert seen == [(ch, left_out)]
 
 
 def test_the_erasure_org_deletion_and_mover_reach_postgres_watches() -> None:
@@ -174,24 +182,20 @@ def test_the_erasure_org_deletion_and_mover_reach_postgres_watches() -> None:
     assert "server.code.store.pg_coverage_watches.pending" in picks.reads
 
 
-@pytest.mark.parametrize("postgres", [True, False])
-def test_the_code_index_purge_deletes_the_namespace_s_watches_under_postgres_alone(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
+def test_the_code_index_purge_sends_no_postgres_statement(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A ClickHouse step: the namespace's watches are the Postgres step's to delete."""
+
     async def purge(org: str, namespace: Any, **_: Any) -> int:
         return 7
 
-    deleted: list[tuple[str, Any]] = []
+    async def postgres(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a Postgres statement in code_index.purge")
 
-    async def delete_watches(org: str, namespace: Any) -> int:
-        deleted.append((org, namespace))
-        return 2
-
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_memory, "purge_code_index_by_namespace", purge)
-    monkeypatch.setattr(steps_pg, "delete_coverage_watches", delete_watches)
+    for name in ("fetch", "fetchval", "fetchrow", "execute"):
+        monkeypatch.setattr(pg, name, postgres)
 
-    removed = asyncio.run(saga_steps._step_purge_code_index_by_ns("o", ["code-a", "code-b"]))
-
-    assert removed == (9 if postgres else 7)
-    assert deleted == ([("o", ["code-a", "code-b"])] if postgres else [])
+    assert asyncio.run(saga_steps._step_purge_code_index_by_ns("o", ["code-a"])) == 7

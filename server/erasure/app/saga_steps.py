@@ -108,21 +108,15 @@ async def _step_verify_residue(
 
 async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
-    loom.code_* table keyed by (org, namespace), and under the Postgres authority its
-    coverage watches — leaves with the namespace, once no work begun before the erasure
-    was recorded may still write it."""
-    from server.core import pg
-
+    loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
+    work begun before the erasure was recorded may still write it."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
-    removed = await memory_steps.purge_code_index_by_namespace(
+    return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
         code_tables=code_tables_keyed_by_namespace,
         refresh_views=refresh_code_views,
     )
-    if pg.enabled():
-        removed += await pg_steps.delete_coverage_watches(org, namespace)
-    return removed
 
 
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer

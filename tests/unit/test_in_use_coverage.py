@@ -153,8 +153,8 @@ PG_EXEMPT: dict[str, str] = {
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.code_coverage_watches": (
-        "an inbox's wait for a commit of the name's code index; no content, and the code "
-        "index's purge deletes it"
+        "an inbox's wait for a commit of the name's code index; no content, and the "
+        "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
     ),
 }
 

@@ -130,9 +130,9 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.coverage.watch" \
 - `code.coverage.unwatch` (same fields) drops a pending watch; `removed: false` means
   none was live.
 - Under the Postgres storage authority a watch still undelivered 30 days after it was
-  made ends, since no tier will cover its commit by then; watch it again to keep
-  waiting. A delivered watch is kept 3 days, and a later watch of the same commit and
-  inbox posts nothing again either way.
+  last watched ends, since no tier will cover its commit by then; watching it again
+  starts the 30 days over. A delivered watch is kept 3 days. Once a commit's ready
+  event is posted, watching the same commit and inbox again does not post a second one.
 
 The Python SDK has `agent.code.coverage_watch(commit, inbox, namespace=…)` and
 `agent.code.coverage_unwatch(...)`. The inbox is described in

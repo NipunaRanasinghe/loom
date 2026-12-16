@@ -5,26 +5,27 @@ A watch is one upsert that answers the row its key holds (`watch`), an unwatch d
 (`unwatch`), and a delivery marks it once (`mark_delivered`). The notify pass walks the
 undelivered watches by key from the key it read last (`pending`) and first deletes, in
 bounded batches, the watches delivered more than 3 days ago and those undelivered 30 days
-after they were made (`expire`). The erasure of a code namespace deletes its watches
-(`code_index.purge`). The first boot under the Postgres authority copies the undelivered
-ClickHouse watches (`copy`, `server/code/app/watches_boot.py`); from then on ClickHouse's
-table is not read.
+after they were last watched (`expire`). A namespace's erasure deletes its watches in the
+Postgres step `pg_cell_jobs.delete`. The first boot under the Postgres authority copies
+the undelivered ClickHouse watches (`copy`, `server/code/app/watches_boot.py`); from then
+on ClickHouse's table is not read.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.coverage_watch import CoverageWatch
 from server.core import org_registry, pg
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 
 # A delivered watch is kept this long: a later watch of its key answers it as delivered.
 DELIVERED_DAYS = 3  # not a setting: a watch of the same key after it posts nothing anyway
-# An undelivered watch ends this long after it was made: far past any index lag, so its
-# commit is one no tier will cover, and a watcher that still wants it watches again.
+# An undelivered watch ends this long after it was last watched: far past any index lag,
+# so its commit is one no tier will cover, and a watcher that still wants it watches again.
 UNDELIVERED_DAYS = 30  # not a setting: what a watch waits for, not a retention choice
 _BATCH = 1000  # not a setting: rows a retention statement deletes
 
@@ -32,12 +33,13 @@ KEY = ("org", "namespace", "commit_sha", "inbox")
 _COLUMNS = "org, namespace, commit_sha, inbox, created_by, created_at, delivered_at"
 _KEY_MATCH = "org = $1 AND namespace = $2 AND commit_sha = $3 AND inbox = $4"
 
-# A second watch of a key answers the row the first made; the no-op update makes the
-# statement return it.
+# A second watch of a key answers the row the first made, and an undelivered one starts
+# its 30 days again.
 _WATCH = (
     "INSERT INTO loom.code_coverage_watches AS w (org, namespace, commit_sha, inbox, "
     "created_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (org, namespace, commit_sha, inbox) "
-    f"DO UPDATE SET created_by = w.created_by RETURNING {_COLUMNS}"
+    "DO UPDATE SET created_at = CASE WHEN w.delivered_at IS NULL THEN now() "
+    f"ELSE w.created_at END RETURNING {_COLUMNS}"
 )
 _UNWATCH = f"DELETE FROM loom.code_coverage_watches WHERE {_KEY_MATCH} RETURNING 1"
 _DELIVERED = (
@@ -66,11 +68,6 @@ _EXPIRE_UNDELIVERED = (
 )
 
 
-def _naive(at: datetime) -> datetime:
-    """A time as the ClickHouse row reads it: naive UTC."""
-    return at.astimezone(UTC).replace(tzinfo=None)
-
-
 def _watch(row: Any) -> CoverageWatch:
     return CoverageWatch(
         org=row["org"],
@@ -78,8 +75,8 @@ def _watch(row: Any) -> CoverageWatch:
         commit_sha=row["commit_sha"],
         inbox=row["inbox"],
         created_by=row["created_by"],
-        created_at=_naive(row["created_at"]),
-        delivered_at=None if row["delivered_at"] is None else _naive(row["delivered_at"]),
+        created_at=to_naive_utc(row["created_at"]),
+        delivered_at=to_naive_utc(row["delivered_at"]),
         is_deleted=0,
         version=0,
     )
@@ -92,8 +89,8 @@ def key_of(watch: CoverageWatch) -> tuple[str, str, str, str]:
 async def watch(
     org: str, namespace: str, commit_sha: str, inbox: str, created_by: str
 ) -> CoverageWatch:
-    """The watch of the key, made now unless one is there; a racing second watch answers
-    the row the first made."""
+    """The watch of the key, made now unless one is there; a second watch, racing or
+    later, answers the row the first made, and restarts an undelivered one's 30 days."""
     named = [org, namespace, commit_sha, inbox, created_by]
     if pg.unstorable(named):
         raise ValidationError("the watch's inbox or its creator holds a NUL or a lone surrogate")
@@ -111,8 +108,8 @@ async def unwatch(org: str, namespace: str, commit_sha: str, inbox: str) -> bool
 async def mark_delivered(watch: CoverageWatch) -> datetime | None:
     """Mark the watch delivered now; when, or None when it was delivered already or is
     gone."""
-    at = await pg.fetchval(_DELIVERED, *key_of(watch))
-    return None if at is None else _naive(at)
+    at: datetime | None = await pg.fetchval(_DELIVERED, *key_of(watch))
+    return to_naive_utc(at)
 
 
 async def pending(
@@ -135,8 +132,8 @@ async def pending(
 
 
 async def expire() -> int:
-    """Delete the watches delivered more than 3 days ago and the undelivered ones made
-    more than 30 days ago, a batch at a time until a batch is short; how many."""
+    """Delete the watches delivered more than 3 days ago and the undelivered ones last
+    watched more than 30 days ago, a batch at a time until a batch is short; how many."""
     gone = 0
     for sql in (_EXPIRE_DELIVERED, _EXPIRE_UNDELIVERED):
         while True:
@@ -160,7 +157,6 @@ async def copy(conn: Any, rows: Sequence[dict[str, Any]]) -> int:
     if not rows:
         return 0
     columns: list[list[Any]] = [[str(r[c]) for r in rows] for c in (*KEY, "created_by")]
-    created = [r["created_at"] for r in rows]
-    columns.append([at.replace(tzinfo=UTC) if at.tzinfo is None else at for at in created])
+    columns.append([as_aware_utc(r["created_at"]) for r in rows])
     status = await conn.execute(_COPY, *columns)
     return int(str(status).split()[-1])

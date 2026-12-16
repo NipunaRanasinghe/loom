@@ -1,10 +1,11 @@
 -- Under the Postgres authority, one row per coverage watch
--- (server/code/store/pg_coverage_watches.py): a task inbox waiting for every index tier
--- of a code namespace to cover a commit, with loom.code_coverage_watches' columns but its
+-- (server/code/store/pg_coverage_watches.py): a task inbox waiting for every index tier of
+-- a code namespace to cover a commit, with loom.code_coverage_watches' columns but its
 -- version and deletion flag. A watch is upserted and read by its key, unwatched by a
 -- delete, and marked delivered once. Each notify pass deletes the watches delivered more
--- than 3 days ago and those still undelivered 30 days after they were made. The first
--- boot under the Postgres authority copies the ClickHouse watches still undelivered
+-- than 3 days ago and those still undelivered 30 days after they were last watched
+-- (`created_at`, which a watch of an undelivered key sets again). The first boot under the
+-- Postgres authority copies the ClickHouse watches still undelivered
 -- (`server/code/app/watches_boot.py`).
 CREATE TABLE IF NOT EXISTS loom.code_coverage_watches (
     org text COLLATE "C" NOT NULL,
