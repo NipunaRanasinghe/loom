@@ -25,34 +25,12 @@ from server.core import pg
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.rmt_carry import register
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.store import pg_shared
+from server.memory.store.rows import SHARED_PERSISTED_COLS
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
-
-# Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
-# column list from the row, and FINAL serves the DDL default of a column the
-# newest version omits over the value the promotion wrote.
-SHARED_PERSISTED_COLS: tuple[str, ...] = (
-    "org",
-    "namespace",
-    "memory_key",
-    "value",
-    "memory_type",
-    "confidence",
-    "promoted_from",
-    "promotion_event",
-    "promoted_from_candidate_id",
-    "promoted_by",
-    "rationale",
-    "promoted_at",
-    "reversible_until",
-    "superseded_by",
-    "tombstoned_at",
-    "version",
-)
-register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)
 
 
 async def insert_shared_row(
@@ -174,10 +152,8 @@ async def repair_shared_embeddings(
     under the job's lease: an erasure, a redaction or a demote that commits after it scrubs
     the job and waits the lease out before it deletes or retires the vectors. No ClickHouse
     statement runs while the transaction is open."""
-    from server.core import pg
     from server.core.hashing import sha256_value
     from server.memory.domain.trust import verification_state
-    from server.memory.store import pg_shared
     from server.memory.store.refusals import source_publication
     from server.settings import settings
 
@@ -221,15 +197,8 @@ async def repair_shared_embeddings(
     return written
 
 
-# What `guidance_heads` reads of each row.
-_GUIDANCE_COLUMNS = (
-    "namespace",
-    "memory_key",
-    "value",
-    "version",
-    "superseded_by",
-    "tombstoned_at",
-)
+# What `guidance_heads` reads of each row beside its key.
+_GUIDANCE_COLUMNS = ("value", "version", "superseded_by", "tombstoned_at")
 
 
 async def guidance_heads(
@@ -240,15 +209,16 @@ async def guidance_heads(
     if not keys:
         return {}
     if pg.enabled():
-        from server.memory.store import pg_shared
-
         heads = await pg_shared.head_rows(org, keys)
-        rows = [{c: row.get(c) for c in _GUIDANCE_COLUMNS} for row in heads.values()]
+        rows = [
+            {"namespace": ns, "memory_key": key, **{c: row.get(c) for c in _GUIDANCE_COLUMNS}}
+            for (ns, key), row in heads.items()
+        ]
     else:
         rows = await query_all_sliced(
             _default_client(),
             f"""
-            SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
+            SELECT namespace, memory_key, {", ".join(_GUIDANCE_COLUMNS)}
             FROM loom.shared FINAL
             PREWHERE org = {{org:String}}
               AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
@@ -286,8 +256,6 @@ async def fetch_shared(
     candidate by FK lookup instead of a time-window match.
     """
     if pg.enabled():
-        from server.memory.store import pg_shared
-
         head = await pg_shared.read_head(org, namespace, memory_key)
         return None if head is None else head.row
     ch = ch or _default_client()
@@ -360,8 +328,6 @@ async def definition_rows(
     `ceiling`, read strongly. Past the first `ceiling` the value is ''. Under the Postgres
     authority from the heads."""
     if pg.enabled():
-        from server.memory.store import pg_shared
-
         return await pg_shared.definition_rows(org, namespace, ceiling)
     ch = ch or _default_client()
     return await ch.query_all(
@@ -395,7 +361,13 @@ async def definition_rows(
 
 
 async def shared_definitions(
-    org: str, namespace: str, limit: int, *, strong: bool = True, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    limit: int,
+    *,
+    strong: bool = True,
+    ch: _CHClient | None = None,
+    conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The live shared definitions' keys with the `term` and `aliases` their values hold and
     their `promoted_from`, `promoted_at` and `promotion_event`, the most recently promoted
@@ -404,11 +376,11 @@ async def shared_definitions(
 
     A term that is not a string reads as '', aliases that are not an array as [], and an
     alias that is not a string as its JSON text. Under the Postgres authority from the
-    heads."""
+    heads, on `conn` (a promotion's transaction) when given; there a head whose names
+    Postgres cannot take out of its value, such as a sealed one, leaves the store whole
+    (`pg_shared.definitions`)."""
     if pg.enabled():
-        from server.memory.store import pg_shared
-
-        return await pg_shared.definitions(org, namespace, limit)
+        return await pg_shared.definitions(org, namespace, limit, conn=conn)
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -442,8 +414,6 @@ async def shared_values(
     if not keys:
         return {}
     if pg.enabled():
-        from server.memory.store import pg_shared
-
         heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
         return {
             key: (str(row["value"]), int(row["version"]))

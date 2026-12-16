@@ -319,17 +319,17 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy is in
-    loom.shared, which no client read reaches by key. memory.get reads the addressed
-    namespace as the caller's agent, user '-' and session '-' unless the call names others,
-    and its first read is of that identity (`handlers._point_lookup`); its fallback reads
-    the newest row of the key, which one key's other writers and sessions can hold. So the
-    call names the row's namespace, its agent, and its user and session where they are not
-    '-'. The namespace is named even when it is the addressed one: the client that follows
-    the call (an MCP tool, a hook) fills a missing one with its own default, which need not
-    be the namespace the search addressed. Every MCP toolset lists `agent`, `user_id` and
-    `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
-    what the call names."""
+    """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy no
+    client read reaches by key. memory.get reads the addressed namespace as the caller's
+    agent, user '-' and session '-' unless the call names others, and its first read is of
+    that identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    which one key's other writers and sessions can hold. So the call names the row's
+    namespace, its agent, and its user and session where they are not '-'. The namespace is
+    named even when it is the addressed one: the client that follows the call (an MCP tool,
+    a hook) fills a missing one with its own default, which need not be the namespace the
+    search addressed. Every MCP toolset lists `agent`, `user_id` and `session_id` on
+    `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass what the call
+    names."""
     if is_shared_row(h):
         return ""
     who = getattr(h, "_row_identity", None)
@@ -362,7 +362,7 @@ def _call_value(value: str) -> str:
 
 @dataclass(frozen=True)
 class _Copy:
-    """A shared row's copy in loom.shared, as a body read returned it."""
+    """A shared row's copy, as a body read returned it (`shared_repo.shared_values`)."""
 
     namespace: str
     text: str
@@ -378,23 +378,24 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
-    """bodies="unit", and "source" before its passages: replace each hit's clip with the STORED
-    VALUE, in the order the hits are served (`kinds_first` included), until `body_budget_tokens`
-    (len/4) is spent; hits past the budget keep the clip, get body_truncated=True and a `next`
-    naming the memory.get that reads that row (`_get_call`). A row of loom.memory is read under
-    the identity its hit names. A shared row is read from its copy in loom.shared by key, since
-    a read of its key in loom.memory answers with another row; a governed hit carries its whole
-    value already. Past the budget a shared row keeps its clip (a governed one is cut to it),
-    and its `next` names no memory.get, which reads no copy (`_spend_bodies` says what it
-    names). A record (a row of loom.memory_records) keeps the text its leg read from its own
-    row, as a chunk / summary / code hit keeps its excerpt. A hit no read answers for keeps its
-    excerpt, marked body_truncated when it is as long as the write-time clip; so does a shared
-    copy whose text reads as high, judged by its text alone, which still takes its room in the
-    budget. One bulk read per distinct (namespace, identity), and one per namespace of shared
-    rows. Fail-open: a read error leaves each hit its clip, marked as one no read returned. A
-    pass merged into its parent (the iterative retry) reads none: the parent reads every row it
-    serves, and spends its budget on them in its own order. Returns (bodies_returned,
-    bodies_elided, tokens_returned)."""
+    """bodies="unit", and "source" before its passages: replace each hit's clip with the
+    STORED VALUE, in the order the hits are served (`kinds_first` included), until
+    `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
+    body_truncated=True and a `next` naming the memory.get that reads that row
+    (`_get_call`). A row of loom.memory is read under the identity its hit names. A shared
+    row is read from its copy by key (loom.shared, or the shared head under the Postgres
+    authority), since a read of its key in loom.memory answers with another row; a governed
+    hit carries its whole value already. Past the budget a shared row keeps its clip (a
+    governed one is cut to it), and its `next` names no memory.get, which reads no copy
+    (`_spend_bodies` says what it names). A record (a row of loom.memory_records) keeps the
+    text its leg read from its own row, as a chunk / summary / code hit keeps its excerpt. A
+    hit no read answers for keeps its excerpt, marked body_truncated when it is as long as
+    the write-time clip; so does a shared copy whose text reads as high, judged by its text
+    alone, which still takes its room in the budget. One bulk read per distinct (namespace,
+    identity), and one per namespace of shared rows. Fail-open: a read error leaves each hit
+    its clip, marked as one no read returned. A pass merged into its parent (the iterative
+    retry) reads none: the parent reads every row it serves, and spends its budget on them
+    in its own order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
         or not hits

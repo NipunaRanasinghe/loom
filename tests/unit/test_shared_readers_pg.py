@@ -29,7 +29,7 @@ from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.store import pg_shared
 from server.memory.store import shared as shared_repo
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import SHARED_PERSISTED_COLS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
@@ -101,13 +101,26 @@ class Heads:
     def _live(self, key: tuple[str, str, str]) -> bool:
         return key in self.heads and self.heads[key]["tombstoned_at"] is None
 
+    def _definitions(self, args: tuple[Any, ...]) -> list[dict[str, Any]]:
+        org, ns, start, end, memory_type = args
+        return [
+            row
+            for (o, n, k), row in self.heads.items()
+            if (o, n) == (org, ns) and start <= k < end and self._live((o, n, k))
+            if row["memory_type"] == memory_type
+        ]
+
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
         if sql == pg_shared._ROWS:
             org, nss, keys = args
             return [
-                {"namespace": ns, "memory_key": k, "row": self.heads[(org, ns, k)]}
-                | {"content_key": None}
+                {
+                    "namespace": ns,
+                    "memory_key": k,
+                    "row": self.heads[(org, ns, k)],
+                    "content_key": None,
+                }
                 for ns, k in zip(nss, keys, strict=True)
                 if (org, ns, k) in self.heads
             ]
@@ -115,13 +128,24 @@ class Heads:
             org, ns, keys = args
             return [{"memory_key": k} for k in keys if self._live((org, ns, k))]
         if sql == pg_shared._DEFINITIONS:
-            org, ns, start, end, _ = args
+            return [{"row": row, "content_key": None} for row in self._definitions(args)]
+        if sql == pg_shared._DEFINITION_NAMES:
+            # A plain row's names alone, as the statement takes them out of its value.
             return [
-                {"row": row, "content_key": None}
-                for (o, n, k), row in self.heads.items()
-                if (o, n) == (org, ns) and start <= k < end
+                {
+                    "memory_key": row["memory_key"],
+                    "promoted_from": row["promoted_from"],
+                    "promoted_at": row["promoted_at"],
+                    "promotion_event": row["promotion_event"],
+                    "names": {k: json.loads(row["value"]).get(k) for k in ("term", "aliases")},
+                    "row": None,
+                    "content_key": None,
+                }
+                for row in self._definitions(args)
             ]
-        return []  # the export's count
+        if sql.startswith("SELECT org, namespace, count(*) AS n FROM "):
+            return []  # the export's count
+        raise AssertionError(f"an unexpected Postgres read: {sql}")
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.statements.append((sql, args))
@@ -213,6 +237,9 @@ async def test_the_term_leg_names_definitions_from_the_heads(
     named = await term_leg.named_definitions("o", "n", "annual revenue")
     assert [d.memory_key for d in named.definitions] == ["definition/arr"]
     assert named.definitions[0].version == 3
+    # The listing reads the definitions' names, never their whole rows.
+    sent = [sql for sql, _ in heads.statements]
+    assert pg_shared._DEFINITION_NAMES in sent and pg_shared._DEFINITIONS not in sent
 
 
 async def test_the_definitions_list_reads_the_heads_with_their_count(

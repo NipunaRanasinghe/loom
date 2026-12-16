@@ -24,8 +24,7 @@ from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.memory.domain.content_keys import SEALED, seal_row
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_shared
-from server.memory.store.rows import version_over
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import SHARED_PERSISTED_COLS, version_over
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -499,13 +498,53 @@ async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> N
 
     term = DEFINITION_KEY_PREFIX + "term"
     retired = DEFINITION_KEY_PREFIX + "retired"
+    sealed = DEFINITION_KEY_PREFIX + "sealed"
+    nan = DEFINITION_KEY_PREFIX + "nan"
+    body = "x" * 10_000
     await _head(
-        "n", term, 3, {}, memory_type="definition", value='{"term": "T", "aliases": ["t", 1]}'
+        "n",
+        term,
+        3,
+        {},
+        memory_type="definition",
+        value=f'{{"term": "T", "aliases": ["t", 1], "body": "{body}"}}',
     )
     await _head("n", retired, 3, {}, memory_type="definition", tombstoned_at=PROMOTED)
     await _head("n", "plain", 3, {}, value='{"term": "T"}')
+    await _head(
+        "n",
+        sealed,
+        3,
+        {},
+        content_key=b"k" * 32,
+        memory_type="definition",
+        value='{"term": "S"}',
+        promoted_at=PROMOTED - timedelta(days=1),
+    )
+    # JSON that Postgres refuses and `json.loads` reads.
+    await _head(
+        "n",
+        nan,
+        3,
+        {},
+        memory_type="definition",
+        value='{"term": "N", "aliases": ["\\u0000"], "x": NaN}',
+        promoted_at=PROMOTED - timedelta(days=2),
+    )
     found = await pg_shared.definitions("o", "n", 10)
-    assert [(d["memory_key"], d["term"], d["aliases"]) for d in found] == [(term, "T", ["t", "1"])]
+    assert [(d["memory_key"], d["term"], d["aliases"]) for d in found] == [
+        (term, "T", ["t", "1"]),
+        (sealed, "S", []),
+        (nan, "N", ["\x00"]),
+    ]
+    assert found[0]["promoted_at"] == PROMOTED
+    assert len(await pg_shared.definitions("o", "n", 1)) == 1
+    # A plain value's names alone leave the store; the sealed row and the one Postgres
+    # cannot read come whole.
+    rows = await pg.fetch(pg_shared._DEFINITION_NAMES, *pg_shared._definition_args("o", "n"))
+    whole = {r["memory_key"] for r in rows if r["row"] is not None}
+    assert whole == {sealed, nan}
+    assert body not in str([r["names"] for r in rows])
 
 
 # -- the readers ------------------------------------------------------------------------------
@@ -527,7 +566,7 @@ async def test_the_readers_by_key_read_one_orgs_heads_a_sealed_one_opened(dsn: s
     assert await pg_shared.live_keys("o", "n", ["live", "demoted", "never", "k\x00"]) == {"live"}
     # The export counts the live heads it leaves behind.
     counted = await instance_export._pg_counts(
-        *instance_export._PG_LEFT_BEHIND["shared"], ["o"], None
+        instance_export._PG_LEFT_BEHIND["shared"], ["o"], None
     )
     assert sorted((r["namespace"], r["n"]) for r in counted) == [("m", 1), ("n", 1)]
 

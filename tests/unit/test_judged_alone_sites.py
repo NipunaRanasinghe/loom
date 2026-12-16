@@ -66,10 +66,6 @@ DEFINITION_ONLY: dict[str, tuple[int, str]] = {
         2,
         "the promoted definitions of the shared layer, read by their term and aliases",
     ),
-    "server/memory/store/pg_shared.py": (
-        1,
-        "the promoted definitions of the shared heads, read by their term and aliases",
-    ),
     "server/memory/store/past_time.py": (
         1,
         "the shared definitions a read at a record bound serves",

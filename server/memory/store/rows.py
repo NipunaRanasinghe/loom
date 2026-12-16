@@ -916,6 +916,29 @@ def build_entity_summary_row(**overrides: Any) -> dict[str, Any]:
     return row
 
 
+# Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
+# column list from the row, and FINAL serves the DDL default of a column the
+# newest version omits over the value the promotion wrote.
+SHARED_PERSISTED_COLS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "memory_key",
+    "value",
+    "memory_type",
+    "confidence",
+    "promoted_from",
+    "promotion_event",
+    "promoted_from_candidate_id",
+    "promoted_by",
+    "rationale",
+    "promoted_at",
+    "reversible_until",
+    "superseded_by",
+    "tombstoned_at",
+    "version",
+)
+
+
 def parse_memory_value(raw: Any) -> Any:
     """Parse a stored memory ``value``.
 
@@ -1164,3 +1187,4 @@ register(
     key=(*_KEY_PREFIX, "entity", "embedding_model"),
     columns=ENTITY_SUMMARY_PERSISTED_COLS,
 )
+register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)

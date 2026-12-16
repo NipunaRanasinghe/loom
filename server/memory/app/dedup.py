@@ -157,7 +157,7 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     from server.observability.otel import traced
 
     with traced(
-        "ch.query.memory.lineage",
+        "memory.lineage.read",
         memory_key=input.memory_key,
         scope=input.scope,
     ):

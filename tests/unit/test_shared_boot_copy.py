@@ -16,7 +16,7 @@ from server.core.hashing import served_row_value, sha256_value
 from server.erasure.domain.scopes import Unfinished
 from server.memory.app import shared_boot
 from server.memory.store import pg_shared
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import SHARED_PERSISTED_COLS
 
 WHEN = datetime(2026, 1, 1)
 

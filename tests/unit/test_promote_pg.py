@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core import jobs, pg, pg_lease
+from server.core import ch, jobs, pg, pg_lease
 from server.core.ch import statement_timeout
 from server.core.hashing import sha256_value
 from server.memory.api.models_lifecycle import MemoryDemoteInput
@@ -24,6 +24,7 @@ from server.memory.store import pg_shared, refusals
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow, next_version
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 
 HEAD = UUID("00000000-0000-0000-0000-0000000000aa")
 SOURCE = "00000000-0000-0000-0000-0000000000bb"
@@ -201,19 +202,15 @@ async def test_the_definition_check_reads_loom_shared_on_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    read: list[str] = []
-
-    async def from_clickhouse(*_a: Any) -> list[dict[str, Any]]:
-        read.append("loom.shared")
-        return []
 
     async def from_heads(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
         raise AssertionError("no Postgres read on ClickHouse")
 
-    monkeypatch.setattr(shared_repo, "shared_definitions", from_clickhouse)
+    recording = RecordingCH().on("FROM loom.shared FINAL", [])
+    monkeypatch.setattr(ch, "_ch", recording)
     monkeypatch.setattr(pg_shared, "definitions", from_heads)
     await promote._check_shared_definitions("o", "ns", {"term"}, "definition/term")
-    assert read == ["loom.shared"]
+    assert len(recording.calls) == 1
 
 
 # -- demote --------------------------------------------------------------------------------

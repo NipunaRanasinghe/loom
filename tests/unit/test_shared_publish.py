@@ -22,7 +22,7 @@ from server.core.ch_writes import mirrored_insert_settings
 from server.core.errors import ValidationError
 from server.memory.app import shared_publish
 from server.memory.store import pg_shared, vector_index
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import SHARED_PERSISTED_COLS
 from server.workers import pg_publish_jobs
 from tests.unit import clickhouse_local
 
