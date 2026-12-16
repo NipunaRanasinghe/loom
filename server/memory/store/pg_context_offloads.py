@@ -1,7 +1,8 @@
 """Context offload heads under the Postgres authority: `loom.context_offloads`, one per
 (org, namespace, blob_key), holding the offload's metadata and where its bytes are
-(docs/architecture/storage-layout.md, "Context offloads"). Every statement on the table is
-here, and the deletes of the bytes that go with a head.
+(docs/architecture/storage-layout.md, "Context offloads"). The offload's own statements on
+the table are here; the erasure's are in server/erasure/store (`steps_pg`, `org_scope`),
+which cannot import this module.
 
 A head's `location` is an object in the document bucket (`s3://<bucket>/<key>`, the key
 ending in the head's `write_id`) or a ClickHouse `loom.context_blobs` row (`ch:<key>`),
@@ -13,7 +14,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import astuple, dataclass, fields
 from datetime import datetime
 from typing import Any
@@ -27,7 +28,9 @@ CH_KEY_PREFIX = "#offload/"
 
 
 @dataclass(frozen=True)
-class Head:
+class Offload:
+    """What a write of an offload sets: all of its head but where its bytes are."""
+
     org: str
     namespace: str
     blob_key: str
@@ -41,6 +44,12 @@ class Head:
     content_bytes: int
     created_at: datetime
     expires_at: datetime
+
+
+@dataclass(frozen=True)
+class Head(Offload):
+    """A key's head: the write's fields and the bytes they name."""
+
     write_id: uuid.UUID
     location: str
     # The expiry of a `ch:` location's row; None for an object, which has no TTL.
@@ -73,24 +82,25 @@ async def read(org: str, namespace: str, blob_key: str) -> Head | None:
     return None if row is None else _head(row)
 
 
-async def refresh(read_head: Head, written: Head) -> bool:
-    """A repeat of the content `read_head` holds: its expiry, summary, writer and time take
-    `written`'s, unless the head has moved to another write or expired since it was read.
+async def refresh(held: Head, new: Offload) -> bool:
+    """A repeat of the content `held` holds: its expiry, summary, type, writer and time take
+    `new`'s, unless the head has moved to another write or expired since it was read.
     Whether it did."""
     status = await pg.execute(
-        "UPDATE loom.context_offloads SET expires_at = $5, summary = $6, agent = $7, "
-        f"session_id = $8, run_id = $9, created_at = $10 WHERE {_KEY} AND write_id = $4 "
-        "AND expires_at > now()",
-        read_head.org,
-        read_head.namespace,
-        read_head.blob_key,
-        read_head.write_id,
-        written.expires_at,
-        written.summary,
-        written.agent,
-        written.session_id,
-        written.run_id,
-        written.created_at,
+        "UPDATE loom.context_offloads SET expires_at = $5, summary = $6, content_type = $7, "
+        f"agent = $8, session_id = $9, run_id = $10, created_at = $11 WHERE {_KEY} "
+        "AND write_id = $4 AND expires_at > now()",
+        held.org,
+        held.namespace,
+        held.blob_key,
+        held.write_id,
+        new.expires_at,
+        new.summary,
+        new.content_type,
+        new.agent,
+        new.session_id,
+        new.run_id,
+        new.created_at,
     )
     return status == "UPDATE 1"
 
@@ -179,9 +189,12 @@ async def expired_age(after: datetime | None = None) -> float:
     return float(age or 0)
 
 
-async def named(writes: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
-    """The (org, namespace, write id hex) of `writes` a head names: one probe of the write
-    id index."""
+_Write = tuple[str, str, uuid.UUID]
+
+
+async def named(writes: Collection[_Write]) -> set[_Write]:
+    """The (org, namespace, write id) of `writes` a head names: one probe of the write id
+    index."""
     if not writes:
         return set()
     rows = await pg.fetch(
@@ -192,7 +205,7 @@ async def named(writes: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, s
         [w[1] for w in writes],
         [w[2] for w in writes],
     )
-    return {(r["org"], r["namespace"], r["write_id"].hex) for r in rows}
+    return {(r["org"], r["namespace"], r["write_id"]) for r in rows}
 
 
 # --- the first boot's copy of ClickHouse's offloads -----------------------------------------
@@ -271,16 +284,17 @@ async def orgs_with_heads() -> list[str]:
     return [str(r["org"]) for r in rows]
 
 
-async def bucket_heads(org: str, bucket: str) -> AsyncIterator[Any]:
-    """`org`'s live heads whose bytes are objects in `bucket`, in their keys' byte order,
-    the order a bucket lists keys in: one statement, read through a cursor."""
+async def bucket_heads(org: str, under: str) -> AsyncIterator[Any]:
+    """`org`'s live heads whose bytes are objects under `under` (`s3://<bucket>/<prefix>`),
+    in their keys' byte order, the order a bucket lists keys in: one statement, read
+    through a cursor."""
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         async for row in conn.cursor(
             "SELECT namespace, blob_key, write_id, location FROM loom.context_offloads "
             "WHERE org = $1 AND starts_with(location, $2) AND expires_at > now() "
             'ORDER BY location COLLATE "C"',
             org,
-            f"{object_store.SCHEME}{bucket}/",
+            under,
         ):
             yield row
 

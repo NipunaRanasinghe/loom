@@ -1,8 +1,9 @@
 """Context offloads under the Postgres authority, over fakes: when a repeat writes no bytes,
 the order of a write (bytes, head, then the replaced object's delete), the fetch's one
-re-read, the object keys, the erasure steps' place in the sagas and the bucket walk's
-choice of keys. ClickHouse-only keeps its one row and reaches no Postgres code. The stores
-themselves are tested in tests/integration/test_context_offloads_pg.py."""
+re-read and its found=false for a key Postgres cannot store, the object keys, the erasure
+steps' place in the sagas and the bucket walk's choice of keys. ClickHouse-only keeps its
+one row and reaches no Postgres code. The stores themselves are tested in
+tests/integration/test_context_offloads_pg.py."""
 
 from __future__ import annotations
 
@@ -73,8 +74,8 @@ class _Stores:
         self.calls.append(("read", key))
         return self.held
 
-    async def refresh(self, read_head: heads.Head, written: heads.Head) -> bool:
-        self.calls.append(("refresh", written.expires_at))
+    async def refresh(self, held: heads.Head, new: heads.Offload) -> bool:
+        self.calls.append(("refresh", new))
         return self.refreshed
 
     async def write(self, head: heads.Head) -> str | None:
@@ -113,15 +114,14 @@ def test_a_repeat_by_the_same_user_moves_the_expiry_and_writes_no_bytes(
     sha, _ = handlers.content_key("hello")
     stores = _Stores(monkeypatch, _head(sha256=sha))
     later = (NOW + timedelta(days=30)).replace(tzinfo=None)
-    asyncio.run(_offload("hello", expires_at=later))
+    # Another type is a repeat too: neither byte store keeps it, the refresh sets it.
+    asyncio.run(_offload("hello", expires_at=later, content_type="text/markdown"))
     assert stores.names() == ["read", "refresh"]
-    assert stores.calls[1][1] == later.replace(tzinfo=UTC)
+    new = stores.calls[1][1]
+    assert new.expires_at == later.replace(tzinfo=UTC) and new.content_type == "text/markdown"
 
 
-@pytest.mark.parametrize(
-    "change",
-    [{"user_id": "u2"}, {"content_type": "text/markdown"}, {"content": "other"}],
-)
+@pytest.mark.parametrize("change", [{"user_id": "u2"}, {"content": "other"}])
 def test_other_bytes_are_put_before_the_head_and_the_replaced_object_deleted_after(
     monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
 ) -> None:
@@ -196,6 +196,17 @@ def test_a_fetch_whose_bytes_went_reads_the_head_once_more(
     # The same location again: the bytes are gone, found=false.
     reads[:] = [first, first]
     assert asyncio.run(offload_heads.fetch("o", "ns", "k")) is None
+
+
+@pytest.mark.parametrize("key", ["a\x00b", "a\ud800b"])
+def test_a_key_postgres_cannot_store_is_not_found_without_a_read(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    async def read(*_: str) -> heads.Head:
+        raise AssertionError("a key Postgres cannot store reached the head read")
+
+    monkeypatch.setattr(heads, "read", read)
+    assert asyncio.run(offload_heads.fetch("o", "ns", key)) is None
 
 
 def test_a_bucket_that_fails_a_fetch_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:

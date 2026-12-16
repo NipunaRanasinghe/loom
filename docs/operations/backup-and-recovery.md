@@ -580,12 +580,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the point again, up to the `ts` the release recorded.
 - under the Postgres authority, after that: deletes the live context offload heads whose
   bytes the restored store no longer holds (the `context_offloads` step). After a Postgres
-  restore that is a head naming an object the document bucket no longer lists (a replacement
-  after the point deleted it); after a ClickHouse restore, a head naming a
-  `loom.context_blobs` row the restore lost. A fetch of such a key answers found=false
-  either way; the step makes `context.offload` write it again instead of taking it for a
-  repeat. An object no restored head names is left to the bucket walk
-  (`context_offload_gc`).
+  restore that is a head naming an object the org's offloads prefix no longer lists (a
+  replacement after the point deleted it); a head naming an object outside that prefix,
+  under another bucket or a prefix from before a change, is kept. After a ClickHouse
+  restore, it is a head naming a `loom.context_blobs` row the restore lost. A fetch of such
+  a key answers found=false either way; the step makes `context.offload` write it again
+  instead of taking it for a repeat. An object no restored head names is left to the bucket
+  walk (`context_offload_gc`).
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

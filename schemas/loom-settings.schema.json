@@ -2982,12 +2982,12 @@
             "s3"
           ],
           "type": "string",
-          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says."
+          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it places a new context offload's bytes too: an object with `s3`, a `loom.context_blobs` row of their own with `clickhouse`."
         },
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix."
+          "description": "The S3-compatible bucket originals, and context offloads under the Postgres authority, are written to, read from and erased from; required with document_object_store=s3 and while any object is left under either prefix."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,
@@ -3003,7 +3003,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,

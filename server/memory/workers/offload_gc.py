@@ -75,8 +75,8 @@ async def _walk() -> int:
             pass_context.note_failure(e, "context_offload_gc: bucket walk")
             break
         writes = _writes(page)
-        named = await heads.named([(org, ns, w.hex) for org, ns, w in writes])
-        doomed = [key for (org, ns, w), key in writes.items() if (org, ns, w.hex) not in named]
+        named = await heads.named(writes.keys())
+        doomed = [writes[w] for w in writes.keys() - named]
         try:
             await object_store.delete(bucket, doomed)
             swept += len(doomed)

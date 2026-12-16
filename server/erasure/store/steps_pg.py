@@ -1768,6 +1768,7 @@ _WRITE_TIMES = {
     "loom.suite_revisions": "written_at",
     "loom.suite_result_sets": "recorded_at",
     "loom.suite_drafts": "drafted_at",
+    "loom.context_offloads": "created_at",  # every write sets it, a repeat's too
 }
 
 

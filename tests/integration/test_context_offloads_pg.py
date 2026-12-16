@@ -6,15 +6,17 @@ server/memory/store/pg_context_offloads.py.
 - With a bucket an offload is an object and a head that names it, and Postgres holds no
   bytes; a re-offload with other content deletes the old object, two concurrent first
   offloads of a key leave one head and one object, and a repeat of the same content by
-  the same user writes no object, sends no delete and moves the head's expiry.
+  the same user, of any type, writes no object, sends no delete and moves the head's
+  expiry.
 - The retention sweep deletes an expired head and its object; the bucket walk deletes an
   object no head names once it is a day old; erasure by namespace and by user leaves no
   object or head of the scope (the user's objects without a head included) and the census
   counts none; org deletion empties the org's offload prefix.
 - Bytes that are gone answer found=false, a fetch that read a head before a replacement
-  reads the new bytes, and a store that fails answers 503.
+  reads the new bytes, a store that fails answers 503, and a key Postgres cannot store
+  answers found=false.
 - `loom reconcile` deletes the heads whose bytes a restore left in no store and keeps the
-  others.
+  others, a head under the prefix before a prefix change among them.
 - Without a bucket the bytes are an `#offload/` row with the head's expiry, and a repeat
   writes a new row only when its expiry is later than the row's.
 - The first boot copies ClickHouse's live offloads into heads that name their rows.
@@ -199,11 +201,13 @@ async def test_a_repeat_writes_no_object_and_moves_the_expiry(
     assert (puts, deletes) == ([], [])
     assert after["write_id"] == before["write_id"] and after["summary"] == "again"
     assert after["expires_at"] - before["expires_at"] >= timedelta(seconds=3599)
-    # Another user, or another type, writes new bytes and deletes the old object.
+    # Another type is a repeat that sets the type; another user writes new bytes and
+    # deletes the old object.
+    await _offload(org, "same", user_id="u1", content_type="text/markdown")
+    assert (puts, deletes) == ([], [])
+    assert (await _fetch(org, out.blob_key)).content_type == "text/markdown"
     await _offload(org, "same", user_id="u2")
     assert len(puts) == 1 and len(deletes) == 1
-    await _offload(org, "same", user_id="u2", content_type="text/markdown")
-    assert len(puts) == 2 and len(deletes) == 2
     assert len(_keys(s3)) == 1
 
 
@@ -248,6 +252,11 @@ async def test_erasure_leaves_no_object_or_head_of_its_scope(s3: Any) -> None:
     # never committed).
     stray = f"{PREFIX}-offloads/{org}/c/u1/{uuid.uuid4().hex}"
     client.put_object(Bucket=bucket, Key=stray, Body=b"x")
+    # A restore's replay of the step counts the heads written after its erasure first.
+    hour_ago = datetime.now(UTC) - timedelta(hours=1)
+    step = {"pg_context_offloads.delete"}
+    assert await steps_pg.pg_written_after(org, "user_id", "u1", hour_ago, step) == 2
+    assert await steps_pg.pg_written_after(org, "namespace", ["a"], hour_ago, step) == 2
     assert await steps_pg.delete_pg_context_offloads_by_user(org, "u1") == 2
     (left,) = _keys(s3)
     assert f"/{org}/a/u2/" in left
@@ -331,6 +340,18 @@ async def test_reconcile_after_a_postgres_restore_deletes_the_heads_whose_object
     assert done.deleted == 1
     assert await _head(org, "k") is None and await _head(org, "kept") is not None
     assert (await _fetch(org, "kept")).content == "kept"
+
+
+async def test_reconcile_keeps_a_head_under_the_prefix_before_a_change(
+    s3: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("offload")
+    await _offload(org, "old prefix", blob_key="k")
+    (key,) = _keys(s3)
+    monkeypatch.setattr(settings, "document_s3_prefix", "it/new")
+    done = await offload_restore.reconcile("postgres", ch=ch.get_client())
+    assert done.deleted == 0 and await _head(org, "k") is not None
+    assert _keys(s3) == [key] and (await _fetch(org, "k")).content == "old prefix"
 
 
 # --- without a bucket ------------------------------------------------------------------------
@@ -435,6 +456,8 @@ async def test_a_name_postgres_cannot_store_is_refused_before_any_write(stores: 
     # A preview drops the NUL instead.
     out = await _offload(org, "a\x00b")
     assert out.summary == "ab"
+    # A fetch of a key no head can hold finds nothing, as ClickHouse-only answers.
+    assert (await _fetch(org, "a\x00b")).found is False
 
 
 async def test_the_table_size_is_read_with_the_vacuum_statistics(stores: str) -> None:

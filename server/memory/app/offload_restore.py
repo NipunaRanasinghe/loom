@@ -4,10 +4,11 @@ live heads whose bytes no store holds any more are deleted, org by org, and ever
 head is kept, so nothing a writer asked to keep is lost.
 
 - After a Postgres restore a head restored to a write the point kept may name an object a
-  replacement after the point deleted. The org's live heads in the configured bucket, read
-  in their keys' order, are matched against one listing of the org's offloads prefix, a
-  page at a time; a head whose object the listing lacks goes. An object whose head the
-  restore lost is left to the bucket walk (`server.memory.workers.offload_gc`).
+  replacement after the point deleted. The org's live heads under its offloads prefix in
+  the configured bucket, read in their keys' order, are matched against one listing of
+  that prefix, a page at a time; a head whose object the listing lacks goes. An object
+  whose head the restore lost is left to the bucket walk
+  (`server.memory.workers.offload_gc`).
 - After a ClickHouse restore a head may name an `#offload/` row written after the point.
   The org's live `ch:` heads are read a page at a time and their rows by key and sha256; a
   head whose row is gone, or holds other bytes, goes.
@@ -70,16 +71,18 @@ async def _listed(bucket: str, prefix: str) -> AsyncIterator[str]:
 
 
 async def _objects(org: str, done: Reconciled) -> None:
-    """`org`'s live heads whose object the configured bucket no longer holds. Both reads go
+    """`org`'s live heads whose object its offloads prefix no longer holds. Both reads go
     in key order (a str compares by code point, which is UTF-8's byte order), so one walk
-    of each decides. A head naming another bucket is kept: no listing here can say."""
+    of each decides. A head naming another bucket, or a key outside the prefix (written
+    before a prefix change), is kept: no listing here can say."""
     bucket = settings.document_s3_bucket
     if not bucket:
         return
-    listing = _listed(bucket, object_store.offload_prefix(org))
+    prefix = object_store.offload_prefix(org)
+    listing = _listed(bucket, prefix)
     current = await anext(listing, None)
     gone: list[_Gone] = []
-    async for h in heads.bucket_heads(org, bucket):
+    async for h in heads.bucket_heads(org, object_store.Location(bucket, prefix).uri()):
         done.checked += 1
         key = object_store.Location.parse(h["location"]).key
         while current is not None and current < key:

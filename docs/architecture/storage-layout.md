@@ -815,13 +815,14 @@ location of its bytes, which are never in Postgres (`server/memory/app/offload_h
   originals' root, so the originals' sweep and erasure never list one. Without a bucket they
   are a `context_blobs` row keyed `#offload/<write id>` with the head's expiry, which the
   table's TTL removes; the head records that expiry as `bytes_expires_at`.
-- A repeat of the content the live head holds, by the same user with the same type, writes
-  no bytes: one update moves the head's expiry, unless a row would expire before the new
-  expiry. Any other write puts the bytes first, then inserts or replaces the head in one
-  transaction, then deletes the object the head named before; a replaced row is left to its
-  TTL.
+- A repeat of the content the live head holds, by the same user, writes no bytes: one update
+  moves the head's expiry and sets its summary and type, which only the head keeps, unless a
+  row would expire before the new expiry. Any other write puts the bytes first, then inserts
+  or replaces the head in one transaction, then deletes the object the head named before; a
+  replaced row is left to its TTL.
 - A fetch reads the head, then its bytes. Bytes that are gone answer found=false, after one
-  more read of the head finds no other location; a store that fails answers 503.
+  more read of the head finds no other location; a store that fails answers 503. A key
+  Postgres cannot store answers found=false, as ClickHouse-only does.
 - Times are whole seconds, as ClickHouse keeps them. A caller summary, content type or
   identity Postgres cannot store is refused (422); the default summary drops NUL.
 - The memory plane's Postgres retention sweep deletes expired heads, their objects first.
@@ -837,7 +838,9 @@ location of its bytes, which are never in Postgres (`server/memory/app/offload_h
   (`server/memory/app/offloads_boot.py`); search pages stay rows, and the scopes of erasures
   not completed are left out.
 - After a restore, `loom reconcile` deletes the live heads whose bytes the restored store no
-  longer holds (`server/memory/app/offload_restore.py`).
+  longer holds (`server/memory/app/offload_restore.py`). It keeps a head whose object is
+  outside the org's offloads prefix (another bucket, or the prefix before a change), whose
+  existence its listing cannot tell.
 
 ### Leases
 

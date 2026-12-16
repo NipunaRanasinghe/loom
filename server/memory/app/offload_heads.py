@@ -6,9 +6,9 @@ Postgres (`pg_context_offloads`) whose bytes are never there
   the offloads root (`object_store.offload_location`), written with their sha256; without
   one they are a `loom.context_blobs` row keyed `#offload/<write id>` with the offload's
   expiry, which the table's TTL removes.
-- A repeat of the content the key's live head holds, by the same user with the same type,
-  writes no bytes: it moves the head's expiry in place, unless a `ch:` row would expire
-  before the new expiry.
+- A repeat of the content the key's live head holds, by the same user, writes no bytes: it
+  moves the head's expiry and sets its summary and type in place, unless a `ch:` row would
+  expire before the new expiry.
 - Any other write puts the bytes first, then the head in one transaction, then deletes
   the object the head named before. A replaced row is left to its TTL, and an object
   whose delete failed, or whose head never committed, to the bucket walk
@@ -16,11 +16,11 @@ Postgres (`pg_context_offloads`) whose bytes are never there
 - A fetch reads the head, then the bytes where it says. Bytes that are gone (a restore,
   or a replacement that committed after the head was read) answer found=false, after one
   more read of the head finds it names no other location; a store that fails answers 503.
+  A key Postgres cannot store has no head: found=false, as ClickHouse-only answers.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import uuid
 from datetime import datetime
@@ -48,52 +48,48 @@ def refuse_unstorable(**columns: object) -> None:
             )
 
 
-def _repeats(held: heads.Head, new: heads.Head) -> bool:
-    """Whether `held`'s bytes serve `new`: the same content, type and user (an object's key
-    and a row's identity name the user its erasure deletes), and a row that outlives the
-    new expiry."""
-    if (held.sha256, held.content_type, held.user_id) != (
-        new.sha256,
-        new.content_type,
-        new.user_id,
-    ):
+def _repeats(held: heads.Head, new: heads.Offload) -> bool:
+    """Whether `held`'s bytes serve `new`: the same content by the same user (an object's
+    key and a row's identity name the user whose erasure deletes them), and a row that
+    outlives the new expiry. The type is kept on the head alone, so a refresh sets it."""
+    if (held.sha256, held.user_id) != (new.sha256, new.user_id):
         return False
     if heads.ch_key(held.location) is None:
         return True
     return held.bytes_expires_at is not None and new.expires_at <= held.bytes_expires_at
 
 
-async def _put_bytes(head: heads.Head, raw: bytes, text: str) -> heads.Head:
+async def _put_bytes(new: heads.Offload, raw: bytes, text: str) -> heads.Head:
     """The bytes of a new write stored, and the head that names them."""
     write_id = uuid.uuid4()
     if settings.document_object_store == "s3":
-        loc = object_store.offload_location(head.org, head.namespace, head.user_id, write_id.hex)
+        loc = object_store.offload_location(new.org, new.namespace, new.user_id, write_id.hex)
         async with object_store.transfer() as lease:
-            await object_store.put(loc, raw, head.sha256, lease)
-        return dataclasses.replace(head, write_id=write_id, location=loc.uri())
+            await object_store.put(loc, raw, new.sha256, lease)
+        return heads.Head(**vars(new), write_id=write_id, location=loc.uri(), bytes_expires_at=None)
     key = heads.CH_KEY_PREFIX + write_id.hex
     await offload_rows.insert(
         {
-            "org": head.org,
-            "namespace": head.namespace,
-            "agent": head.agent,
-            "user_id": head.user_id,
-            "session_id": head.session_id,
-            "run_id": head.run_id,
+            "org": new.org,
+            "namespace": new.namespace,
+            "agent": new.agent,
+            "user_id": new.user_id,
+            "session_id": new.session_id,
+            "run_id": new.run_id,
             "blob_key": key,
             "content": text,
-            "content_bytes": head.content_bytes,
-            "content_type": head.content_type,
-            "sha256": head.sha256,
-            "created_at": to_naive_utc(head.created_at),
-            "expires_at": to_naive_utc(head.expires_at),
+            "content_bytes": new.content_bytes,
+            "content_type": new.content_type,
+            "sha256": new.sha256,
+            "created_at": to_naive_utc(new.created_at),
+            "expires_at": to_naive_utc(new.expires_at),
         }
     )
-    return dataclasses.replace(
-        head,
+    return heads.Head(
+        **vars(new),
         write_id=write_id,
         location=heads.ch_location(key),
-        bytes_expires_at=head.expires_at,
+        bytes_expires_at=new.expires_at,
     )
 
 
@@ -113,7 +109,7 @@ async def offload(
     anything else writes new bytes and replaces the head. Times are naive UTC and stored in
     whole seconds."""
     refuse_unstorable(**identity, content_type=content_type, summary=summary)
-    new = heads.Head(
+    new = heads.Offload(
         **identity,
         blob_key=blob_key,
         summary=summary,
@@ -122,15 +118,11 @@ async def offload(
         content_bytes=len(raw),
         created_at=as_aware_utc(created_at.replace(microsecond=0)),
         expires_at=as_aware_utc(expires_at.replace(microsecond=0)),
-        write_id=uuid.UUID(int=0),
-        location="",
-        bytes_expires_at=None,
     )
     held = await heads.read(new.org, new.namespace, blob_key)
     if held is not None and _repeats(held, new) and await heads.refresh(held, new):
         return
-    written = await _put_bytes(new, raw, text)
-    replaced = await heads.write(written)
+    replaced = await heads.write(await _put_bytes(new, raw, text))
     if replaced is not None:
         try:
             await object_store.delete_locations([replaced])
@@ -153,6 +145,8 @@ async def fetch(org: str, namespace: str, blob_key: str) -> tuple[heads.Head, st
     """The key's live head and its content; None when it has no live head or its bytes are
     gone. Bytes gone under a head read before a replacement committed are read where the
     head names them now."""
+    if unstorable((org, namespace, blob_key)):
+        return None  # no head holds what Postgres cannot store
     head = await heads.read(org, namespace, blob_key)
     if head is None:
         return None

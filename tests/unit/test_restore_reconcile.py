@@ -320,9 +320,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each step's tables, by when a row was written, a namespace's source worker and suite
-    rows only in a namespace's scope, and the jobs by their enqueue; a scope Postgres cannot
-    store holds nothing, and no step left to run counts nothing, both without a
-    connection."""
+    rows only in a namespace's scope, the offload heads by their last write, and the jobs by
+    their enqueue; a scope Postgres cannot store holds nothing, and no step left to run
+    counts nothing, both without a connection."""
     import contextlib
 
     from server.core import pg
@@ -366,6 +366,13 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     for table, at in namespace_rows.items():
         assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
+    offloads = {"pg_context_offloads.delete"}
+    assert asyncio.run(count("o", "user_id", "u1", after, offloads)) == 2
+    sql, _ = asked.pop()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.context_offloads "
+        "WHERE org = $1 AND user_id = $2 AND created_at > $3)"
+    )
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
     assert sql == f"SELECT ({jobs.USER_ENQUEUED_AFTER})" and args == ("o", "u1", after)
