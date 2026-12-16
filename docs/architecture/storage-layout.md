@@ -651,12 +651,13 @@ them; until then no write path writes a head.
   after V0 waits for a later round.
 - **Erasure.** `pg_conversation_states.delete`, a Postgres authority step, deletes the
   scope's heads `LOOM_PG_ERASURE_PAGE_ROWS` a transaction and marks the step only in its
-  last transaction. The user scope records each page's keys in `erased_messages` (ids
-  only, deleted with the erasure's `erasure_ledger` row): the heads the user saved or
-  claims, then those the user released, with their `released_ts`; a released head whose
-  tombstone's publication has not ended has its release cleared instead, and its landing
-  deletes it. Once the session scope's heads are gone, a transaction of its own fences the
-  thread's publish jobs (a completion locks its jobs before its heads, so a page holding
+  last transaction. The user scope records each page's keys in `erased_messages` (ids only,
+  deleted with the erasure's `erasure_ledger` row): the heads the user saved or claims, then
+  those the user released, with their `released_ts`. A released head no tombstone holds, or
+  whose tombstone's publication has not ended, has its release cleared instead and stays,
+  until retention or that publication's landing deletes it, so a turn the compaction skipped
+  keeps its head. Once the session scope's heads are gone, a transaction of its own fences
+  the thread's publish jobs (a completion locks its jobs before its heads, so a page holding
   heads would deadlock with it), and the step waits out their leases before
   `conversations.tombstone` deletes the thread's projection rows. Under the Postgres
   authority `conversations.tombstone` deletes the scope's projection rows and, in the user

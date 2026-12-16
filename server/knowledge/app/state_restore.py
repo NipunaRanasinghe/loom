@@ -15,10 +15,9 @@ the heads. In order: a compaction whose summary the restore lost is taken back (
 projection tombstones deleted, its claimed and released heads untombstoned, the others
 deleted), so its turns are live again as in ClickHouse-only; in each namespace a publication
 landed in from `since`, every summary ClickHouse holds gets its tombstones again on every
-turn it names that holds neither a tombstone nor a head (a turn with a head is one the
-compaction skipped, or one whose tombstone the head still holds); every head is sent again,
-and a release after the point removes the turn's unsaved rows again, up to the release's
-`ts`, as the removing unsave did.
+turn it names that holds neither a tombstone nor a head; every head is sent again, and a
+release after the point removes the turn's unsaved rows again, up to the release's `ts`, as
+the removing unsave did.
 
 A landing deletes a tombstone's head only after it marked the namespace in
 `loom.conversation_marks`, which a ClickHouse restore leaves. A send that keeps failing
@@ -406,9 +405,10 @@ async def _tombstone_turns(
                 for r in await ch.query_all(_PROJECTED_TOMBSTONES, params=params)
             }
         # A turn with a head is not one whose landed tombstone the restore lost: only a
-        # restore takes a tombstone off a head, and a landing deletes only the head of a
-        # tombstone nobody claimed or released. So an untombstoned head is a turn the
-        # compaction skipped, saved then, and a tombstoned one is sent again.
+        # restore takes a tombstone off a head, and a head whose turn keeps rows is deleted
+        # only once its tombstone landed (`delete_landed`, the releaser's erasure). So an
+        # untombstoned head means the compaction skipped the turn because it was saved; a
+        # tombstoned one is sent again below.
         bare = [k for k in turns if k not in done and not pg.unstorable(k)]
         heads_of = await states.read_by_keys([(org, ns, k) for k in bare])
         by_summary: dict[str, list[tuple[str, str, str, datetime]]] = defaultdict(list)

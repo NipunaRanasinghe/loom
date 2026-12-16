@@ -39,10 +39,11 @@ publishers.
 boot's copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`):
 a copy page between it and the ClickHouse step would bring an erased thread back.
 
-`pg_conversation_states.delete` removes the scope's conversation message heads. A user's
-pages record the keys they take in `loom.erased_messages`, with the erasure's ledger row,
-for `conversations.tombstone` to delete the messages by (`erased_messages`) and for a save
-to refuse while the erasure runs.
+`pg_conversation_states.delete` removes the scope's conversation message heads; of the heads
+a user released it deletes those whose tombstone landed and clears the release of the
+others. A user's pages record the keys they take in `loom.erased_messages`, with the
+erasure's ledger row, for `conversations.tombstone` to delete the messages by
+(`erased_messages`) and for a save to refuse while the erasure runs.
 """
 
 from __future__ import annotations
@@ -1021,19 +1022,21 @@ ORDER BY s.namespace, s.thread_id, s.agent, s.msg_id LIMIT $2 FOR UPDATE OF s
 """
 _LOCK_RELEASED = f"SELECT 1 {_RELEASED}"
 # A page of them, which `_LOCK_RELEASED` locked in the statement before, recorded with each
-# release's `ts`: each deleted, except one whose tombstone's publication (a $5 job naming
-# no user, as a tombstone's does) is still ready or running, which only loses its release,
-# with no new version, for that publication's landing to delete it (`delete_landed`).
+# release's `ts`. One whose tombstone landed is deleted. The others only lose their release,
+# with no new version, and stay: one no tombstone holds until retention, since a ClickHouse
+# restore reads a head as a turn its compaction skipped (`state_restore`), and one whose
+# tombstone's publication (a $5 job naming no user, as a tombstone's does) is still ready or
+# running until that publication's landing deletes it (`delete_landed`).
 _RELEASED_PAGE = f"""
 WITH picked AS (
     SELECT s.namespace, s.thread_id, s.agent, s.msg_id, s.released_ts,
-        s.tombstoned_at IS NOT NULL AND EXISTS (
+        s.tombstoned_at IS NULL OR EXISTS (
             SELECT 1 FROM loom.jobs j WHERE j.org = $1 AND j.kind = $5
               AND j.namespace = s.namespace
               AND (j.payload->>'thread_id') COLLATE "C" = s.thread_id
               AND j.state IN ('ready', 'running') AND j.payload->'users' = '{{}}'::jsonb
               AND j.payload->'keys' @> jsonb_build_array(jsonb_build_array(s.agent, s.msg_id))
-        ) AS held
+        ) AS kept
     {_RELEASED}
 ), recorded AS (
     INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id,
@@ -1042,11 +1045,11 @@ WITH picked AS (
     WHERE $4::uuid IS NOT NULL ON CONFLICT DO NOTHING
 ), cleared AS (
     UPDATE loom.conversation_states s SET released_by = '', released_ts = NULL FROM picked p
-    WHERE p.held AND s.org = $1 AND s.namespace = p.namespace AND s.thread_id = p.thread_id
+    WHERE p.kept AND s.org = $1 AND s.namespace = p.namespace AND s.thread_id = p.thread_id
       AND s.agent = p.agent AND s.msg_id = p.msg_id
 ), gone AS (
     DELETE FROM loom.conversation_states s USING picked p
-    WHERE NOT p.held AND s.org = $1 AND s.namespace = p.namespace
+    WHERE NOT p.kept AND s.org = $1 AND s.namespace = p.namespace
       AND s.thread_id = p.thread_id AND s.agent = p.agent AND s.msg_id = p.msg_id
 )
 SELECT count(*) FROM picked
@@ -1142,8 +1145,9 @@ async def delete_pg_conversation_states_by_namespace(
 
 
 async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
-    """The heads the user saved or claims, then those the user released, each page
-    recording its keys as the running erasure's (`erased_messages`)."""
+    """The heads the user saved or claims, then the releases of those the user released
+    (`_RELEASED_PAGE`), each page recording its keys as the running erasure's
+    (`erased_messages`)."""
     if pg.unstorable((org, user_id)) or user_id == "-":
         return 0
     erasure = _erasure_id()

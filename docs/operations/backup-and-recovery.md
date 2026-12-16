@@ -565,19 +565,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `--allow-live` it does not rebuild and exits 1, naming the step: run it again with
   every server and worker stopped;
 - under the Postgres authority, after that rebuild: brings the conversation message heads
-  and their projection together (the `conversation_states` step). After a Postgres
-  restore it writes back into the heads each message's newer projection version from the
-  point less the margin, deletes a restored head whose message's latest version is a
-  tombstone nobody claimed (the projection is its only copy) unless the head holds a
-  release, which takes the tombstone, and sends every head the projection lacks. After a
-  ClickHouse restore it takes back each compaction whose summary the restore lost, so its
-  turns read live as in ClickHouse-only. In each namespace where a publication landed
-  since the point less the margin (Postgres `conversation_marks`), for each summary it
-  kept, it tombstones again every turn the summary names that holds no tombstone and no
-  head, since a tombstone can land long after its compaction (a turn with a head is one
-  the compaction skipped, or one whose tombstone the head still holds). Then it sends
-  every head again and runs each removing unsave after the point again, up to the `ts` the
-  release recorded.
+  and their projection together (the `conversation_states` step). After a Postgres restore
+  it writes back into the heads each message's newer projection version from the point less
+  the margin, deletes a restored head whose message's latest version is a tombstone nobody
+  claimed (the projection is its only copy) unless the head holds a release, which takes the
+  tombstone, and sends every head the projection lacks. After a ClickHouse restore it takes
+  back each compaction whose summary the restore lost, so its turns read live as in
+  ClickHouse-only. In each namespace where a publication landed since the point less the
+  margin (Postgres `conversation_marks`), for each summary it kept, it tombstones again
+  every turn the summary names that holds no tombstone and no head, since a tombstone can
+  land long after its compaction. Then it sends every head again and runs each removing
+  unsave after the point again, up to the `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

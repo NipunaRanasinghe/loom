@@ -7,8 +7,9 @@ msg_id), published to ClickHouse's `loom.conversation_states`
 A head holds a message a user saved, the claim a flag-clearing unsave keeps, the release a
 removing unsave leaves (`released_by`), or a tombstone. A tombstone nobody claimed or
 released leaves Postgres once its projection row has landed (`delete_landed`), and the
-projection keeps it; a release outlasts a later tombstone until retention or its
-releaser's erasure takes the head.
+projection keeps it; a release outlasts a later tombstone until retention or its releaser's
+erasure takes the head. That erasure only clears a release no landed tombstone holds, and
+the head stays.
 `ts` is the newest `ts` of the message's rows that a writer read, and only rises; `version`
 is the commit's clock in microseconds and rises with every write of a head, so the
 projection's ReplacingMergeTree(version) orders the versions as Postgres committed them.
