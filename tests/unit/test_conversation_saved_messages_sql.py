@@ -204,7 +204,7 @@ def test_the_user_erasure_key_read_finds_only_a_turn_saved_from_unowned() -> Non
     """The key read finds the turn u saved from unowned. It leaves out the turns whose every
     version names u, which the by-user delete takes whole, and a turn whose latest version
     names v."""
-    from server.erasure.store.steps_ledgers import _USER_EMBEDDING_KEYS
+    from server.erasure.store.steps_ledgers import _USER_KEYS_WITH_OLDER_OWNER
 
     setup = [
         *_SETUP,
@@ -216,7 +216,7 @@ def test_the_user_erasure_key_read_finds_only_a_turn_saved_from_unowned() -> Non
         _version("a", "u", True, 1, msg_id="taken"),
         _version("a", "v", True, 2, msg_id="taken"),
     ]
-    rows = run(setup, _USER_EMBEDDING_KEYS, {"org": "o", "uid": "u"})
+    rows = run(setup, _USER_KEYS_WITH_OLDER_OWNER, {"org": "o", "uid": "u"})
     assert [r["msg_id"] for r in rows] == ["saved"]
 
 

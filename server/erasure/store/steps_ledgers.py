@@ -132,12 +132,10 @@ async def delete_conversations_by_namespace(
     return await _delete_many(_conversation_tables(), org, NS_EQ, {"ns": namespace}, ch)
 
 
-# The embedding keys whose latest version names the user while an older one names another
-# user, which the by-user delete would leave to serve again. A key whose every version
-# names the user goes with the by-user delete, and a merge folds a key's versions into one,
-# so the set is empty after merges. FINAL reads only the keys with rows of both, and the
-# user test applies after it.
-_USER_EMBEDDING_KEYS = """
+# FINAL reads only the keys with rows naming the user and rows naming another user, and the
+# user test applies after it, so a key whose latest version names another user stays out. A
+# merge folds a key's versions into one, so the set is empty after merges.
+_USER_KEYS_WITH_OLDER_OWNER = """
 SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings FINAL
 WHERE org = {org:String}
   AND (namespace, embedding_model, thread_id, msg_id) IN (
@@ -159,7 +157,7 @@ async def delete_conversations_by_user(
     a message the user saved goes with its saver whatever user its row names."""
     total = 0
     if pg.enabled() and tombstoned_by is None:
-        total += await _delete_user_embedding_keys(org, user_id, ch)
+        total += await _delete_user_keys_with_older_owner(org, user_id, ch)
     total += await _delete_many(
         _conversation_tables(), org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
     )
@@ -170,16 +168,15 @@ async def delete_conversations_by_user(
     return total
 
 
-async def _delete_user_embedding_keys(org: str, user_id: str, ch: _CHClient | None) -> int:
+async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClient | None) -> int:
     """Every version of each embedding key whose latest version names the user while an
     older one names another user. Under the Postgres authority a save or an unsave adds a
     version row and leaves the older ones, which name whoever owned the row before ('-' for
-    a turn the user saved from unowned): deleting only the user's versions would serve such
-    a row again. Runs before the by-user delete, so a step cut off between the two still
-    finds the keys again."""
+    a turn saved from unowned), so the by-user delete alone would serve such a row again.
+    Runs before that delete, so a step cut off between the two finds the keys again."""
     ch = ch or _default_client()
     with sequential_reads():
-        rows = await ch.query_all(_USER_EMBEDDING_KEYS, params={"org": org, "uid": user_id})
+        rows = await ch.query_all(_USER_KEYS_WITH_OLDER_OWNER, params={"org": org, "uid": user_id})
     keys = sorted((str(r["namespace"]), str(r["thread_id"]), str(r["msg_id"])) for r in rows)
     total = 0
     for part in chunks(keys):
