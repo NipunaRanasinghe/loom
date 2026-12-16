@@ -578,13 +578,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   authority has copied the shared copies into Postgres): makes ClickHouse's `loom.shared`
   and its shared-scope vectors follow the Postgres shared heads, one namespace and at most
   1,000 keys a page, with one delete a table for the page's keys that fit one query
-  parameter. A key ClickHouse lacks or holds
-  at another version has its rows above the head's version deleted (after a Postgres
-  restore, those of the commits the restore lost; their history rows stay) and the head
-  queued for publication again, which the delivery worker sends once the deployment starts;
-  a key with no head (a copy an erasure or a demote removed after a ClickHouse restore's
-  point) has every row and vector deleted. After a ClickHouse restore a `loom.shared` restored from a
-  backup taken before the upgrade is first rebuilt without its partition key.
+  parameter. A key ClickHouse lacks or holds at another version has its rows above the
+  head's version deleted (after a Postgres restore, those of the commits the restore lost;
+  their history rows stay) and the head queued for publication again, which the delivery
+  worker sends once the deployment starts; a key with no head (a copy an erasure or a
+  demote removed after a ClickHouse restore's point) has every row and vector deleted.
+  After a ClickHouse restore a `loom.shared` restored from a backup taken before the
+  upgrade is first rebuilt without its partition key.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

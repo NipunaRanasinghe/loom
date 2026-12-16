@@ -21,7 +21,7 @@ from server.core import leases, object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
-from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
+from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -336,9 +336,7 @@ async def _delete_listed(table: str, org: str, *, scope_where: str = "", ch: _CH
     total = 0
     for ns, pins in sorted(by_ns.items()):
         pairs = sorted(pins.items())
-        for part in chunks_multi(
-            pairs, widths=lambda p: (rendered_width(p[0]), rendered_width(p[1]))
-        ):
+        for part in chunks_multi(pairs, widths=pair_widths):
             total += await delete_scoped(
                 table,
                 org=org,

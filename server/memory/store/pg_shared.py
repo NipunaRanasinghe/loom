@@ -31,7 +31,7 @@ import numpy as np
 
 from server.core import jobs, pg
 from server.core.ch import set_query_tag
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, pair_widths, rendered_width
 from server.core.ch_writes import (
     committed_insert_settings,
     mirrored_insert_settings,
@@ -541,10 +541,6 @@ async def _delete_counted(table: str, where: str, params: dict[str, Any], ch: _C
     return n
 
 
-def _pin_widths(pin: tuple[str, int]) -> tuple[int, int]:
-    return rendered_width(pin[0]), rendered_width(pin[1])
-
-
 async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch: _CHClient) -> int:
     """A no-publish demote's delete: each key's rows below its pin, in loom.shared and in
     the history of shared copies, so a read at a past record time serves no copy whose
@@ -552,7 +548,7 @@ async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch:
     bound field."""
     set_query_tag("memory.retire_orphan_shared")
     n = 0
-    for part in chunks_multi(sorted(pins.items()), widths=_pin_widths):
+    for part in chunks_multi(sorted(pins.items()), widths=pair_widths):
         params = {
             "org": org,
             "ns": namespace,

@@ -267,16 +267,17 @@ _LEFT_S = (
 # that run's lease, and a running job's row holds its serial key. A kind's own delete of its
 # jobs (`server/memory/store/pg_delete_checks.py`) binds $2 the same way.
 QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
-# The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
-# term, its last two arguments.
 # Seconds since the first finished job of a kind ($1) from $3 on became deletable by its
-# sweep, with $2 the insert bound.
+# sweep: at its finish, or once the insert bound ($2) has passed since its last run's lease
+# ended, whichever is later (`QUIET`).
 _FINISHED_AGE = (
     "SELECT greatest(extract(epoch FROM now() - greatest(finished_at, "
     "lease_until + make_interval(secs => $2))), 0) FROM loom.jobs "
     "WHERE kind = $1 AND finished_at >= coalesce($3::timestamptz, '-infinity') "
     "ORDER BY finished_at LIMIT 1"
 )
+# The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
+# term, its last two arguments.
 _SWEEP_FINISHED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])

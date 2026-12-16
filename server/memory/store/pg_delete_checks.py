@@ -67,9 +67,8 @@ WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
 ORDER BY org, namespace, agent, user_id, session_id, memory_key
 FOR KEY SHARE
 """
-# Seconds since the first job `sweep_finished` deletes from its cursor became deletable: at
-# its finish, or once the insert bound ($1) has passed since its last run's lease ended,
-# whichever is later (`jobs.QUIET`).
+# Seconds since the first check `sweep_expired` deletes from its cursor ($2) passed `KEPT`
+# ($1) after its enqueue.
 _EXPIRED_AGE = (
     "SELECT greatest(extract(epoch FROM now() - created_at) - $1::float8, 0) FROM loom.jobs "
     "WHERE kind = 'delete_version_check' AND created_at >= coalesce($2::timestamptz, "

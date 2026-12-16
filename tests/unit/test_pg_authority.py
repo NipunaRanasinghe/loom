@@ -497,7 +497,7 @@ def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None
 
 
 def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
-    text = (PG_MIGRATIONS_DIR / "061_shared_heads.sql").read_text()
+    text = (PG_MIGRATIONS_DIR / "066_shared_heads.sql").read_text()
     for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
         assert table not in text
 

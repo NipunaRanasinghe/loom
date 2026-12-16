@@ -53,6 +53,12 @@ def chunks_multi[T](
         yield chunk
 
 
+def pair_widths(pair: tuple[object, object]) -> tuple[int, int]:
+    """The `widths` of a pair whose two halves feed two list parameters, such as a key
+    and its version."""
+    return rendered_width(pair[0]), rendered_width(pair[1])
+
+
 def chunks[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> Iterator[list[T]]:
     """`values` in order, in lists whose rendered parameter (`[v1, v2, ...]`) is at
     most `limit` bytes of UTF-8; a value longer than `limit` on its own is a chunk
