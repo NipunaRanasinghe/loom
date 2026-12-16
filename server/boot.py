@@ -471,6 +471,12 @@ def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
     return working_memory_boot.mode_step(ch, unfinished)
 
 
+def _conflict_allowlist(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import conflict_allowlist_boot
+
+    return conflict_allowlist_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -481,6 +487,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "run_claims_copied": _run_claims_copied,
     # The live working-memory blocks; the ClickHouse table is kept.
     "working_memory_copy": _working_memory,
+    # The live conflict-allowlist pairs; the ClickHouse table is kept.
+    "conflict_allowlist_copy": _conflict_allowlist,
 }
 
 

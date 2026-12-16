@@ -819,8 +819,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
    `namespaces` array. While an unfinished row holds another scope type or a value that
    does not read so, the new build's first boot stops before it copies the working-memory
-   blocks, its log naming the row's org, and nothing serves until the row is corrected:
-   correct it before step 3.
+   blocks and the conflict allowlist, its log naming the row's org, and nothing serves until
+   the row is corrected: correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -896,10 +896,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the startup probe's budget, and no sync state is read before that copy ends
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
    query that sizes it). Before it serves, the first process under the Postgres authority
-   also copies each live working-memory block into Postgres, about five minutes for a
-   million blocks; count them on ClickHouse with
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`, and with the
-   chart raise `probes.startup.failureThreshold` by 30 for each million, as the startup
+   also copies each live working-memory block and conflict allowlist pair into Postgres,
+   about five minutes for a million rows; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL` and
+   `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL`, and with
+   the chart raise `probes.startup.failureThreshold` by 30 for each million, as the startup
    probe allows 15 minutes, migrations included. A process stopped during the copy loses
    at most one page of it: the next boot goes on from there. A router runs
    `loom router migrate` and starts on the new build before the cells

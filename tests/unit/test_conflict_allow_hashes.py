@@ -38,7 +38,7 @@ from server.memory.domain.definition_disputes import (
     holds,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
-from server.memory.store import MemoryRow, pg_memory
+from server.memory.store import MemoryRow, pg_conflict_allowlist, pg_memory
 from server.memory.store import conflicts as repo
 from server.memory.store.rows import stored_value_text
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -411,8 +411,17 @@ async def test_under_postgres_the_probe_reads_the_heads_not_loom_memory(
         asked.append(args)
         return world.holds(world.heads, *args[2:])
 
+    # Under Postgres the allowlist is Postgres's too: the world's pairs stand for it.
+    async def pairs_of(org: str, ns: str, pairs: Any) -> list[dict[str, Any]]:
+        return [dict(world.pairs[p]) for p in pairs if p in world.pairs]
+
+    async def upsert(rows: list[dict[str, Any]]) -> None:
+        world.pairs.update({(r["memory_key_a"], r["memory_key_b"]): dict(r) for r in rows})
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "pair_still_held", from_heads)
+    monkeypatch.setattr(pg_conflict_allowlist, "pairs_of", pairs_of)
+    monkeypatch.setattr(pg_conflict_allowlist, "upsert", upsert)
     await _allow(target)
     assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
     assert asked == [("o", "n", A, _sha(MONDAY), B, _sha(FRIDAY))]

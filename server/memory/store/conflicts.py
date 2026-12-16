@@ -15,6 +15,9 @@ This repo carries the SQL for:
   - writing conflict-resolution state via memory_repo RMT version rows
   - allowlist CRUD (list / exists / insert / soft-delete)
   - the namespace row and allowlist reads memory.set's conflict check makes
+
+Under the Postgres authority the allowlist is Postgres's, read and written by key
+(`server/memory/store/pg_conflict_allowlist.py`): a remove deletes the pair there.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and, scope_wher
 from server.memory.domain.capture_review import CAPTURE_SQL
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory
+from server.memory.store import pg_conflict_allowlist, pg_memory
 from server.memory.store.lifecycle import superseded_behind
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
 
@@ -480,6 +483,8 @@ async def allowlist_list(
     """Active (non-tombstoned) allowlist entries for one namespace. `bound` says the
     pair holds a content hash: it exempts only the texts it was allowed for. A
     confirmation that two definitions disagree exempts nothing and is not listed."""
+    if pg.enabled():
+        return await pg_conflict_allowlist.listed(org, namespace, int(limit))
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -502,8 +507,12 @@ async def allowlist_insert(
     ch: _CHClient | None = None,
 ) -> None:
     """Bulk insert allowlist rows. Caller canonicalizes the (key_a,
-    key_b) pair to (min, max). Empty short-circuits."""
+    key_b) pair to (min, max). Empty short-circuits. Under the Postgres authority, one
+    upsert in one transaction."""
     if not rows:
+        return
+    if pg.enabled():
+        await pg_conflict_allowlist.upsert(rows)
         return
     ch = ch or _default_client()
     await ch.insert(
@@ -525,8 +534,21 @@ async def allowlist_pairs(
     statement."""
     if not pairs:
         return {}
+    if pg.enabled():
+        rows = await pg_conflict_allowlist.pairs_of(org, namespace, pairs)
+    else:
+        rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
+    return {
+        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
+        for r in rows
+    }
+
+
+async def _allowlist_pairs_ch(
+    org: str, namespace: str, pairs: list[tuple[str, str]], ch: _CHClient | None
+) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    return await ch.query_all(
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
@@ -537,10 +559,6 @@ async def allowlist_pairs(
         """,
         params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
     )
-    return {
-        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
-        for r in rows
-    }
 
 
 async def pair_still_held(
@@ -592,6 +610,8 @@ async def allowlist_exists(
 ) -> bool:
     """True iff a live allowlist row exists for (key_a, key_b). Caller
     passes canonical (min, max) order; this function trusts that."""
+    if pg.enabled():
+        return await pg_conflict_allowlist.exists(org, namespace, key_a, key_b)
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -617,7 +637,11 @@ async def allowlist_remove(
     ch: _CHClient | None = None,
 ) -> None:
     """Soft-delete: set tombstoned_at + append audit_note. Caller
-    passes canonical (min, max) pair."""
+    passes canonical (min, max) pair. Under the Postgres authority the pair is deleted,
+    with no mutation: no reader reads a removed pair or its note."""
+    if pg.enabled():
+        await pg_conflict_allowlist.remove(org, namespace, key_a, key_b)
+        return
     ch = ch or _default_client()
     await ch.execute(
         """
@@ -662,8 +686,25 @@ async def allowlisted_peers(
     hashes the pair holds: the one kept for `memory_key`, then the one kept for the
     peer. Both are '' on an exception by key. A confirmation that two definitions
     disagree exempts no write and is not read."""
+    if pg.enabled():
+        rows = await pg_conflict_allowlist.peers(org, namespace, memory_key)
+    else:
+        rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
+    peers: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
+        if r["memory_key_a"] == memory_key:
+            peers[r["memory_key_b"]] = (a, b)
+        else:
+            peers[r["memory_key_a"]] = (b, a)
+    return peers
+
+
+async def _allowlisted_peers_ch(
+    org: str, namespace: str, memory_key: str, ch: _CHClient | None
+) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    return await ch.query_all(
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
@@ -674,11 +715,3 @@ async def allowlisted_peers(
         """,
         params={"org": org, "ns": namespace, "k": memory_key},
     )
-    peers: dict[str, tuple[str, str]] = {}
-    for r in rows:
-        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
-        if r["memory_key_a"] == memory_key:
-            peers[r["memory_key_b"]] = (a, b)
-        else:
-            peers[r["memory_key_a"]] = (b, a)
-    return peers

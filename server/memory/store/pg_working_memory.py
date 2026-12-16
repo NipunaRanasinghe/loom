@@ -25,10 +25,6 @@ from server.memory.store.rows import next_version, version_over
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 KEY = (*IDENTITY, "block_key")
 COLUMNS = (*KEY, "content", "char_limit", "created_at", "updated_at", "version")
-# Postgres refuses a btree entry over 2,704 bytes; the key's columns stay within this bound,
-# which leaves room for the entry's headers.
-# not a setting: Postgres's btree entry limit fixes it
-_KEY_MAX_BYTES = 2560
 
 # The version of the placeholder a write inserts for a missing block, which no committed row
 # holds: a copied block is stored at version 1 at least.
@@ -60,11 +56,8 @@ Change = Callable[[dict[str, Any] | None], tuple[str, int]]
 
 def unstorable_key(identity: Mapping[str, Any], block_key: str) -> bool:
     """Whether Postgres cannot store or index the block's key: a NUL or a lone surrogate in
-    one of its columns, or a key over `_KEY_MAX_BYTES`. No row holds such a key."""
-    parts = _key(identity, block_key)
-    if pg.unstorable(parts):
-        return True
-    return sum(len(p.encode()) for p in parts) > _KEY_MAX_BYTES
+    one of its columns, or a key over `pg.KEY_MAX_BYTES`. No row holds such a key."""
+    return pg.unstorable_key(_key(identity, block_key))
 
 
 def _key(identity: Mapping[str, Any], block_key: str) -> list[str]:

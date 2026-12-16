@@ -647,10 +647,18 @@ async def _left_behind(
         params=p,
     )
     from server.core import pg
-    from server.memory.store import pg_working_memory
+    from server.memory.store import pg_conflict_allowlist, pg_working_memory
 
-    # Under the Postgres authority the working-memory blocks are Postgres's.
-    moved = {"working_memory"} if pg.enabled() else set()
+    # Under the Postgres authority the working-memory blocks and the allowlist are
+    # Postgres's, which counts them.
+    moved = (
+        {
+            "working_memory": pg_working_memory.counts,
+            "conflict_allowlist": pg_conflict_allowlist.counts,
+        }
+        if pg.enabled()
+        else {}
+    )
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
@@ -658,9 +666,9 @@ async def _left_behind(
         if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    for kind, counts in moved.items():
+        rows += [{"kind": kind, **r} for r in await counts(orgs, None if only is None else keys)]
     if moved:
-        blocks = await pg_working_memory.counts(orgs, None if only is None else keys)
-        rows += [{"kind": "working_memory", **r} for r in blocks]
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 

@@ -200,3 +200,34 @@ async def test_an_empty_table_is_one_read() -> None:
         None,
     )
     assert len(table.reads) == 1
+
+
+async def test_an_unpartitioned_table_is_walked_by_its_probe_alone() -> None:
+    # Fails when the walk of a table with no partition key lists partitions (a scan of
+    # every later row on each page) or stops before the last key.
+    keys = [("o", f"n{i % 3}", f"b{i:05d}") for i in range(2300)]
+    table = Table(keys)
+    rows, after = await boot_copies.walk(table, "loom.t", KEY, KEY, None, live="live")
+    (probe, _), (page, params) = table.reads
+    assert probe == (
+        "SELECT org, namespace, block_key FROM loom.t "
+        "ORDER BY org, namespace, block_key LIMIT 1 OFFSET 999 SETTINGS max_block_size = 1000"
+    )
+    assert page.startswith("SELECT org, namespace, block_key FROM loom.t FINAL WHERE ((org <")
+    assert page.endswith(" AND live ORDER BY org, namespace, block_key")
+    assert set(params) == {"p0", "p1", "p2"}
+    assert len(rows) == 1000 and json.loads(after) == list(sorted(keys)[999])
+
+    table.reads.clear()
+    _, after = await boot_copies.walk(table, "loom.t", KEY, KEY, after)
+    (probe, _), _ = table.reads
+    assert probe.startswith("SELECT org, namespace, block_key FROM loom.t WHERE ((org > {k0")
+    seen: list[tuple[str, ...]] = []
+    after = None
+    while True:
+        rows, after = await boot_copies.walk(Table(keys), "loom.t", KEY, KEY, after)
+        seen += [tuple(r[c] for c in KEY) for r in rows]
+        if after is None:
+            break
+    assert seen == sorted(keys)
+    assert await boot_copies.walk(Table([]), "loom.t", KEY, KEY, None) == ([], None)

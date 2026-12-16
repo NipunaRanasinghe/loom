@@ -125,8 +125,9 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     ran = _names(replay._replayed(scope_type, "postgres"))
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
-    # Every Postgres-only step but the suites', which have no user axis.
-    assert PG_ONLY_STEPS - {"pg_suites.delete"} <= ran and "idempotency.delete" in ran
+    # Every Postgres-only step but the suites' and the allowlist's, which have no user axis.
+    assert PG_ONLY_STEPS - {"pg_suites.delete", "pg_curation.delete"} <= ran
+    assert "idempotency.delete" in ran
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
@@ -247,6 +248,88 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
     ]  # fmt: skip
     events.clear()
     assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
+
+
+def test_each_restore_replays_its_own_half_of_the_allowlist_erasure() -> None:
+    """The allowlist's Postgres rows go by a Postgres step of the namespace scope before
+    every ClickHouse step: a Postgres restore runs it alone, and a ClickHouse restore runs
+    `curation.tombstone` alone, never deleting a pair allowed after the erasure. A user
+    scope has neither: the pairs have no user."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in NAMESPACE_STEPS]
+    at = names.index("pg_curation.delete")
+    assert "pg_curation.delete" in PG_ONLY_STEPS
+    assert at == names.index("pg_working_memory.delete") + 1
+    assert names.index("curation.tombstone") > at
+    assert "pg_curation.delete" not in _names(USER_STEPS)
+    assert steps_pg.PG_CENSUS["pg:loom.conflict_allowlist"] == "pg_curation.delete"
+    assert "pg:loom.conflict_allowlist" in steps_pg.pg_census("namespace")
+    assert "pg:loom.conflict_allowlist" not in steps_pg.pg_census("user_id")
+    on_postgres = _names(replay._replayed("namespace", "postgres"))
+    on_clickhouse = _names(replay._replayed("namespace", "clickhouse"))
+    assert "pg_curation.delete" in on_postgres and "curation.tombstone" not in on_postgres
+    assert "curation.tombstone" in on_clickhouse and "pg_curation.delete" not in on_clickhouse
+
+
+def test_the_allowlist_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's locks and the namespace's own,
+    and only the page that found the last pairs marks the step."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.conflict_allowlist" in sql and org == "o"
+            assert "namespace = $2" in sql
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_curation_by_namespace("o", ["ns-b", "ns-a", "x\x00"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_curation_by_namespace("o\x00", "ns-a")) == 0
     assert events == []
 
 
@@ -466,7 +549,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
-    assert "loom.working_memory" not in sql
+    assert "loom.working_memory" not in sql and "loom.conflict_allowlist" not in sql
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_working_memory.delete"})) == 2
     sql, _ = asked.pop()
     assert sql == (
@@ -487,6 +570,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
         "loom.working_memory": "updated_at",
+        "loom.conflict_allowlist": "allowed_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql

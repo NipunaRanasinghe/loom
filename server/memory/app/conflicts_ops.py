@@ -941,8 +941,8 @@ async def handle_conflicts_allowlist_list(
 async def handle_conflicts_allowlist_remove(
     input: ConflictsAllowlistRemoveInput,
 ) -> ConflictsAllowlistRemoveOutput:
-    """Soft-delete an allow pair via tombstoned_at. Canonicalize the
-    pair so callers can pass keys in any order — the stored row has
+    """Soft-delete an allow pair via tombstoned_at, or under the Postgres authority delete
+    it. Canonicalize the pair so callers can pass keys in any order — the stored row has
     (min, max) regardless."""
     from server.memory.store import conflicts as conflicts_repo
 
