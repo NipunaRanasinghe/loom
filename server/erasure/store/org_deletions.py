@@ -143,6 +143,17 @@ async def open_deletions() -> tuple[list[str], list[Deletion], list[Deletion]]:
     )
 
 
+async def past_batches() -> frozenset[str]:
+    """Under the Postgres authority, the orgs whose open deletion has passed its Postgres
+    batches: a row copied into a Postgres table of theirs now would outlive the job, or send
+    it round again from its count. Read by a one-time step of the first boot."""
+    rows = await pg.fetch(
+        "SELECT org FROM loom.org_deletions WHERE completed_at IS NULL AND step = ANY($1::text[])",
+        [ERASE, DELETE, COUNT, CLOSE],
+    )
+    return frozenset(str(r["org"]) for r in rows)
+
+
 async def start(org: str, d_s: float) -> Deletion:
     """A new record of `org`'s deletion, its stop wait counting from the store's clock now.
     It replaces a cancelled record; Postgres keeps any other record already there."""

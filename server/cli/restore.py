@@ -450,11 +450,14 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
 
 async def _copy_code_repos(ch: Any) -> None:
     """The repository registry is read from its head, which a Postgres restored to before
-    the head's copy holds empty until the copy runs again; otherwise one read of the
-    step's record."""
+    the head's copy holds empty until the copy runs again; otherwise one read of the step's
+    record. The mirror is rebuilt after the registry read (`_rebuild_code_repos_mirror`), so
+    the copy runs without its own rebuild."""
     from server.core import mode_steps, pg_code_repos
+    from server.erasure.store import org_deletions
 
-    await mode_steps.run_once(pg_code_repos.STEP, pg_code_repos.copy_step(ch))
+    step = pg_code_repos.copy_step(ch, org_deletions.past_batches)
+    await mode_steps.run_once(pg_code_repos.STEP, step._replace(clear=None))
 
 
 async def _rebuild_code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:

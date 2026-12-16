@@ -61,7 +61,8 @@ PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
         "client_secret_sealed",
         "org_oidc_connections.client_secret",
     ),
-    # The ClickHouse table is the head's mirror there, without the column.
+    # The repository registry's Postgres head holds the token; its ClickHouse table is the
+    # head's mirror, without the column.
     ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token"),
 )
 # The SEALED tables whose sealed column lives in Postgres alone under the Postgres authority.

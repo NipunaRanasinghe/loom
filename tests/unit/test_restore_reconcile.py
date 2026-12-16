@@ -2017,8 +2017,8 @@ def test_the_repository_registry_is_copied_before_its_read_and_rebuilt_after_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A Postgres restored to before the head's copy holds an empty registry head: the copy
-    runs again before the registry is read, and the mirror is rebuilt from the head after
-    the read, beside the namespace registry's."""
+    runs again before the registry is read, without the step's own rebuild, and the mirror
+    is rebuilt once from the head after the read, beside the namespace registry's."""
     from server.boot import COPY_NAMESPACES
     from server.code.app.index import repo_registry
     from server.core import mode_steps, pg_code_repos
@@ -2031,6 +2031,8 @@ def test_the_repository_registry_is_copied_before_its_read_and_rebuilt_after_it(
 
     async def run_once(name: str, step: Any) -> int:
         order.append(name)
+        if name == pg_code_repos.STEP:
+            assert step.clear is None
         return 0
 
     async def read(ch: Any = None) -> bool:

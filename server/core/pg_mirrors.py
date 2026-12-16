@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
 import operator
@@ -428,28 +429,94 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         await asyncio.sleep(POLL_S)
 
 
-def waits_once[**P, R](op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+def leave_op(ctx: contextvars.Context) -> contextvars.Context:
+    """`ctx` for a task that outlives its op (an erasure saga a removal starts): no op waits
+    for its writes, so each waits where it is."""
+    ctx.run(_owed.set, None)
+    return ctx
+
+
+def waits_once[**P, R](
+    undone: Callable[[Any], bool] | None = None,
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
     """An op whose writes owe mirror rows on its way, inside its claims and before steps
     that must still run (a code op writes the namespace registry and the repository
     registry): under Postgres each write's wait (`landed`) records its deliveries, and the
     op waits for them all once, after its last step and outside every claim. An op that
-    raises answers its own error and waits on nothing; the senders land what it owes."""
+    raises answers its own error and waits on nothing; the senders land what it owes.
 
-    @functools.wraps(op)
-    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-        if not pg.enabled():
-            return await op(*args, **kwargs)
-        owed: dict[str, list[int]] = {}
-        token = _owed.set(owed)
-        try:
-            answer = await op(*args, **kwargs)
-        finally:
-            _owed.reset(token)
-        for org, seqs in owed.items():
-            await landed(org, seqs)
-        return answer
+    An answer that `undone` says reports work the op left undone (a branch partly set up,
+    one retired and not erased) is the only record of it, so it is returned even when the
+    wait runs out, rather than replaced by PUBLICATION_PENDING."""
 
-    return run
+    def wrap(op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        @functools.wraps(op)
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            if not pg.enabled():
+                return await op(*args, **kwargs)
+            owed: dict[str, list[int]] = {}
+            token = _owed.set(owed)
+            try:
+                answer = await op(*args, **kwargs)
+            finally:
+                _owed.reset(token)
+            try:
+                for org, seqs in owed.items():
+                    await landed(org, seqs)
+            except pg_lease.PublicationPending:
+                if undone is None or not undone(answer):
+                    raise
+                log.warning(
+                    "%s answers before its mirror rows landed: its answer reports work left undone",
+                    op.__name__,
+                )
+            return answer
+
+        return run
+
+    return wrap
+
+
+# not a setting: head rows a page of a rebuild reads and sends
+_REBUILD_PAGE = 1000
+
+
+async def rebuild(
+    ch: Any,
+    mirror: Mirror,
+    columns: Sequence[str],
+    convert: Callable[[Any], dict[str, Any]],
+    *,
+    left_out: Sequence[str] = (),
+) -> int:
+    """Make `mirror` equal its Postgres head of the same name, with every process stopped,
+    and return the rows sent: the head rows' `columns` (`*`: every one), each through
+    `convert`, into a twin made from the live table less its `left_out` columns, exchanged
+    for it, the old table dropped, and then every delivery of the table, which the rebuild
+    satisfied, deleted."""
+    twin = f"{mirror.table}_rebuild"
+    key = ("org", *mirror.key)
+    marks = ", ".join(f"${i}" for i in range(1, len(key) + 1))
+    sql = (
+        f"SELECT {', '.join(columns)} FROM {mirror.table} WHERE ({', '.join(key)}) > ({marks}) "
+        f"ORDER BY {', '.join(key)} LIMIT ${len(key) + 1}"
+    )
+    sent = 0
+    after = [""] * len(key)
+    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
+    with publishing():
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"CREATE TABLE {twin} AS {mirror.table}")
+        for column in left_out:
+            await ch.execute(f"ALTER TABLE {twin} DROP COLUMN IF EXISTS {column}")
+        while rows := await pg.fetch(sql, *after, _REBUILD_PAGE):
+            await ch.insert(twin, [convert(r) for r in rows], settings={"async_insert": 0})
+            sent += len(rows)
+            after = [str(rows[-1][c]) for c in key]
+        await ch.execute(f"EXCHANGE TABLES {mirror.table} AND {twin}")
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", mirror.table)
+    return sent
 
 
 # -- the sender -------------------------------------------------------------------------

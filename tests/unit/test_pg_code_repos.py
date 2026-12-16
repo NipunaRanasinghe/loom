@@ -5,7 +5,9 @@ mirror's rebuild without the sealed token, and the readers outside the code plan
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import importlib
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -55,15 +57,50 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
 
 
-def test_the_copy_step_runs_at_the_first_boot() -> None:
+def _gated_steps() -> dict[str, str]:
+    """Each `require_passed(...)` call under server/, by `<path>:<line>`, and the step name
+    its argument resolves to: a constant, a name of its module, or a name of a module it
+    imports."""
+    found = {}
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        if "require_passed(" not in text:
+            continue
+        tree = ast.parse(text)
+        module = importlib.import_module(".".join(path.relative_to(ROOT).with_suffix("").parts))
+        imported = {
+            alias.asname or alias.name: f"{node.module}.{alias.name}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            func = call.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name != "require_passed":
+                continue
+            (arg,) = call.args
+            if isinstance(arg, ast.Constant):
+                value = arg.value
+            elif isinstance(arg, ast.Name):
+                value = getattr(module, arg.id)
+            else:
+                assert isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name), (
+                    f"{path}:{call.lineno}: pass a step name this test can resolve"
+                )
+                value = getattr(importlib.import_module(imported[arg.value.id]), arg.attr)
+            found[f"{path.relative_to(ROOT)}:{call.lineno}"] = value
+    return found
+
+
+def test_every_gate_names_a_step_the_first_boot_runs() -> None:
     assert pg_code_repos.STEP == boot.COPY_CODE_REPOS
-    assert boot.COPY_CODE_REPOS in boot.MODE_STEPS
-    # Every gate names a step the boot runs.
-    for path in (ROOT / "server").rglob("*.py"):
-        for arg in re.findall(
-            r"await (?:mode_steps\.)?require_passed\(([^)]*)\)", path.read_text()
-        ):
-            assert arg in ("STEP", "pg_code_repos.STEP"), (path, arg)
+    gated = _gated_steps()
+    assert gated, "no require_passed call found"
+    unknown = {site: step for site, step in gated.items() if step not in boot.MODE_STEPS}
+    assert unknown == {}
 
 
 # -- fakes ----------------------------------------------------------------------------------
@@ -156,7 +193,10 @@ async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restri
     )
     (upsert, upsert_args), (owe, owe_args) = head["sent"]
     assert upsert.startswith("INSERT INTO loom.code_repos AS c") and "ON CONFLICT" in upsert
-    assert "version" not in upsert.split("VALUES")[0].split("(", 1)[1].split(", version")[0]
+    columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
+    # Postgres sets the version and the update time: the writer sends neither.
+    assert columns[-2:] == ["version", "updated_at"]
+    assert len(upsert_args) == len(columns) - 2
     assert "mirror_deliveries" in owe and owe_args == (ORG, pg_code_repos.TABLE, ["code-a"])
     assert head["landed"] == [(ORG, [41])]
     # The token is sealed in the head; no read of the previous row.
@@ -296,10 +336,17 @@ async def test_every_statement_refuses_until_the_step_has_passed(
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     calls = (
         pg_code_repos.registry_rows(),
+        pg_code_repos.active_count(ORG),
         pg_code_repos.row(ORG, "n"),
+        pg_code_repos.is_registered(ORG, "n"),
+        pg_code_repos.holds(ORG, "n"),
+        pg_code_repos.registered_namespaces(ORG),
         pg_code_repos.restricted("*"),
         pg_code_repos.active_entries([ORG], None),
         pg_code_repos.put({"org": ORG, "namespace": "n"}),
+        pg_code_repos.change_access(
+            ORG, "n", classification="restricted", join_policy="closed", created_by="ann"
+        ),
         pg_code_repos.deactivate(ORG, "n"),
     )
     for call in calls:
@@ -319,6 +366,10 @@ async def test_every_statement_refuses_until_the_step_has_passed(
 
 async def _none() -> list[str]:
     return []
+
+
+async def _no_deletions() -> frozenset[str]:
+    return frozenset()
 
 
 # -- the boot copy and the rebuild ----------------------------------------------------------
@@ -389,7 +440,7 @@ async def test_the_copy_keeps_every_row_and_version_then_rebuilds_without_the_to
         _source_row("code-c", created_by="a\x00b"),
     ]
     ch = _SourceClickHouse(rows, list(pg_code_repos.NAMES))
-    step = pg_code_repos.copy_step(ch)
+    step = pg_code_repos.copy_step(ch, _no_deletions)
     page = await step.page(None)
     assert page.last == [ORG, "code-c"] and page.insert is not None
     sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -440,14 +491,21 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
     head: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     """A Postgres restored to before the step passed finds ClickHouse already the mirror:
-    the rows the head lacks come back from it, and each key is named for its token."""
+    the rows the head lacks come back from it, and each active entry's key is named for its
+    token."""
     columns = list(pg_code_repos.MIRRORED)
-    ch = _SourceClickHouse([_source_row("code-a"), _source_row("code-b")], columns)
-    page = await pg_code_repos.copy_step(ch).page(None)
+    rows = [
+        _source_row("code-a"),
+        _source_row("code-b"),
+        _source_row("code-c", row_kind="access"),  # a maintainer's access row: no token
+        _source_row("code-d", active=False, row_kind="page"),
+    ]
+    ch = _SourceClickHouse(rows, columns)
+    page = await pg_code_repos.copy_step(ch, _no_deletions).page(None)
     assert page.insert is not None
     assert all("github_token_enc" not in s for s in ch.sent)
     sent: list[tuple[str, tuple[Any, ...]]] = []
-    answers = iter(["inserted", None])  # code-b is in the head already
+    answers = iter(["inserted", None, "inserted", "inserted"])  # code-b is in the head already
 
     class Conn(_Conn):
         async def fetchval(self, sql: str, *args: Any) -> Any:
@@ -455,9 +513,32 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
             return next(answers)
 
     with caplog.at_level(logging.WARNING):
-        assert await page.insert(Conn(sent)) == 1
-    assert f"{ORG}/code-a" in caplog.text and "token must be entered again" in caplog.text
-    assert f"{ORG}/code-b" not in caplog.text
+        assert await page.insert(Conn(sent)) == 3
+    assert f"{ORG}/code-a" in caplog.text and "enter its token again" in caplog.text
+    for namespace in ("code-b", "code-c", "code-d"):
+        assert f"{ORG}/{namespace}" not in caplog.text
+
+
+async def test_the_copy_leaves_out_an_org_whose_deletion_is_past_its_postgres_batches(
+    head: dict[str, Any],
+) -> None:
+    """Its deletion would delete no row copied now, and its count would find it."""
+    rows = [_source_row("code-a"), _source_row("code-a", org="gone"), _source_row("z", org="gone")]
+    ch = _SourceClickHouse(rows, list(pg_code_repos.NAMES))
+    reads: list[str] = []
+
+    async def past_batches() -> frozenset[str]:
+        reads.append("read")
+        return frozenset({"gone"})
+
+    step = pg_code_repos.copy_step(ch, past_batches)
+    page = await step.page(None)
+    assert page.last == ["gone", "z"] and page.insert is not None  # the walk still moves on
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    assert await page.insert(_Conn(sent, "inserted")) == 1
+    assert [args[:2] for _, args in sent] == [(ORG, "code-a")]
+    assert (await step.page(page.last)).last is None
+    assert reads == ["read"]  # once a run
 
 
 # -- readers outside the code plane ---------------------------------------------------------
@@ -490,7 +571,10 @@ async def test_sql_access_takes_restricted_repositories_from_the_head(
     assert await sql_access.restricted(ORG, ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
     assert await sql_access.restricted("*", ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
     assert all("code_repos" not in s for s in ch.sent)
-    assert [args for _, args in head["reads"]] == [(ORG,), ("*",)]
+    # One org's rows by the head's key; every org's with no filter on it.
+    (one, one_args), (every, every_args) = head["reads"]
+    assert "WHERE org = $1 AND" in one and one_args == (ORG,)
+    assert "org = " not in every and every_args == ()
 
 
 async def test_sql_access_under_clickhouse_only_sends_one_statement(
@@ -507,6 +591,62 @@ async def test_sql_access_under_clickhouse_only_sends_one_statement(
         "UNION ALL SELECT org, namespace FROM loom.code_repos FINAL "
         "WHERE classification = 'restricted' AND {org:String} IN ('*', org)"
     ]
+
+
+async def test_the_name_in_use_check_reads_live_entries_from_the_head(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ClickHouse table is a mirror under Postgres: the check reads no row of it, so it
+    never waits on the org's deliveries of the registry."""
+    from server.identity.store import namespace_census
+
+    held: list[bool] = [True]
+
+    async def fetchval(sql: str, *args: Any) -> Any:
+        head["reads"].append((sql, args))
+        return held[0]
+
+    class Ch:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            self.sent.append(sql)
+            return None
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    ch = Ch()
+    assert await namespace_census.in_use(ORG, "code-a", [], ch=ch)
+    assert ch.sent == []
+    ((sql, args),) = head["reads"]
+    assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in sql
+    assert args == (ORG, "code-a")
+    held[0] = False
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch)
+    (statement,) = ch.sent
+    assert "loom.code_repos" not in statement and "loom.knowledge_sources" in statement
+
+
+async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.store import namespace_census
+
+    async def refuse(*a: Any, **k: Any) -> Any:
+        raise AssertionError("no Postgres statement under ClickHouse-only")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_code_repos, "holds", refuse)
+    sent: list[str] = []
+
+    class Ch:
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            sent.append(sql)
+            return None
+
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=Ch())
+    (statement,) = sent
+    assert "(SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String}" in statement
 
 
 async def test_the_export_lists_repositories_from_the_head(

@@ -499,7 +499,12 @@ async def _require_repo_room(org: str) -> None:
         raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
 
 
-@pg_mirrors.waits_once
+def _skipped_branches(out: CodeRepoAddOutput) -> bool:
+    # A skipped branch may be partly set up, and the answer is the only record of it.
+    return bool(out.skipped)
+
+
+@pg_mirrors.waits_once(undone=_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -611,7 +616,7 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
-@pg_mirrors.waits_once
+@pg_mirrors.waits_once()
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
@@ -646,7 +651,12 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     return out
 
 
-@pg_mirrors.waits_once
+def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
+    # No retry lists such a branch again, so the answer is the only record of it.
+    return any(r.retired for r in out.refused)
+
+
+@pg_mirrors.waits_once(undone=_retired_not_erased)
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
     """A maintainer retires the branches of a repository their confirmation named, in one
     call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
@@ -933,7 +943,7 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-@pg_mirrors.waits_once
+@pg_mirrors.waits_once()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -1142,7 +1152,7 @@ async def _write_directory_access(
         await ch.insert("loom.namespaces", [{**row, **changes}])
 
 
-@pg_mirrors.waits_once
+@pg_mirrors.waits_once()
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
     on the namespace) sets its classification and join policy. The decision

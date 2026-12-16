@@ -963,10 +963,10 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     steps: list[str] = []
     owed: set[int] = {5, 6}
 
-    async def change(org: str, ns: str, edit: Any, *, wait: bool = True) -> None:
-        assert grant_claims._account(ORG, ns)[0] in claims.held
+    async def change(org: str, ns: str, edit: Any, *, wait: bool = True) -> Any:
+        assert grant_claims._account(ORG, ns)[0] in claims.held and not wait
         steps.append("directory row")
-        await pg_mirrors.landed(org, [5])
+        return h.pg_registry.Written(owed={org: [5]})
 
     async def upsert(c, *, classification, join_policy, created_by, current, ch=None):
         steps.append("registry row")

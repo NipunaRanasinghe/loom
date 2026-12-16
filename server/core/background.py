@@ -77,10 +77,11 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 def _outside_lane() -> contextvars.Context:
     # Imported here: ch loads the driver, and lease_writes imports leases, which imports
     # this module.
-    from server.core import lease_writes, pg
+    from server.core import lease_writes, pg, pg_mirrors
     from server.core.ch import shared_context
 
-    return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
+    ctx = lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
+    return pg_mirrors.leave_op(ctx)
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
