@@ -38,6 +38,13 @@ Key = tuple[str, str, str]
 # version).
 Sent = tuple[str, str, str, str, str, int]
 
+# A saved head's widest index entry is its saver's (`conversation_states_by_user`, and
+# `conversation_states_released` for its releaser): the org, the user and the key.
+# Postgres refuses an entry over 2,704 bytes, so their text stays within this bound, which
+# leaves room for the entry's and its columns' headers.
+# not a setting: Postgres's btree entry limit fixes it
+_KEY_MAX_BYTES = 2560
+
 # The commit's clock in microseconds, from the epoch, so the session's time zone does not
 # enter it.
 _NOW_US = "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint"
@@ -171,6 +178,20 @@ class Head(NamedTuple):
         if self.released_by and self.tombstoned_at is None:
             return self.released_by
         return "-"
+
+
+def key_too_long(org: str, namespace: str, key: Key, user_id: str) -> bool:
+    """Whether a head of `key` saved by `user_id` would make an index entry Postgres
+    refuses. The text must be storable (`pg.unstorable`)."""
+    return sum(len(part.encode()) for part in (org, namespace, *key, user_id)) > _KEY_MAX_BYTES
+
+
+def unheadable(org: str, namespace: str, key: Key, user_id: str) -> bool:
+    """Whether Postgres cannot store a head of `key` saved by `user_id`: text it cannot
+    store, or a key too long for its indexes."""
+    return pg.unstorable((org, namespace, *key, user_id)) or key_too_long(
+        org, namespace, key, user_id
+    )
 
 
 def _head(row: Any) -> Head:
@@ -681,34 +702,34 @@ async def copy_ended() -> bool:
     )
 
 
-async def insert_copied(conn: Any, heads: Sequence[Head]) -> int:
-    """Insert the copied heads, each kept where a head of its key exists (a page read again
-    after a stop sends the same state at a later version); returns how many."""
+async def insert_copied(conn: Any, heads: Sequence[Head]) -> list[Head]:
+    """Insert the copied heads where no head of their key exists; returns those inserted,
+    whose projection rows the copy sends. A key with a head keeps it: the copy runs again
+    only after a Postgres restore to a point before it ended, and the head is newer."""
     if not heads:
-        return 0
+        return []
     ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
-    return int(
-        await conn.fetchval(
-            "WITH copied AS (INSERT INTO loom.conversation_states (org, namespace, thread_id, "
-            "agent, msg_id, user_id, is_saved, saved_at, ts, version) SELECT * FROM unnest("
-            "$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
-            "$7::bool[], $8::timestamptz[], $9::timestamptz[], $10::bigint[]) "
-            "ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM copied",
-            *[
-                [getattr(h, f) for h in ordered]
-                for f in (
-                    "org",
-                    "namespace",
-                    "thread_id",
-                    "agent",
-                    "msg_id",
-                    "user_id",
-                    "is_saved",
-                    "saved_at",
-                    "ts",
-                    "version",
-                )
-            ],
-        )
-        or 0
+    rows = await conn.fetch(
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        "user_id, is_saved, saved_at, ts, version) SELECT * FROM unnest("
+        "$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+        "$7::bool[], $8::timestamptz[], $9::timestamptz[], $10::bigint[]) "
+        "ON CONFLICT DO NOTHING RETURNING org, namespace, thread_id, agent, msg_id",
+        *[
+            [getattr(h, f) for h in ordered]
+            for f in (
+                "org",
+                "namespace",
+                "thread_id",
+                "agent",
+                "msg_id",
+                "user_id",
+                "is_saved",
+                "saved_at",
+                "ts",
+                "version",
+            )
+        ],
     )
+    inserted = {(r["org"], r["namespace"], r["thread_id"], r["agent"], r["msg_id"]) for r in rows}
+    return [h for h in ordered if (h.org, h.namespace, *h.key) in inserted]

@@ -4,7 +4,9 @@ knowledge_source_sync worker runs (server/knowledge/app/source_sync.py). `loom k
 migrate-originals`: the originals held in ClickHouse moved to the document bucket
 (server/knowledge/app/originals.py). `loom knowledge copy-threads`: the conversation
 thread rows ClickHouse holds copied into their Postgres heads
-(server/knowledge/app/threads_boot.py). `loom knowledge source`: the sources over a running
+(server/knowledge/app/threads_boot.py). `loom knowledge copy-saved`: the saved state of the
+conversation messages ClickHouse holds copied into their Postgres heads
+(server/knowledge/app/saved_boot.py). `loom knowledge source`: the sources over a running
 server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
 document vector search method over a running server
 (server/cli/knowledge_vector_search.py). `loom knowledge schema-checks`: a namespace's
@@ -92,6 +94,15 @@ def register_knowledge_cli(sub: Any) -> None:
         "returns at once once the copy has ended. See docs/operations/upgrades.md.",
     )
     p_threads.set_defaults(func=_cmd_copy_threads)
+    p_saved = ksub.add_parser(
+        "copy-saved",
+        help="Under the Postgres authority, copy the saved state of the conversation messages "
+        "ClickHouse holds into their Postgres heads, the walk a boot runs, with no time bound: "
+        "for more saved messages than a boot copies. Run it with every server and worker of "
+        "the deployment stopped; cut short, it goes on from where it stopped when run again, "
+        "and returns at once once the copy has ended. See docs/operations/upgrades.md.",
+    )
+    p_saved.set_defaults(func=_cmd_copy_saved)
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
@@ -197,6 +208,36 @@ def _cmd_copy_threads(args: argparse.Namespace) -> int:
         print(
             f"the copy has ended: {copied.rows} thread rows copied by this run, {copied.skipped} "
             "left in ClickHouse holding text or a key Postgres cannot store"
+        )
+        return 0
+
+    return run_connected(_run)
+
+
+def _cmd_copy_saved(args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    if not pg.enabled():
+        print(
+            "error: ClickHouse-only keeps saved messages in ClickHouse; nothing to copy",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def _run(ch: Any) -> int:
+        from server import boot
+        from server.knowledge.app import saved_boot
+
+        # As a boot opens it: the Postgres migrations create the heads' table.
+        await boot.start_postgres(ch)
+        copied = await saved_boot.walk(
+            ch,
+            say=lambda c: print(f"copied {c.heads} saved messages in {c.pages} pages", flush=True),
+        )
+        print(
+            f"the copy has ended: {copied.heads} saved messages copied by this run, "
+            f"{copied.unstorable} kept in ClickHouse alone with a head Postgres cannot store, "
+            f"{copied.left_out} left out for an erasure not completed"
         )
         return 0
 

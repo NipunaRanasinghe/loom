@@ -1,7 +1,8 @@
 """The publication of conversation message heads (`pg_conversation_states`) to their
 ClickHouse projection, `loom.conversation_states`, through the delivery pass's publish
 loop (`server.workers.pg_publish_jobs`) or, for a write that answers once its rows land,
-by the writer itself (`send`). Why a job sends what it does: docs/architecture/
+by the writer itself (`send`), whose replay answers PUBLICATION_PENDING until it lands
+(`replayed`). Why a job sends what it does: docs/architecture/
 storage-layout.md, "Conversation state".
 
 A job names one thread and one saver. It sends each of its keys' heads as Postgres holds
@@ -23,6 +24,7 @@ from typing import Any
 from server.core import jobs, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
+from server.core.pg_lease import PublicationPending
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND
 from server.knowledge.store import pg_conversation_states as states
 from server.settings import settings
@@ -139,3 +141,12 @@ async def conversation_reads(org: str, namespaces: Collection[str]) -> AsyncIter
         recent = True
     with sequential_reads() if recent else contextlib.nullcontext():
         yield
+
+
+async def replayed(org: str, namespace: str, keys: Collection[states.Key]) -> None:
+    """PublicationPending while a publication of one of `keys`, which the request read, has
+    not landed: a replay of the write that enqueued it answers so until it does. A key
+    Postgres cannot store has no publication job."""
+    stored = [k for k in keys if not pg.unstorable(k)]
+    if await states.publication_pending(org, namespace, stored):
+        raise PublicationPending

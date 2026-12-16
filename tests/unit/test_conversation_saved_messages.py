@@ -232,11 +232,13 @@ async def test_a_tombstone_still_in_its_head_refuses_the_save_under_postgres(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Under the Postgres authority a compaction's tombstone whose publication has not
-    landed is in its head alone, and the projection still reads the turn live: the save is
-    refused as deleted before it flags a row. ClickHouse-only reads no head."""
+    landed is in its head alone, and the projection still reads the turn live: the save's
+    read of the message takes the head's tombstone, so its own check refuses it as deleted.
+    ClickHouse-only reads no head."""
     from server.core import pg
     from server.knowledge.app import conversations
     from server.knowledge.store import pg_conversation_states as states
+    from tests.unit.test_conversation_live_reads import Recorder
 
     asked: list[Any] = []
     head = states.Head(
@@ -262,20 +264,32 @@ async def test_a_tombstone_still_in_its_head_refuses_the_save_under_postgres(
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(states, "read_by_keys", read_by_keys)
-    store = _Store(monkeypatch, [_stored(), _MINE], _embedding(current=1, unsaved=1))
-    out = await conversations.handle_conversation_save_message(_save_input())
+    row = {
+        "n": 1,
+        "role": "user",
+        "content": "hello",
+        "last_user_id": "-",
+        "run_id": "",
+        "writer": "w",
+        "last_ts": _TS,
+        "last_saved_at": None,
+        "owners": ["-"],
+        "tombstoned": False,
+        "unsaved": 1,
+    }
+    ch = Recorder({"count() AS n": [row]})
+    from server.knowledge.store import conversations as conversation_repo
 
+    stored = await conversation_repo.message_state(
+        "o", "n", "client", "c-1", "m-1", user_id="u-1", ch=ch
+    )
+
+    assert stored is not None
     if postgres:
         assert asked == [("o", "n", ("c-1", "client", "m-1"))]
-        assert (out.indexed, out.reason, store.marked) == (False, "deleted", [])
-        # A key Postgres cannot store has no head, and is never sent to Postgres.
-        asked.clear()
-        nul = ConversationSaveMessageInput(**{**_save_input().model_dump(), "message_id": "m\x00"})
-        await conversations.handle_conversation_save_message(nul)
-        assert asked == []
+        assert conversations._save_refusal(stored, "u-1") == "deleted"
     else:
-        assert asked == []
-        assert (out.indexed, out.reason) == (True, "")
+        assert asked == [] and conversations._save_refusal(stored, "u-1") is None
 
 
 @pytest.mark.asyncio

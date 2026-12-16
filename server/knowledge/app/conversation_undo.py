@@ -16,7 +16,7 @@ from server.knowledge.api.models_conversations import (
     ConversationUndoImportInput,
     ConversationUndoImportOutput,
 )
-from server.knowledge.app import state_tombstones
+from server.knowledge.app import state_publish, state_tombstones
 from server.knowledge.app.session_reach import my_writer_list
 from server.knowledge.domain.conversations import shows_titler_work
 from server.knowledge.store import conversation_batches as batches
@@ -141,7 +141,7 @@ async def _tombstone_page_heads(
         )
     if pending is not None:
         raise pending
-    await state_tombstones.replayed(org, namespace, keys)
+    await state_publish.replayed(org, namespace, keys)
     return len(taken), len({(agent, tid) for tid, agent, _ in taken})
 
 

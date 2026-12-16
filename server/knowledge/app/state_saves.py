@@ -3,29 +3,35 @@ head takes them (`pg_conversation_states`) and the writer publishes it before it
 where ClickHouse-only rewrites the message's rows with a waited mutation
 (docs/architecture/storage-layout.md, "Conversation state").
 
-A key Postgres cannot store (`pg.unstorable`) has no head, so it is neither saved nor
-unsaved: both refuse it before any write.
+A message whose head Postgres cannot store (text it cannot store, or a key too long for its
+indexes) has no head, so it is neither saved nor unsaved: both refuse it before any write.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from server.core import jobs, pg
 from server.core.datetimes import as_aware_utc
-from server.core.pg_lease import PublicationPending
-from server.knowledge.app import state_publish
+from server.core.errors import ValidationError
 from server.knowledge.store import pg_conversation_states as states
 from server.knowledge.store import pg_threads
 
 
-def refuse_unstorable(*, conversation_id: str, agent: str, message_id: str, user_id: str) -> None:
-    """ValidationError (422) naming the first field Postgres cannot store: its saved state
-    would have no head."""
+def refuse_headless(org: str, namespace: str, key: states.Key, user_id: str) -> None:
+    """ValidationError (422) for a save or an unsave of a message whose head Postgres
+    cannot store: naming the first field that holds text it cannot store, or the key's
+    length past what its indexes take."""
+    thread_id, agent, msg_id = key
     pg_threads.refuse_unstorable(
-        conversation_id=conversation_id, agent=agent, message_id=message_id, user_id=user_id
+        conversation_id=thread_id, agent=agent, message_id=msg_id, user_id=user_id
     )
+    if states.key_too_long(org, namespace, key, user_id):
+        raise ValidationError(
+            "message_id is too long: with the org, namespace, conversation_id, agent and "
+            "user_id it passes the bytes Postgres can index",
+            field="message_id",
+        )
 
 
 async def claim(
@@ -52,13 +58,3 @@ async def unsave(
         if head is None:
             return []
         return await states.publish(conn, org, namespace, [head], held=True)
-
-
-async def send(held: Sequence[jobs.Job]) -> PublicationPending | None:
-    """Publish what the write enqueued held: the PublicationPending the caller raises once
-    its other writes are done, or None once the rows landed."""
-    try:
-        await state_publish.send(held)
-    except PublicationPending as e:
-        return e
-    return None

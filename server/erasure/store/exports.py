@@ -203,8 +203,22 @@ async def export_knowledge(
 _CONVERSATION_BYTES = "length(content) + length(reasoning) + length(metadata)"
 _CONVERSATION_ORDER = "namespace, thread_id, ts, msg_id"
 _CONVERSATION_COLUMNS = (
-    "org, namespace, agent, user_id, thread_id, msg_id, role, content, reasoning,"
-    " metadata, tokens, run_id, ts, is_saved, saved_at, tombstoned_at"
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "thread_id",
+    "msg_id",
+    "role",
+    "content",
+    "reasoning",
+    "metadata",
+    "tokens",
+    "run_id",
+    "ts",
+    "is_saved",
+    "saved_at",
+    "tombstoned_at",
 )
 
 
@@ -250,20 +264,24 @@ async def export_conversations(
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     column = "user_id" if scope_type == "user_id" else "namespace"
-    source, live, columns = "loom.conversations", turn_liveness.stamp_sql(), _CONVERSATION_COLUMNS
+    source, live = "loom.conversations", turn_liveness.stamp_sql()
+    columns = ", ".join(_CONVERSATION_COLUMNS)
     in_scope = f"{column} = {{scope:String}}"
     if pg.enabled():
         # The scope's tombstones and saved state in the projection, through joins that
         # spill to disk: a user's turns are not a key range of it, so a user scope reads
-        # the org's. A user's turns are its own and those it claims (`turn_saves`).
-        bound = "org = {org:String}" + (
-            " AND namespace = {scope:String}" if column == "namespace" else ""
-        )
-        source += turn_liveness.gone_join(bound) + turn_saves.state_join(bound)
-        live = turn_liveness.joined_live_sql()
-        columns = ", ".join(_from_states(c.strip()) for c in columns.split(","))
-        if column == "user_id":
+        # the org's tombstones. A user's turns are its own and those it claims
+        # (`turn_saves`), so its saved state is read from its claims alone.
+        bound = "org = {org:String}"
+        saves = bound
+        if column == "namespace":
+            bound = saves = bound + " AND namespace = {scope:String}"
+        else:
+            saves = turn_saves.claimed_bound(bound, "{scope:String}")
             in_scope = f"{turn_saves.user_column()} = {{scope:String}}"
+        source += turn_liveness.gone_join(bound) + turn_saves.state_join(saves)
+        live = turn_liveness.joined_live_sql()
+        columns = ", ".join(map(_from_states, _CONVERSATION_COLUMNS))
     tomb_clause = "" if include_tombstoned else f" AND {live}"
     where = (
         f"org = {{org:String}} AND {in_scope}"

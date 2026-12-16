@@ -86,34 +86,21 @@ async def opening_turns(
     the user it belongs to: its saver, if it has one (`turn_saves`), else its writer's."""
     ch = ch or _default_client()
     bound = "org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
-    params = {"o": org, "ns": namespace, "tid": thread_id, "lim": limit}
+    live = turn_liveness.live_sql(bound, heads=pg.enabled())
+    user, joined = "user_id", ""
     if pg.enabled():
-        with sequential_reads():
-            return await ch.query_all(
-                f"""
-                SELECT c.role AS role, c.content AS content,
-                       {turn_saves.user_column("c")} AS user_id
-                FROM loom.conversations AS c{turn_saves.state_join(bound)}
-                WHERE c.org = {{o:String}} AND c.namespace = {{ns:String}}
-                  AND c.thread_id = {{tid:String}}
-                  AND {turn_liveness.live_sql(bound, heads=True, alias="c")}
-                  AND c.role IN ('user', 'assistant')
-                ORDER BY c.ts ASC, c.msg_id ASC
-                LIMIT {{lim:UInt32}}
-                """,
-                params=params,
-            )
-    live = turn_liveness.live_sql(bound, heads=False)
+        user = f"{turn_saves.user_column()} AS user_id"
+        joined = turn_saves.state_join(bound)
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT role, content, user_id FROM loom.conversations
+            SELECT role, content, {user} FROM loom.conversations{joined}
             WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
               AND {live} AND role IN ('user', 'assistant')
             ORDER BY ts ASC, msg_id ASC
             LIMIT {{lim:UInt32}}
             """,
-            params=params,
+            params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
         )
 
 

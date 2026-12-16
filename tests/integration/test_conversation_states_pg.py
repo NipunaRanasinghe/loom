@@ -842,7 +842,7 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     )
     assert taken == {r[:3] for r in compacted} and pending is None
     assert await _head(org, ("t", "a", "m0")) is None  # landed, so deleted
-    await state_tombstones.replayed(org, NS, [r[:3] for r in compacted])
+    await state_publish.replayed(org, NS, [r[:3] for r in compacted])
 
     reach = everyone(NS)
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=reach)
@@ -881,8 +881,8 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
 async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
     stores: str, ch_client: Any
 ) -> None:
-    """A save that lands while the summary is written flags the turn's rows: the
-    tombstone, under the saved-message lock, leaves it in the thread and the saved list."""
+    """A save that lands while the summary is written claims the turn's head: the
+    tombstone skips the saved head and leaves the turn in the thread, saved."""
     org = unique_org("states")
     t0 = _now() - timedelta(minutes=10)
     _rows(
@@ -890,9 +890,7 @@ async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
         [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)],
     )
     window = await conversation_repo.live_messages(org, NS, "a", "t")
-    await conversation_repo.mark_message_saved(
-        "loom.conversations", org, NS, "a", "t", "m1", user_id="u"
-    )
+    assert await _save(org, ("t", "a", "m1"), "u")
     read = [("t", "a", str(r["msg_id"]), r["ts"]) for r in window[:2]]
     async with conversation_repo.saved_message_write_lock(org, NS, "t"):
         taken, pending = await state_tombstones.tombstone(
@@ -901,15 +899,16 @@ async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
     assert taken == {("t", "a", "m0")} and pending is None
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
     assert [r.msg_id for r in thread] == ["m1", "m2", "m3"]
-    assert await _head(org, ("t", "a", "m1")) is None
+    head = await _head(org, ("t", "a", "m1"))
+    assert head is not None and head.is_saved and head.tombstoned_at is None
 
 
 async def test_a_save_while_a_tombstone_publication_is_pending_is_refused(
     stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tombstone whose send failed is in its head alone until the delivery pass lands it:
-    a save of the turn meanwhile is refused as deleted and flags no row, and once delivered
-    the turn is out of the thread and saved by nobody."""
+    a save of the turn meanwhile reads the head, is refused as deleted and claims nothing,
+    and once delivered the turn is out of the thread and saved by nobody."""
     org = unique_org("states")
     t0 = _now() - timedelta(minutes=10)
     _rows(
@@ -949,7 +948,8 @@ async def test_a_save_while_a_tombstone_publication_is_pending_is_refused(
     assert [r.msg_id for r in thread] == ["m1", "m2"]
     stored = await conversation_repo.message_state(org, NS, "a", "t", "m0", user_id="u")
     assert stored is not None and stored.tombstoned and stored.unsaved == 1
-    assert await conversation_repo.saved_turns(org, NS, [("t", "a", "m0")]) == set()
+    # the landing deleted the unclaimed tombstone head: the projection keeps the tombstone
+    assert await _head(org, ("t", "a", "m0")) is None
     out = await conversations.handle_conversation_save_message(save)
     assert (out.indexed, out.reason) == (False, "deleted")
 
@@ -977,9 +977,7 @@ async def test_an_undo_of_a_large_import_pages_to_its_end(
             for j in range(2)
         ],
     )
-    await conversation_repo.mark_message_saved(
-        "loom.conversations", org, NS, "cli", "t00", "m0", user_id=WRITER
-    )
+    assert await _save(org, ("t00", "cli", "m0"), WRITER)
 
     async def writers(org_: str, me: str) -> tuple[str, ...]:
         return (WRITER,)

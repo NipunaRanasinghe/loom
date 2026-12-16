@@ -942,6 +942,7 @@ class _Heads:
             tombstoned_at=T0 if gone else None,
             summary_msg_id="",
             released_by="",
+            released_ts=None,
             ts=T0,
             version=1,
         )
@@ -951,7 +952,7 @@ class _Heads:
 def heads(monkeypatch) -> _Heads:
     from server.core import pg
     from server.core.pg_lease import PublicationPending
-    from server.knowledge.app import state_tombstones
+    from server.knowledge.app import state_publish, state_tombstones
     from server.knowledge.store import pg_conversation_states
 
     state = _Heads()
@@ -973,7 +974,7 @@ def heads(monkeypatch) -> _Heads:
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
-    monkeypatch.setattr(state_tombstones, "replayed", replayed)
+    monkeypatch.setattr(state_publish, "replayed", replayed)
     monkeypatch.setattr(pg_conversation_states, "read_by_keys", read_by_keys)
     return state
 

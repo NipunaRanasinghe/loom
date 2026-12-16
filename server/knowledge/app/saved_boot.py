@@ -1,5 +1,6 @@
 """The copy of the saved state ClickHouse's `loom.conversations` holds into the conversation
-message heads, run once before a process serves under the Postgres authority.
+message heads, run once before a process serves under the Postgres authority, or by
+`loom knowledge copy-saved`.
 
 Under the Postgres authority a message's saved state is its head
 (server/knowledge/store/pg_conversation_states.py), published to ClickHouse's
@@ -7,20 +8,25 @@ Under the Postgres authority a message's saved state is its head
 earlier build saved messages holds that state on the rows alone (`is_saved`, `saved_at`,
 the saver as `user_id`). The first boot copies it: a walk in (org, namespace, thread_id)
 order, a page at a time, each page one transaction that locks the walk row in
-`loom.saved_states_backfill`, reads the page's saved messages, sends their projection rows
-and marks their namespaces, then inserts the heads at the same version and saves the
-page's last thread. The release that brings the heads is a full stop, so nothing else
-writes while the copy runs, and a stop between the send and the commit reads the page
-again: the projection keeps the same state at a later version, and the head insert keeps
-the first. A message Postgres cannot store (`pg.unstorable`) gets its projection row and
-no head. The messages in the scope of an erasure not completed are left out, so the saga,
-when it resumes, meets none the copy brought back. The rows are not cleared: they are the
-messages.
+`loom.saved_states_backfill`, reads the page's saved messages, inserts the heads no head of
+their key holds, sends those heads' projection rows and marks their namespaces, then saves
+the page's last thread. The release that brings the heads is a full stop, so nothing else
+writes while the copy runs, and a stop before the commit leaves no head: the page is read
+again and sent again, which the projection keeps at a later version. A message whose head
+Postgres cannot store (`pg_conversation_states.unheadable`: a NUL in its key or its saver,
+or a key too long for the indexes) gets its projection row and no head. The messages in
+the scope of an erasure not completed are left out, so the saga, when it resumes, meets
+none the copy brought back. The rows are not cleared: they are the messages.
+
+A boot copies only as many saved rows as fit its share of the startup budget
+(`SAVED_BOOT_COPY_MAX_ROWS`); more are copied by the command with every process stopped
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,15 +42,25 @@ from server.workers import pg_publish_jobs
 
 log = logging.getLogger("loom.knowledge.saved_boot")
 
+# The saved rows one walker copies in this copy's 240 s share of the 900 s startup budget,
+# at the rate the thread copy assumes for hosted stores (about 4,200 heads a second). A
+# count above it refuses the boot and names the command.
+# not a setting: it sizes the copy to the startup probe's budget, which no setting moves
+SAVED_BOOT_COPY_MAX_ROWS = 1_000_000
 # not a setting: a page's saved rows, two ClickHouse reads by key range and one insert
 PAGE_ROWS = 5000
+COMMAND = "loom knowledge copy-saved"
+
+
+class SavedCopyTooLarge(RuntimeError):
+    """The saved rows are more than a boot copies within its budget."""
 
 
 @dataclass
 class Copied:
     pages: int = 0
     heads: int = 0
-    # Saved messages Postgres cannot store: a projection row, no head.
+    # Saved messages whose head Postgres cannot store: a projection row, no head.
     unstorable: int = 0
     # Saved messages in the scope of an erasure not completed.
     left_out: int = 0
@@ -96,16 +112,23 @@ def _left_out(ledger: list[dict[str, Any]]) -> _LeftOut:
 
 async def copy_at_boot(ch: Any) -> Copied:
     """Under the Postgres authority, copy the saved messages into heads unless the copy has
-    ended. ClickHouse-only, nothing."""
+    ended; refuses the boot when they are too many for it. ClickHouse-only, nothing."""
     if not pg.enabled():
         return Copied()
     with query_tag("boot.saved_states_copy"):
         if await states.copy_ended():
             return Copied()
+        rows = await conversation_repo.saved_row_count(SAVED_BOOT_COPY_MAX_ROWS, ch=ch)
+        if rows > SAVED_BOOT_COPY_MAX_ROWS:
+            raise SavedCopyTooLarge(
+                f"loom.conversations holds more than {SAVED_BOOT_COPY_MAX_ROWS} saved rows, "
+                f"more than a boot copies into Postgres: stop every process, run `{COMMAND}` "
+                "with this build, then start the servers"
+            )
         copied = await walk(ch)
     if copied.pages:
         log.info(
-            "copied %d saved conversation messages into Postgres; %d holding a key Postgres "
+            "copied %d saved conversation messages into Postgres; %d whose head Postgres "
             "cannot store kept in ClickHouse alone; %d left out for an erasure not completed",
             copied.heads,
             copied.unstorable,
@@ -114,9 +137,9 @@ async def copy_at_boot(ch: Any) -> Copied:
     return copied
 
 
-async def walk(ch: Any) -> Copied:
-    """The walk from its saved key to the end; returns at once once another process ended
-    it."""
+async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copied:
+    """The walk from its saved key to the end; returns at once when it has ended, and once
+    another process ended it. `say` hears the totals after each page."""
     copied = Copied()
     left_out = _left_out(await ledger_reads.uncompleted())
     # The boot's own session: no statement timeout, so a page queued behind another
@@ -134,21 +157,31 @@ async def walk(ch: Any) -> Copied:
                 kept = [r for r in rows if not left_out.covers(r)]
                 version = await states.clock_us(conn)
                 heads = [_head(r, version) for r in kept]
-                await pg_publish_jobs.insert(
-                    state_publish.PROJECTION, [state_publish.head_row(h) for h in heads]
+                headless = [h for h in heads if _unheadable(h)]
+                inserted = await states.insert_copied(
+                    conn, [h for h in heads if not _unheadable(h)]
                 )
-                await states.mark({(h.org, h.namespace) for h in heads})
-                stored = [h for h in heads if not pg.unstorable((h.org, h.namespace, *h.key))]
-                copied.heads += await states.insert_copied(conn, stored)
+                sent = headless + inserted
+                await pg_publish_jobs.insert(
+                    state_publish.PROJECTION, [state_publish.head_row(h) for h in sent]
+                )
+                await states.mark({(h.org, h.namespace) for h in sent})
                 if last is None:
                     await states.end_copy(conn)
                 else:
                     await states.advance_copy(conn, last)
             copied.pages += 1
-            copied.unstorable += len(heads) - len(stored)
+            copied.heads += len(inserted)
+            copied.unstorable += len(headless)
             copied.left_out += len(rows) - len(kept)
+            if say is not None:
+                say(copied)
             if last is None:
                 return copied
+
+
+def _unheadable(head: states.Head) -> bool:
+    return states.unheadable(head.org, head.namespace, head.key, head.user_id)
 
 
 def _head(row: dict[str, Any], version: int) -> states.Head:
@@ -164,6 +197,7 @@ def _head(row: dict[str, Any], version: int) -> states.Head:
         tombstoned_at=None,
         summary_msg_id="",
         released_by="",
+        released_ts=None,
         ts=as_aware_utc(row["last_ts"]),
         version=version,
     )

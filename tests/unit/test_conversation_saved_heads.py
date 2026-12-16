@@ -17,9 +17,11 @@ from server.core import pg
 from server.core.errors import ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import conversations as app
-from server.knowledge.app import state_saves, state_tombstones
+from server.knowledge.app import saved_boot, state_publish, state_saves
 from server.knowledge.store import conversations as repo
-from server.knowledge.store.pg_conversation_states import Head
+from server.knowledge.store import pg_conversation_states
+from server.knowledge.store.pg_conversation_states import Head, unheadable
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.session_reach_fakes import everyone
 from tests.unit.test_conversation_live_reads import Recorder
 from tests.unit.test_conversation_saved_messages import (
@@ -67,7 +69,8 @@ class _Heads:
 
         async def send(held):
             self.sent.append(list(held))
-            return PublicationPending() if self.late else None
+            if self.late:
+                raise PublicationPending
 
         async def replayed(org, namespace, keys):
             self.probed.append(list(keys))
@@ -77,8 +80,8 @@ class _Heads:
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(state_saves, "claim", claim)
         monkeypatch.setattr(state_saves, "unsave", unsave)
-        monkeypatch.setattr(state_saves, "send", send)
-        monkeypatch.setattr(state_tombstones, "replayed", replayed)
+        monkeypatch.setattr(state_publish, "send", send)
+        monkeypatch.setattr(state_publish, "replayed", replayed)
 
 
 @pytest.fixture
@@ -190,6 +193,23 @@ async def test_a_save_of_a_key_postgres_cannot_store_answers_422(
     assert store.appends == [] and store.marked == [] and heads.claims == []
 
 
+# Three ids of 256 four-byte characters, the longest the wire takes: with the org, the
+# namespace and the agent they pass the index entry Postgres takes.
+LONG = "\U0001f600" * 256
+
+
+@pytest.mark.asyncio
+async def test_a_save_of_a_key_too_long_for_postgres_answers_422(monkeypatch, heads) -> None:
+    store = _Store(monkeypatch, [_stored(unsaved=1)], _embedding())
+    data = {**_save_input().model_dump(), "conversation_id": LONG, "message_id": LONG}
+
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_conversation_save_message(type(_save_input())(**{**data, "user_id": LONG}))
+
+    assert refused.value.extra["field"] == "message_id"
+    assert store.appends == [] and store.marked == [] and heads.claims == []
+
+
 # --- unsave -------------------------------------------------------------------------------
 
 
@@ -247,6 +267,64 @@ async def test_an_unsave_of_a_key_postgres_cannot_store_answers_422(monkeypatch,
     assert refused.value.extra["field"] == "message_id" and calls == [] and heads.unsaves == []
 
 
+@pytest.mark.asyncio
+async def test_an_unsave_of_a_key_too_long_for_postgres_answers_422(monkeypatch, heads) -> None:
+    calls = _stub_unsave(monkeypatch, owner="u-1", recording=False)
+    data = _unsave_input().model_dump()
+    data.update(conversation_id=LONG, message_id=LONG, user_id=LONG)
+
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_conversation_unsave_message(type(_unsave_input())(**data))
+    assert refused.value.extra["field"] == "message_id" and calls == [] and heads.unsaves == []
+
+
+def test_a_key_or_saver_postgres_cannot_store_has_no_head() -> None:
+    assert not unheadable("o", "n", KEY, "u-1")
+    assert unheadable("o", "n", KEY, "u\x00")
+    assert unheadable("o", "n", ("c-1", "client", "m\x00"), "u-1")
+    assert unheadable("o", "n", ("c-1", "client", "m" * 2600), "u-1")
+
+
+# --- the boot copy ------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_clickhouse_only_boot_copies_nothing(monkeypatch) -> None:
+    async def sent(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a statement was sent")
+
+    monkeypatch.setattr(pg_conversation_states, "copy_ended", sent)
+    ch = RecordingCH()
+    assert await saved_boot.copy_at_boot(ch) == saved_boot.Copied()
+    assert ch.statements() == []
+
+
+@pytest.mark.asyncio
+async def test_saved_rows_past_the_boot_budget_refuse_the_boot_naming_the_command(
+    monkeypatch,
+) -> None:
+    async def not_ended() -> bool:
+        return False
+
+    async def walked(*_a: Any, **_k: Any) -> saved_boot.Copied:
+        raise AssertionError("walked")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_conversation_states, "copy_ended", not_ended)
+    monkeypatch.setattr(saved_boot, "walk", walked)
+    many = saved_boot.SAVED_BOOT_COPY_MAX_ROWS + 1
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": many}])
+    with pytest.raises(saved_boot.SavedCopyTooLarge, match="loom knowledge copy-saved"):
+        await saved_boot.copy_at_boot(ch)
+
+
+def test_the_copy_saved_command_refuses_under_clickhouse_only(capsys) -> None:
+    from server.cli.knowledge import _cmd_copy_saved
+
+    assert _cmd_copy_saved(None) == 2  # type: ignore[arg-type]
+    assert "ClickHouse-only" in capsys.readouterr().err
+
+
 # --- the point reads ----------------------------------------------------------------------
 
 
@@ -263,6 +341,7 @@ def _head(*, user_id: str = "u-1", saved: bool = True, gone: bool = False) -> He
         tombstoned_at=AT if gone else None,
         summary_msg_id="",
         released_by="",
+        released_ts=None,
         ts=AT,
         version=1,
     )
@@ -314,7 +393,8 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
     ch = Recorder()
     await repo.list_thread("o", "ns", None, "t", reach=everyone("ns"), ch=ch)
     [sql] = ch.sql
-    assert "if(states.state_user NOT IN ('-', ''), states.state_user, c.user_id) AS user_id" in sql
+    user = "if(states.state_user NOT IN ('-', ''), states.state_user, c.user_id)"
+    assert f"SELECT c.* REPLACE ({user} AS user_id) FROM (" in sql
     assert "FROM loom.conversation_states WHERE org = {org:String}" in sql
 
 
@@ -394,11 +474,11 @@ async def test_no_save_or_unsave_mutates_a_conversation_row(monkeypatch, table: 
     ch = Recorder()
     args = ("o", "n", "a", "t", "m")
     if table == "loom.conversation_embeddings":
-        await repo.mark_message_saved(table, *args, user_id="u", at=AT, ch=ch)
+        await repo.mark_message_saved(table, *args, user_id="u", ch=ch)
     else:
         # a save claims the turn's head instead (`state_saves.claim`)
         with pytest.raises(ValueError):
-            await repo.mark_message_saved(table, *args, user_id="u", at=AT, ch=ch)
+            await repo.mark_message_saved(table, *args, user_id="u", ch=ch)
     for remove in (False, True):
         await repo.unsave_message(table, *args, user_id="u", remove=remove, when=AT, ch=ch)
     assert ch.sql and not [s for s in ch.sql if _STATE_MUTATION.search(s)]
