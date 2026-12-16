@@ -20,6 +20,7 @@ from server.erasure.store.rows import (
     ConversationThreadExportRow,
     MemoryExportRow,
 )
+from server.knowledge.domain import turn_liveness
 from server.memory.domain.content_keys import key_sql, open_row
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -235,11 +236,22 @@ async def export_conversations(
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     column = "user_id" if scope_type == "user_id" else "namespace"
-    tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
+    source, live, columns = "loom.conversations", turn_liveness.stamp_sql(), _CONVERSATION_COLUMNS
+    if pg.enabled():
+        # The scope's tombstones in the projection, through a join that spills to disk: a
+        # user's turns are not a key range of it, so a user scope reads the org's.
+        bound = "org = {org:String}" + (
+            " AND namespace = {scope:String}" if column == "namespace" else ""
+        )
+        source += turn_liveness.gone_join(bound)
+        live = turn_liveness.joined_live_sql()
+        columns = columns.replace("tombstoned_at", turn_liveness.joined_tombstoned_column())
+    tomb_clause = "" if include_tombstoned else f" AND {live}"
     where = (
         f"org = {{org:String}} AND {column} = {{scope:String}}"
         f" AND ts <= {{as_of:DateTime64(3)}}{tomb_clause}{shown_sql}"
     )
+    read_settings = turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None
     params: dict[str, Any] = {
         "org": org,
         "scope": scope_value,
@@ -259,7 +271,7 @@ async def export_conversations(
                        ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS bytes_before_previous
             FROM (
                 SELECT namespace, thread_id, ts, msg_id, {_CONVERSATION_BYTES} AS row_bytes
-                FROM loom.conversations
+                FROM {source}
                 WHERE {where}
                 ORDER BY {_CONVERSATION_ORDER}
                 LIMIT {{lim:UInt64}}
@@ -270,6 +282,7 @@ async def export_conversations(
         """,
         # One row past `limit` says more exist; its text is never read.
         params={**params, "lim": int(limit) + 1, "max_bytes": int(max_bytes)},
+        settings=read_settings,
     )
     kept = [s for s in sizes if int(s["bytes_before"]) < max_bytes][:limit]
     if not kept:
@@ -277,8 +290,8 @@ async def export_conversations(
     last = kept[-1]
     rows = await ch.query_all(
         f"""
-        SELECT {_CONVERSATION_COLUMNS}, {_CONVERSATION_BYTES} AS row_bytes
-        FROM loom.conversations
+        SELECT {columns}, {_CONVERSATION_BYTES} AS row_bytes
+        FROM {source}
         WHERE {where}
           AND ({_CONVERSATION_ORDER}) <= ({{last_ns:String}}, {{last_tid:String}},
                                           {{last_ts:DateTime64(3)}}, {{last_mid:String}})
@@ -293,6 +306,7 @@ async def export_conversations(
             "last_mid": last["msg_id"],
             "kept": len(kept),
         },
+        settings=read_settings,
     )
     # Keyed by size too: two copies of one turn tie on the sort key, and the read may
     # return a copy the size pass did not count.

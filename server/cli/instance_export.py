@@ -26,6 +26,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
+from server.knowledge.domain import turn_liveness
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
@@ -592,7 +593,7 @@ _TYPED_LIVE_VALUE = (
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
     # Content
-    ("conversations", "loom.conversations", "tombstoned_at IS NULL"),
+    ("conversations", "loom.conversations", turn_liveness.stamp_sql()),
     ("session_briefs", "loom.session_briefs FINAL", "tombstoned_at IS NULL"),
     ("tasks", "loom.tasks FINAL", "is_deleted = 0"),
     ("shared", "loom.shared FINAL", "tombstoned_at IS NULL"),
@@ -646,13 +647,33 @@ async def _left_behind(
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
+    from server.core import pg
+
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
-        for kind, table, live in _LEFT_BEHIND
+        for kind, table, live in _left_behind_legs(scope, heads=pg.enabled())
     )
-    rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    rows = await ch.query_all(
+        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace",
+        params=p,
+        settings=turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None,
+    )
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
+
+
+def _left_behind_legs(scope: str, *, heads: bool) -> list[tuple[str, str, str]]:
+    """`_LEFT_BEHIND`, where under the Postgres authority (`heads`) the conversations
+    leave out the turns the projection tombstoned within `scope`."""
+    if not heads:
+        return list(_LEFT_BEHIND)
+    gone = turn_liveness.gone_join(scope)
+    return [
+        (kind, table + gone, turn_liveness.joined_live_sql())
+        if kind == "conversations"
+        else (kind, table, live)
+        for kind, table, live in _LEFT_BEHIND
+    ]
 
 
 async def export(

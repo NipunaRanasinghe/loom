@@ -454,3 +454,68 @@ def test_undo_is_in_the_destructive_group() -> None:
     from server.transport.action_schema import effect_class
 
     assert effect_class(conversation_undo_import) == "destructive"
+
+
+async def test_undo_under_postgres_counts_the_keys_the_heads_took(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """Under the Postgres authority a page's tombstones are heads: no mutation of
+    loom.conversations, each head at the newest ts the page read, and the turns and
+    threads counted from the keys the heads took, which leave out a turn saved since."""
+    from server.core import pg
+    from server.knowledge.app import state_tombstones
+
+    at = datetime(2026, 9, 1, 12, 0)
+    page = [
+        {"agent": "cli", "thread_id": "t1", "msg_id": "m1", "last_ts": at},
+        {"agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
+        {"agent": "cli", "thread_id": "t2", "msg_id": "saved-since", "last_ts": at},
+    ]
+    events: list[Any] = []
+
+    async def batch_page(org, namespace, writers, batch_id, *, turns):
+        return page
+
+    async def embeddings(org, namespace, agent, tid, *, msg_ids, when):
+        events.append(("embeddings", tid, tuple(msg_ids)))
+
+    async def tombstone(org, namespace, rows, *, at, summary_msg_id=""):
+        events.append(("heads", sorted(rows)))
+        return {(t, a, m) for t, a, m, _ in rows if m != "saved-since"}, None
+
+    async def untitle(org, namespace, tids, *, when):
+        events.append(("untitle", sorted(tids)))
+
+    async def replayed(org, namespace, keys):
+        events.append(("probe", sorted(keys)))
+
+    async def no_left(input, writers, *, apply):
+        return [], False
+
+    class _NoStatements:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"no ClickHouse statement here: {name}")
+
+    _install(monkeypatch, [], leases)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _NoStatements())
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_undo.batches, "batch_page", batch_page)
+    monkeypatch.setattr(conversation_undo.conversation_repo, "tombstone_embeddings", embeddings)
+    monkeypatch.setattr(conversation_undo.conversation_repo, "untitle_emptied_threads", untitle)
+    monkeypatch.setattr(conversation_undo, "_left_titled_heads", no_left)
+    monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
+    monkeypatch.setattr(state_tombstones, "replayed", replayed)
+
+    out = await _undo()
+
+    assert (out.turns_removed, out.threads, out.more) == (2, 1, False)
+    keys = [("t1", "cli", "m1"), ("t1", "cli", "m2"), ("t2", "cli", "saved-since")]
+    assert events == [
+        ("embeddings", "t1", ("m1", "m2")),
+        ("embeddings", "t2", ("saved-since",)),
+        ("heads", [(*key, at) for key in keys]),
+        ("untitle", ["t1", "t2"]),
+        ("embeddings", "t1", ("m1", "m2")),
+        ("embeddings", "t2", ("saved-since",)),
+        ("probe", keys),
+    ]

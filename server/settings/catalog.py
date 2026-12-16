@@ -928,7 +928,8 @@ class ClickHouseSettings(BaseModel):
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: searches of it (both storage modes), any
-    # read admitted at the Postgres barrier and facts.traverse read it with
+    # read admitted at the Postgres barrier, facts.traverse and, under Postgres, the
+    # conversation reads after a tombstone or save of its turns landed read it with
     # select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under
     # Postgres, the barrier's wait for an owed delivery and the sequential read after it
     # stay. See docs/architecture/clickhouse.md#read-your-writes.

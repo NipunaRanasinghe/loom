@@ -2773,6 +2773,11 @@ adds `select_sequential_consistency = 1` where it matters:
   write sets, stamped by the server's clock, before it answers.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
+- **Conversation reads under the Postgres authority** (a thread, the thread list, a
+  session search) of a namespace where a tombstone or save publication landed within the
+  same window run under `sequential_reads()`
+  ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
+  reads its window that way always.
 
 The scope is a context variable, so spawned tasks inherit it.
 

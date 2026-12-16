@@ -15,7 +15,7 @@ from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
 from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 from server.erasure.store import ledger as erasure_ledger
-from server.memory.store import refusals
+from server.memory.store import refusals, term_freq
 from server.memory.store.term_freq import _SESSION_CORPORA
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
@@ -84,7 +84,8 @@ def _plain(sql: str) -> str:
 
 @pytest.mark.parametrize("corpus", list(_SESSION_CORPORA))
 def test_the_views_the_backfill_and_the_rebuild_count_the_same_turns(corpus: str) -> None:
-    table, at, key, live = _SESSION_CORPORA[corpus]
+    table, at, key, _ = _SESSION_CORPORA[corpus]
+    live = term_freq._live(corpus)
     view = next(
         s
         for s in _statements(SCHEMA.read_text())

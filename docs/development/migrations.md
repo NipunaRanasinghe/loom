@@ -135,6 +135,11 @@ names its own user, which another server may not have), under the Postgres autho
 out the partition key of the memory tables and of the tenant-partitioned tables without a
 vector index ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)), and waits
 for every mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
+Under the Postgres authority a view of `server/core/schema/mode_views.py` gets its variant
+after a file that redefines it and at the end of every run
+([conversation state](../architecture/storage-layout.md#conversation-state)): a migration
+that changes such a view's columns changes the variant too, which
+`tests/unit/test_mode_views.py` checks.
 
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and

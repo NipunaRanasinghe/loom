@@ -6,6 +6,10 @@ tombstoned with one `ALTER TABLE … UPDATE` the call waits for: the next call r
 next page, and an unfinished mutation would hand it the same turns again. The title of a
 thread a page empties is blanked after the mutation; `left_titled_threads` finds those a
 call that stopped in between left titled.
+
+Under the Postgres authority a page's tombstones are heads the call publishes before it
+answers (`server.knowledge.app.state_tombstones`), and every read takes the projection's
+tombstones of the batch's own threads (`turn_liveness`).
 """
 
 from __future__ import annotations
@@ -14,8 +18,10 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.ch_params import fitting
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain import turn_liveness
 from server.knowledge.domain.conversations import TITLE_REFUSED
 from server.knowledge.store.conversations import (
     TITLED_ROW,
@@ -23,25 +29,57 @@ from server.knowledge.store.conversations import (
     untitle_emptied_threads,
 )
 
-# The caller's live, unsaved turns of one batch: the reads and the mutation share it, so a
-# turn saved or tombstoned after the read stays as it is.
-_BATCH_WHERE = """
-    org = {org:String} AND namespace = {ns:String}
-    AND writer IN {writers:Array(String)}
-    AND tombstoned_at IS NULL AND NOT is_saved
-    AND JSONExtractString(metadata, 'import_batch') = {batch:String}
+# The batch's rows, live or not.
+_BATCH = (
+    "org = {org:String} AND namespace = {ns:String} AND writer IN {writers:Array(String)}"
+    " AND JSONExtractString(metadata, 'import_batch') = {batch:String}"
+)
+# The projection's rows of the batch's own threads, a primary-key range of it.
+_BATCH_THREADS = (
+    "org = {org:String} AND namespace = {ns:String}"
+    " AND thread_id IN (SELECT thread_id FROM loom.conversations WHERE " + _BATCH + ")"
+)
+
+
+def _live() -> str:
+    return turn_liveness.live_sql(_BATCH_THREADS, heads=pg.enabled())
+
+
+def _batch_where() -> str:
+    """The caller's live, unsaved turns of one batch: the reads and the mutation share it,
+    so a turn saved or tombstoned after the read stays as it is."""
+    return f"""
+    org = {{org:String}} AND namespace = {{ns:String}}
+    AND writer IN {{writers:Array(String)}}
+    AND {_live()} AND NOT is_saved
+    AND JSONExtractString(metadata, 'import_batch') = {{batch:String}}
 """
 
-_PAGE_SQL = (
-    "SELECT DISTINCT agent, thread_id, msg_id FROM loom.conversations WHERE"
-    + _BATCH_WHERE
-    + "ORDER BY agent, thread_id, msg_id LIMIT {turns:UInt32}"
-)
 
-_SIZE_SQL = (
-    "SELECT uniqExact(agent, thread_id, msg_id) AS turns,"
-    " uniqExact(agent, thread_id) AS threads FROM loom.conversations WHERE" + _BATCH_WHERE
-)
+def _page_sql() -> str:
+    """The next keys of the batch. Under the Postgres authority each carries the newest
+    `ts` of its rows, which its head takes; the tombstone filter comes before the LIMIT,
+    since undo has no cursor and each call reads from the start."""
+    if pg.enabled():
+        return (
+            "SELECT agent, thread_id, msg_id, max(ts) AS last_ts FROM loom.conversations WHERE"
+            + _batch_where()
+            + "GROUP BY agent, thread_id, msg_id ORDER BY agent, thread_id, msg_id"
+            " LIMIT {turns:UInt32}"
+        )
+    return (
+        "SELECT DISTINCT agent, thread_id, msg_id FROM loom.conversations WHERE"
+        + _batch_where()
+        + "ORDER BY agent, thread_id, msg_id LIMIT {turns:UInt32}"
+    )
+
+
+def _size_sql() -> str:
+    return (
+        "SELECT uniqExact(agent, thread_id, msg_id) AS turns,"
+        " uniqExact(agent, thread_id) AS threads FROM loom.conversations WHERE" + _batch_where()
+    )
+
 
 _TOMBSTONE_PAGE_SQL = """
 ALTER TABLE loom.conversations
@@ -83,32 +121,35 @@ ORDER BY thread_id LIMIT {threads:UInt32}
 )
 
 
-# `_LEFT_TITLED_SQL` under the Postgres authority, where the projection may trail the heads:
-# a thread of a publish job not yet run is a candidate too, and a second statement goes on
-# past the first's last thread.
-_LEFT_TITLED_OR_PENDING_SQL = (
-    """
+def _left_titled_or_pending_sql() -> str:
+    """`_LEFT_TITLED_SQL` under the Postgres authority, where the projection may trail the
+    heads: a thread of a publish job not yet run is a candidate too, and a second
+    statement goes on past the first's last thread. The turns' tombstones are read from
+    the projection too, over the batch's threads."""
+    removed = turn_liveness.tombstoned_sql(_BATCH_THREADS, heads=True)
+    return (
+        f"""
 SELECT thread_id FROM loom.conversations
-WHERE org = {org:String} AND namespace = {ns:String} AND thread_id > {after:String}
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND thread_id > {{after:String}}
   AND thread_id IN (
       SELECT thread_id FROM loom.conversations
-      WHERE org = {org:String} AND namespace = {ns:String}
-        AND writer IN {writers:Array(String)}
-        AND tombstoned_at IS NOT NULL
-        AND JSONExtractString(metadata, 'import_batch') = {batch:String}
+      WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        AND writer IN {{writers:Array(String)}}
+        AND {removed}
+        AND JSONExtractString(metadata, 'import_batch') = {{batch:String}}
   )
   AND (thread_id IN (
       SELECT thread_id FROM loom.conversation_threads FINAL
-      WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+      WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
         AND """
-    + TITLED_ROW
-    + """
-  ) OR thread_id IN {pending:Array(String)})
+        + TITLED_ROW
+        + f"""
+  ) OR thread_id IN {{pending:Array(String)}})
 GROUP BY thread_id
-HAVING countIf(tombstoned_at IS NULL) = 0
-ORDER BY thread_id LIMIT {threads:UInt32}
+HAVING countIf({turn_liveness.live_sql(_BATCH_THREADS, heads=True)}) = 0
+ORDER BY thread_id LIMIT {{threads:UInt32}}
 """
-)
+    )
 
 
 def _params(org: str, namespace: str, writers: Sequence[str], batch: str) -> dict[str, Any]:
@@ -127,7 +168,7 @@ async def batch_page(
     """The next `turns` distinct `{agent, thread_id, msg_id}` of the batch, in key order."""
     ch = ch or _default_client()
     params = {**_params(org, namespace, writers, batch), "turns": turns}
-    return await ch.query_all(_PAGE_SQL, params=params)
+    return await ch.query_all(_page_sql(), params=params)
 
 
 async def batch_size(
@@ -135,7 +176,7 @@ async def batch_size(
 ) -> dict[str, int]:
     """`{"turns", "threads"}` the batch still holds; a duplicated row counts once."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_SIZE_SQL, params=_params(org, namespace, writers, batch))
+    rows = await ch.query_all(_size_sql(), params=_params(org, namespace, writers, batch))
     row = rows[0] if rows else {}
     return {"turns": int(row.get("turns") or 0), "threads": int(row.get("threads") or 0)}
 
@@ -231,5 +272,5 @@ async def left_titled_or_pending(
         "pending": list(pending),
         "after": after,
     }
-    rows = await ch.query_all(_LEFT_TITLED_OR_PENDING_SQL, params=params)
+    rows = await ch.query_all(_left_titled_or_pending_sql(), params=params)
     return [str(r["thread_id"]) for r in rows]

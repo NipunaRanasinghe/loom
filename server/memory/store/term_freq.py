@@ -22,31 +22,32 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from server.core import bm25, leases
+from server.core import bm25, leases, pg
 from server.core.ch import statement_timeout
 from server.core.naming import is_reserved_name
 from server.core.schema.prechecks import BACKFILLED
+from server.knowledge.domain import turn_liveness
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.memory.domain import spelling_rollup_sql
 
 PLANES = ("knowledge", "memory", "sessions", "spelling")
 
 # Per session corpus: its table, the time column its month is taken from, the key of a
-# distinct turn and the live turns counted. The views of schemas/migrations/*_session_lexical.sql
-# and the session_term_backfill migration spell the same SELECT.
+# distinct turn and the turns counted, which `_live` narrows to the live ones. The views of
+# schemas/migrations/*_session_lexical.sql and the session_term_backfill migration spell the
+# same SELECT.
 _SESSION_CORPORA = {
     "conversation": (
         "loom.conversations",
         "ts",
         "(thread_id, msg_id, toString(cityHash64(content)))",
-        "role IN ('user', 'assistant') AND content != '' AND tombstoned_at IS NULL",
+        "role IN ('user', 'assistant') AND content != ''",
     ),
     "evidence": (
         "loom.memory_evidence",
         "observed_at",
         "(session_id, toString(role), toString(content_sha256))",
-        "role IN ('user', 'assistant') AND source_type = 'message' AND content != '' "
-        "AND tombstoned_at IS NULL",
+        "role IN ('user', 'assistant') AND source_type = 'message' AND content != ''",
     ),
 }
 
@@ -59,9 +60,35 @@ _SESSION_BOUNDS = (
 )
 
 
-def _session_insert(corpus: str, *, by_month: bool = False) -> str:
-    """The INSERT of one session corpus's statistics for {org}/{ns}, or for its {month}."""
-    table, at, key, live = _SESSION_CORPORA[corpus]
+# The projection's tombstones a month's rebuild reads: a head dates from its message's
+# newest row, so those of the month's turns date from that month or later.
+_MONTH_STATES = (
+    "org = {org:String} AND namespace = {ns:String}"
+    " AND ts >= makeDate(intDiv({month:UInt32}, 100), {month:UInt32} % 100, 1)"
+)
+
+
+def _live(corpus: str, *, heads: bool = False) -> str:
+    """The live turns a session corpus counts. With `heads` (the conversations under the
+    Postgres authority) the statement reads through `turn_liveness.gone_join`."""
+    counted = _SESSION_CORPORA[corpus][3]
+    if corpus == "evidence":
+        return f"{counted} AND tombstoned_at IS NULL"
+    if heads:
+        return f"{counted} AND {turn_liveness.joined_live_sql()}"
+    return f"{counted} AND {turn_liveness.stamp_sql()}"
+
+
+def _session_insert(corpus: str, *, by_month: bool = False, heads: bool = False) -> str:
+    """The INSERT of one session corpus's statistics for {org}/{ns}, or for its {month}.
+    With `heads` (the conversations of a month, under the Postgres authority) the turns
+    the projection tombstoned are left out through a join that spills to disk."""
+    table, at, key, _ = _SESSION_CORPORA[corpus]
+    live = _live(corpus, heads=heads)
+    bounds = _SESSION_BOUNDS
+    if heads:
+        table += turn_liveness.gone_join(_MONTH_STATES)
+        bounds += "".join(f", {k} = {v!r}" for k, v in turn_liveness.GONE_JOIN_SETTINGS.items())
     words = f"arrayFilter(t -> length(t) >= {bm25.MIN_TERM_LEN}, toks)"
     month = f" AND toYYYYMM({at}) = {{month:UInt32}}" if by_month else ""
     return f"""
@@ -80,7 +107,7 @@ def _session_insert(corpus: str, *, by_month: bool = False) -> str:
         )
         ARRAY JOIN hashes AS term_hash
         GROUP BY org, namespace, month, term_hash
-        SETTINGS {_SESSION_BOUNDS}
+        SETTINGS {bounds}
         """
 
 
@@ -153,9 +180,31 @@ async def rebuild(
             continue
         table, inserts = _REBUILD_SQL[plane]
         deleted[plane] = await _delete(ch, table, params)
+        if plane == "sessions" and pg.enabled():
+            await _rebuild_sessions_by_month(ch, params)
+            continue
         for sql in inserts:
             await ch.execute(sql, params=params)
     return deleted
+
+
+async def _rebuild_sessions_by_month(ch: Any, params: dict[str, str]) -> None:
+    """The session plane's refill under the Postgres authority: the conversations month by
+    month, each month's join reading the tombstones of that month on, then the evidence
+    and the marker."""
+    table, at, *_ = _SESSION_CORPORA["conversation"]
+    months = await ch.query_all(
+        f"SELECT DISTINCT toYYYYMM({at}) AS m FROM {table} "
+        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY m",
+        params=params,
+    )
+    for m in months:
+        await ch.execute(
+            _session_insert("conversation", by_month=True, heads=True),
+            params={**params, "month": m["m"]},
+        )
+    await ch.execute(_session_insert("evidence"), params=params)
+    await ch.execute(_MARKER_SQL, params=params)
 
 
 async def backfill_sessions(ch: Any, *, progress: Callable[[str], None] = print) -> int:

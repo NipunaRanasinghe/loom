@@ -7,12 +7,14 @@ release supersedes the saved version, a landing deletes the unclaimed tombstone 
 sent and keeps a claimed one, a send that fails leaves its job to the delivery pass, the
 user erasure records what it takes, deletes a released head whose tombstone landed and
 clears one a pending tombstone holds, the session erasure fences its jobs once its heads
-are gone, the retention walk deletes what governs nothing, the restores, and a head's
-size."""
+are gone, the retention walk deletes what governs nothing, the restores, a head's size, the
+reads and the SQL view that leave compacted turns out, and an undo of an import that pages
+to its end."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -22,16 +24,30 @@ from typing import Any
 
 import pytest
 
+from server.cli.sql_access import _login_check
 from server.core import ch, pg, pg_lease
 from server.core.datetimes import to_naive_utc
+from server.core.schema import mode_views
 from server.erasure.store import mutations, steps_pg
-from server.knowledge.app import state_publish, state_restore, state_retention
+from server.insights.app import sql_access
+from server.insights.domain.sql_surface import Scope
+from server.knowledge.api.models_conversations import ConversationUndoImportInput
+from server.knowledge.app import (
+    conversation_undo,
+    state_publish,
+    state_restore,
+    state_retention,
+    state_tombstones,
+)
+from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_conversation_states as states
+from server.knowledge.store import session_lexical
 from server.settings import settings
 from server.workers import pass_context
 from server.workers import pg_publish_jobs as loop
 from tests.integration._pg_database import own_database
-from tests.integration._resources import unique_org
+from tests.integration._resources import ch_client_from_env, unique_org
+from tests.unit.session_reach_fakes import everyone
 
 pytestmark = pytest.mark.asyncio
 
@@ -646,3 +662,138 @@ async def test_a_clickhouse_restore_runs_a_removing_unsave_after_the_point_again
     after = await _head(org, key)
     assert after is not None and (after.released_by, after.released_ts) == ("u", head.ts)
     assert (after.tombstoned_at is None) == (tombstone == "summary-lost")
+
+
+# --- tombstones: compaction and undo --------------------------------------------------------
+
+WRITER = "human:a@x.io"
+BATCH = "imp_0123456789abcdef"
+_COLUMNS = (
+    "org, namespace, agent, thread_id, msg_id, role, content, user_id, metadata, writer, ts, "
+    "tombstoned_at"
+).split(", ")
+
+
+def _rows(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Turns of the thread `t` of agent `a` unless a row says otherwise."""
+    defaults = {
+        "namespace": NS,
+        "agent": "a",
+        "thread_id": "t",
+        "role": "user",
+        "user_id": "-",
+        "metadata": "{}",
+        "writer": WRITER,
+        "tombstoned_at": None,
+    }
+    data = [{**defaults, "content": f"turn {r['msg_id']}", **r} for r in rows]
+    ch_client.insert(
+        "loom.conversations", [[r[c] for c in _COLUMNS] for r in data], column_names=_COLUMNS
+    )
+
+
+async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
+    stores: str, ch_client: Any
+) -> None:
+    """A compaction's heads, a key Postgres cannot store among them, leave the thread's
+    reads, a session search and the SQL view; another agent's copy of a compacted turn
+    stays, a turn ClickHouse stamped stays out, and a SQL user reads its grant alone."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)]
+        + [
+            {"org": org, "agent": "b", "msg_id": "m0", "ts": t0},
+            {"org": org, "msg_id": "stamped", "ts": t0 + timedelta(seconds=5), "tombstoned_at": t0},
+            {"org": org, "msg_id": "nul\x00id", "ts": t0 + timedelta(seconds=6)},
+            {"org": org, "namespace": "other", "msg_id": "m9", "ts": t0},
+        ],
+    )
+    compacted = [
+        ("t", "a", "m0", t0),
+        ("t", "a", "m1", t0 + timedelta(seconds=1)),
+        ("t", "a", "nul\x00id", t0 + timedelta(seconds=6)),
+    ]
+    taken, pending = await state_tombstones.tombstone(
+        org, NS, compacted, at=_now(), summary_msg_id="s1"
+    )
+    assert taken == {r[:3] for r in compacted} and pending is None
+    assert await _head(org, ("t", "a", "m0")) is None  # landed, so deleted
+
+    reach = everyone(NS)
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=reach)
+    assert [r.msg_id for r in thread] == ["m2", "m3"]
+    assert await conversation_repo.count_thread_msgs(org, NS, "a", "t", reach=reach) == 2
+    live = await conversation_repo.live_messages(org, NS, "a", "t")
+    assert [r["msg_id"] for r in live] == ["m2", "m3"]
+    every_agent = await conversation_repo.list_thread(org, NS, None, "t", reach=reach)
+    assert sorted(r.msg_id for r in every_agent) == ["m0", "m2", "m3"]
+    found, short = await session_lexical.rank_live_conversations(
+        session_lexical.TurnFilter(org, [NS], reach, thread_id="t"),
+        None,
+        window=10,
+        order="recent",
+        cap=100,
+    )
+    assert sorted(r["msg_id"] for r in found) == ["m0", "m2", "m3"] and not short
+
+    assert mode_views.stale(ch_client) == []  # the run that migrated it put the variant in
+    user = "it_states_sql_" + uuid.uuid4().hex[:12]
+    client = ch.get_client()
+    granted = await sql_access.grant(user, Scope(org, (NS,)), login_check=_login_check, ch=client)
+    try:
+        reader = ch_client_from_env(username=user, password=granted.password)
+        try:
+            seen = reader.query(
+                "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
+            ).result_rows
+        finally:
+            reader.close()
+    finally:
+        await sql_access.revoke(user, ch=client)
+    assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
+
+
+async def test_an_undo_of_a_large_import_pages_to_its_end(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each call tombstones a page of heads and reads the next through the projection; a
+    turn saved since the import is never counted and stays."""
+    org = unique_org("states")
+    meta = json.dumps({"import_batch": BATCH})
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [
+            {
+                "org": org,
+                "agent": "cli",
+                "thread_id": f"t{i:02d}",
+                "msg_id": f"m{j}",
+                "metadata": meta,
+                "ts": t0 + timedelta(seconds=j),
+            }
+            for i in range(25)
+            for j in range(2)
+        ],
+    )
+    assert await _save(org, ("t00", "cli", "m0"), WRITER)
+
+    async def writers(org_: str, me: str) -> tuple[str, ...]:
+        return (WRITER,)
+
+    monkeypatch.setattr(conversation_undo, "session_owner", lambda: WRITER)
+    monkeypatch.setattr(conversation_undo, "my_writer_list", writers)
+    calls = []
+    for _ in range(6):
+        out = await conversation_undo.handle_conversation_undo_import(
+            ConversationUndoImportInput(org=org, namespace=NS, batch_id=BATCH)
+        )
+        calls.append((out.turns_removed, out.threads, out.more))
+        if not out.more:
+            break
+    assert calls == [(19, 10, True), (18, 9, True), (12, 6, False)]
+    left = await conversation_repo.list_thread(org, NS, None, "t00", reach=everyone(NS))
+    assert [r.msg_id for r in left] == ["m0"]
+    assert await conversation_repo.list_thread(org, NS, None, "t24", reach=everyone(NS)) == []

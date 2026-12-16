@@ -14,15 +14,17 @@ stored column `content_lc`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from server.core import bm25
+from server.core import bm25, pg
 from server.core.ch import caller_shaped
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_where
+from server.knowledge.domain import turn_liveness
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.knowledge.store.lexical import text_index_settings
 
@@ -134,7 +136,9 @@ def where(
         "org = {org:String}",
         "namespace IN {nss:Array(String)}",
         "role IN ('user', 'assistant')",
-        "tombstoned_at IS NULL",
+        # Under the Postgres authority a ranking's candidates are then checked by key
+        # (`rank_live_conversations`), and the partition count reads no projection.
+        turn_liveness.stamp_sql() if table is CONVERSATIONS else "tombstoned_at IS NULL",
         reach_sql(f.reach, params, time_column=table.time, mine=f.mine),
     ]
     if table is EVIDENCE:
@@ -215,26 +219,129 @@ async def rank_conversations(
     many agents logged it, keyed (namespace, thread_id, msg_id, h), `h` the hash of its
     text. `matched` is how many of `counted` the turn holds. A row carries keys and the
     score, never the text: the page reads that for its own turns."""
+    return await _rank(f, scoring, window=window, order=order, counted=counted, ch=ch)
+
+
+async def _rank(
+    f: TurnFilter,
+    scoring: Scoring | None,
+    *,
+    window: int,
+    order: Literal["relevance", "recent"],
+    counted: Sequence[str],
+    by_agent: bool = False,
+    ch: _CHClient | None,
+) -> list[dict[str, Any]]:
+    """The words ranking of `rank_conversations`; `by_agent` keeps one row per turn and
+    agent, each with its `agent`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"window": int(window)}
     terms = where(f, params)
     words, score, matched = _ranked_columns(CONVERSATIONS, scoring, counted, params)
     order_by = "lexical DESC, ts DESC" if order == "relevance" else "ts DESC"
+    agent = ", agent" if by_agent else ""
+    last = f"{matched} AS matched{agent}"
     with caller_shaped():
         return await ch.query_all(
             f"""
             {words}
             SELECT namespace, thread_id AS session_id, msg_id, cityHash64(content) AS h,
-                   toString(role) AS said, ts, writer, {score} AS lexical, {matched} AS matched
+                   toString(role) AS said, ts, writer, {score} AS lexical, {last}
             FROM loom.conversations
             WHERE {" AND ".join(terms)}
             ORDER BY {order_by}
-            LIMIT 1 BY namespace, thread_id, msg_id, h
+            LIMIT 1 BY namespace, thread_id, msg_id, h{agent}
             LIMIT {{window:UInt32}}
             """,
             params=params,
             **text_index_settings(terms),
         )
+
+
+# not a setting: the candidates one words ranking returns per turn of the window, under the
+# Postgres authority; 95% of them compacted still fill the window
+LIVE_CANDIDATES_PER_TURN = 20
+
+
+async def rank_live_conversations(
+    f: TurnFilter,
+    scoring: Scoring | None,
+    *,
+    window: int,
+    order: Literal["relevance", "recent"],
+    counted: Sequence[str] = (),
+    cap: int,
+    ch: _CHClient | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """`rank_conversations` under the Postgres authority, where a compacted turn's rows
+    carry no stamp, and whether the window came back short with the candidates capped.
+
+    The ranking returns its first `min(cap, 20 x window)` candidates by their unstamped
+    rows, one per turn and agent, so a live copy of a turn whose other agent's copy was
+    compacted still counts. Those are checked against the projection's tombstones by key,
+    the first `2 x window` and then, if the window is not full, the rest. While the
+    candidates keep fewer than `window` and the ranking came back full, it ranks again
+    for enough candidates to fill the window twice over at the live share seen so far, at
+    least `20 x window` more and at most `cap`, and checks only the candidates it has not
+    checked yet. A ranking scores and sorts every matching row whatever its LIMIT, so a
+    search ranks once until more than 95% of its first candidates are compacted."""
+    ch = ch or _default_client()
+    per_slice = LIVE_CANDIDATES_PER_TURN * window
+    asked = min(cap, per_slice)
+    kept: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    checked: set[tuple[str, str, str, str]] = set()
+
+    async def keep(rows: Sequence[dict[str, Any]]) -> None:
+        part = [r for r in rows if _state_key(r) not in checked]
+        checked.update(_state_key(r) for r in part)
+        gone = await _tombstoned(ch, f.org, part)
+        for r in part:
+            turn = (r["namespace"], r["session_id"], r["msg_id"], r["h"])
+            if turn in seen or _state_key(r) in gone:
+                continue
+            seen.add(turn)
+            kept.append({k: v for k, v in r.items() if k != "agent"})
+
+    rows = await _rank(f, scoring, window=asked, order=order, counted=counted, by_agent=True, ch=ch)
+    for part in (rows[: 2 * window], rows[2 * window :]):
+        if len(kept) < window and part:
+            await keep(part)
+    while len(kept) < window and len(rows) == asked < cap:
+        more = 2 * (window - len(kept)) * asked // max(len(kept), 1)
+        asked = min(cap, asked + max(per_slice, more))
+        rows = await _rank(
+            f, scoring, window=asked, order=order, counted=counted, by_agent=True, ch=ch
+        )
+        await keep(rows)
+    return kept[:window], len(kept) < window and len(rows) == cap
+
+
+def _state_key(row: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """A ranked row's key in the projection, (namespace, thread_id, agent, msg_id)."""
+    return (str(row["namespace"]), str(row["session_id"]), str(row["agent"]), str(row["msg_id"]))
+
+
+async def _tombstoned(
+    ch: _CHClient, org: str, rows: Sequence[dict[str, Any]]
+) -> set[tuple[str, str, str, str]]:
+    """The (namespace, thread_id, agent, msg_id) of `rows` whose key the projection
+    tombstoned, read by exactly those keys."""
+    keys = sorted({_state_key(r) for r in rows})
+    gone: set[tuple[str, str, str, str]] = set()
+    for part in chunks(keys):
+        found = await ch.query_all(
+            f"SELECT DISTINCT namespace, thread_id, agent, msg_id FROM {turn_liveness.STATES} "
+            "WHERE org = {org:String} AND (namespace, thread_id, agent, msg_id) "
+            "IN {keys:Array(Tuple(String, String, String, String))} "
+            "AND tombstoned_at IS NOT NULL",
+            params={"org": org, "keys": part},
+        )
+        gone.update(
+            (str(r["namespace"]), str(r["thread_id"]), str(r["agent"]), str(r["msg_id"]))
+            for r in found
+        )
+    return gone
 
 
 async def rank_evidence(
@@ -327,6 +434,7 @@ def _conversation_turns(sessions: str, carried: str) -> str:
     a copy of it is live. Only the rows `carried` holds carry their text (`turn_text`, a
     name that does not shadow the `content` the hash reads) and their live writers
     (`writers`) through the numbering."""
+    live = turn_liveness.live_sql(f"org = {{org:String}} AND {sessions}", heads=pg.enabled())
     return f"""
         SELECT namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers, live,
                row_number() OVER (PARTITION BY namespace, thread_id
@@ -335,8 +443,8 @@ def _conversation_turns(sessions: str, carried: str) -> str:
             SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
                    any(toString(role)) AS said, min(ts) AS first_ts,
                    anyIf(content, {carried}) AS turn_text,
-                   groupUniqArrayIf(writer, {carried} AND tombstoned_at IS NULL) AS writers,
-                   countIf(tombstoned_at IS NULL) > 0 AS live
+                   groupUniqArrayIf(writer, {carried} AND {live}) AS writers,
+                   countIf({live}) > 0 AS live
             FROM loom.conversations
             WHERE org = {{org:String}} AND {sessions}
               AND role IN ('user', 'assistant')
