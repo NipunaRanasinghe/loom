@@ -1,6 +1,7 @@
 """conversation.unsave_message against live ClickHouse: the message leaves the
 saved search, a recorded transcript keeps its turn, an unrecorded one drops
-it, another user cannot withdraw it, and erasure by user removes saved rows.
+it, another user cannot withdraw it, and erasure by user removes saved rows,
+every version of a recorded turn the user saved included.
 
 Skips cleanly when LOOM_CH_HOST is unset. Each test writes under its own
 namespace (and, for erasure, its own org).
@@ -97,8 +98,11 @@ async def _saved_ids(org: str, namespace: str, user_id: str = "u-1") -> list[str
 
 
 async def _live_rows(ch: Any, org: str, namespace: str, table: str) -> list[dict[str, Any]]:
+    # An embedding row's latest version, which every reader takes: under the Postgres
+    # authority a save or an unsave adds a version row and leaves the older one.
+    final = " FINAL" if table == "loom.conversation_embeddings" else ""
     return await ch.query_all(
-        f"SELECT is_saved, user_id FROM {table} "
+        f"SELECT is_saved, user_id FROM {table}{final} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND msg_id = 'm-1' "
         "AND tombstoned_at IS NULL",
         params={"org": org, "ns": namespace},
@@ -180,6 +184,46 @@ async def test_erasure_by_user_removes_their_saved_messages(
     assert await _saved_ids(org, namespace, user_id="u-erase") == []
     for table in ("loom.conversations", "loom.conversation_embeddings"):
         assert await _live_rows(ch, org, namespace, table) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed", [False, True], ids=["saved", "removed"])
+async def test_erasure_by_user_removes_every_version_of_a_recorded_turn_they_saved(
+    ch: Any, namespace: str, monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """A recorded turn names no user until the save; under the Postgres authority the
+    embedding's unowned version stays beside the saved one until a merge folds them, after
+    a removing unsave too. The erasure leaves no row of the turn in either table."""
+    from server.erasure.store.steps_ledgers import delete_conversations_by_user
+    from server.knowledge.api.models_conversations import ConversationAppendInput
+    from server.knowledge.app.conversations import handle_conversation_append
+
+    org = f"itest-unsave-erase-{uuid.uuid4().hex[:8]}"
+    _recording(monkeypatch, True)
+    await handle_conversation_append(
+        ConversationAppendInput(
+            org=org,
+            namespace=namespace,
+            agent="itest-client",
+            thread_id="c-1",
+            msg_id="m-1",
+            role="assistant",
+            content=_CONTENT,
+        )
+    )
+    await _save(org, namespace, user_id="u-erase")
+    if removed:
+        _recording(monkeypatch, False)
+        out = await _unsave(org, namespace, user_id="u-erase")
+        assert (out.found, out.removed) == (True, True)
+
+    await delete_conversations_by_user(org, "u-erase")
+
+    for table in ("loom.conversations", "loom.conversation_embeddings"):
+        rows = await ch.query_all(
+            f"SELECT user_id FROM {table} WHERE org = {{org:String}}", params={"org": org}
+        )
+        assert rows == [], table
 
 
 @pytest.mark.asyncio

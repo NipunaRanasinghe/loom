@@ -92,6 +92,10 @@ _ROWS = rows_by_substring(
         "SELECT * FROM loom.learnings_queue FINAL": [
             {"candidate_id": _ID, "status": "pending", "proposed_value": "r", "version": 1}
         ],
+        # One embedding key whose latest version names the user, so its delete renders.
+        "SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings": [
+            {"namespace": "n", "thread_id": "t", "msg_id": "m"}
+        ],
         # The conversation export's size pass finds one turn, so its text read renders.
         "AS bytes_before_previous": [
             {
@@ -154,6 +158,14 @@ async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _by_session(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_session", "n", "s")
+
+
+async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The conversations user step under the Postgres authority, which first deletes the
+    embedding keys whose latest version names the user."""
+    from server.erasure.store import steps_ledgers
+
+    await steps_ledgers.delete_conversations_by_user(ORG, "alice", ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -368,6 +380,13 @@ def cases() -> list[Case]:
     ]
     return [
         *steps,
+        Case(
+            "erasure.conversations_by_user",
+            "server.erasure.store.steps_ledgers",
+            _conversations_by_user,
+            {"storage_authority": ("postgres",)},
+            rows=_ROWS,
+        ),
         Case(
             "erasure.steps_lineage",
             "server.erasure.store.steps_lineage",

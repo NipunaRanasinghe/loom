@@ -757,7 +757,8 @@ async def _source_push(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _saved_embeddings(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A save and both unsaves of an embedding row: mutations under ClickHouse-only,
-    version rows under the Postgres authority."""
+    version rows under the Postgres authority, where a restore also writes a head's saved
+    state onto the row."""
     from server.knowledge.store import conversations as R
 
     table = "loom.conversation_embeddings"
@@ -765,6 +766,10 @@ async def _saved_embeddings(ch: RecordingCH, c: dict[str, Any]) -> None:
     for remove in (False, True):
         await R.unsave_message(
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=remove, when=_DT, ch=ch
+        )
+    if c["storage_authority"] == "postgres":
+        await R.write_saved_embeddings(
+            ORG, NS, AGENT, "t1", "m1", user_id="u1", is_saved=True, saved_at=_DT, ch=ch
         )
 
 
