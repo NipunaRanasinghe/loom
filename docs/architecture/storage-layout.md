@@ -570,24 +570,31 @@ is an open grant (`server/core/pg_mirrors.py`).
 - The head's commit inserts a `loom.mirror_deliveries` row naming the table and the key.
   One sender per table, cell-wide (the `mirror_sender/<table>` lease, beside the
   publication lanes), claims the due deliveries, reads the current head rows and sends
-  them in blocks of at most 100 partitions, each one synchronous quorum insert whose
-  quorum timeout ends inside the claim's lease. A landed block deletes its deliveries; a
-  send with no outcome (a passing state, code 286 or 319, a timeout, a lost connection)
-  releases them uncounted; a refused block goes again row by row, and a row refused alone
-  `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times parks, still owed. One sender, because two quorum
-  inserts open in one replicated table refuse each other.
+  them in blocks of at most 100 partitions, each one synchronous insert that ends inside
+  the claim's lease. On a Replicated table of more than one replica the insert asks a
+  quorum of a majority of them (`system.replicas`); one replica asks none, since a
+  quorum insert there can leave its quorum open, refusing every later one with code 286.
+  A landed block deletes its deliveries; a send with no outcome (a passing state, code
+  286 or 319, a timeout, a lost connection) releases them uncounted; a refused block goes
+  again row by row, and a row refused alone `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times parks,
+  still owed. One sender, because two quorum inserts open in one replicated table refuse
+  each other.
 - Each mirror is `ReplacingMergeTree` on a version its head assigns under the row lock on
   the Postgres clock, so the order rows arrive in does not matter. Only the sender, org
-  deletion and a restore's rebuild from the heads write a mirror; any other write raises.
+  deletion and a restore's rebuild from the heads write a mirror; any other write (an
+  insert, a mutation, `TRUNCATE`, a partition dropped or moved) raises.
 - Every ClickHouse statement that reads a mirror runs with
   `select_sequential_consistency = 1` behind a barrier whose scope its call site
   declares: `orgs(...)` waits up to `LOOM_PG_MIRROR_WAIT_S` while one of those orgs owes
   the table a delivery, then answers 503 `MIRROR_BEHIND`; `skip`, a closed list of
   cell-wide scans whose deferral keeps and records nothing for good, leaves the owing
-  orgs out; `patch` leaves them out and takes their rows from the head. An undeclared
-  statement waits on every org and is counted (`loom.mirror.undeclared`). A parked
-  delivery is owed in every scope. A declared scope looks only at the orgs it reads, so
-  one org's backlog never delays another org's reads.
+  orgs out; `patch` leaves them out and takes their rows from the head. A read whose
+  answer a stale row cannot make wrong (the boot copy's read of its source, the held-bytes
+  meter's row count) declares `source_read` and waits on nothing. Any statement naming a
+  mirror reads it unless it starts with a keyword that reads no rows (DDL, `DESCRIBE`,
+  `SHOW`, `EXPLAIN`). An undeclared statement waits on every org and is counted
+  (`loom.mirror.undeclared`). A parked delivery is owed in every scope. A declared scope
+  looks only at the orgs it reads, so one org's backlog never delays another org's reads.
 
 The wave that moves each head builds its mirror before any view reads it (wave 1 for
 `namespaces`, `org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of

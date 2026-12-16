@@ -1,41 +1,11 @@
-"""Security mirrors under the Postgres authority (docs/architecture/storage-layout.md,
-"Mirrors").
-
-A security mirror is a ClickHouse table whose head is a Postgres table and that Loom's
-ClickHouse statements admit or filter rows through: a stale mirror row is an open grant.
-Each one is registered here (`register`) with the Postgres read of its current rows.
-
-Writes. The transaction that changes a head row calls `owe`, which inserts a
-`loom.mirror_deliveries` row due at once. One sender per table, cell-wide, holds the lease
-`mirror_sender/<table>` (`server.memory.app.pg_lanes`) and runs `send_pass`: it claims its
-table's due deliveries, reads their keys' current head rows and sends them in blocks of at
-most 100 partitions, each block one synchronous quorum insert that ends within the claim's
-lease. A block that lands deletes its deliveries. A send with no outcome (a passing state,
-code 286 or 319, a timeout, a lost connection) releases them uncounted, with
-`fenced_until` at the claim's lease end. A refused block sends its rows again one at a
-time; only a row refused alone counts an attempt, and it parks, still owed, at
-`pg_delivery_max_attempts`. A writer that answers once its row is in ClickHouse waits for
-the sender (`landed`). No other statement writes a mirror: an insert, an
-`ALTER ... UPDATE|DELETE`, an `UPDATE` or a `DELETE` naming one outside `publishing()`
-raises (`guard`).
-
-Reads. `guard`, which server/wiring.py registers on the ClickHouse client in Postgres mode
-only, sees every statement of `CHClient`. One that names a mirror table (by the `loom`
-alias or the configured database, each part plain, backquoted or double-quoted) runs with
-`select_sequential_consistency = 1` behind the barrier of the scope its call site declares
-(`reading`):
-
-- `orgs(...)`: it waits while one of those orgs owes a delivery of a table it names,
-  committed before the barrier's first read, and answers 503 MIRROR_BEHIND past
-  `pg_mirror_wait_s`.
-- `skip(column)` and `patch(column, read)`: the site calls `behind`, which lists the orgs
-  owing a delivery of its tables and binds them out of the statement; a `patch` site also
-  binds their current head rows (`PATCH_PARAM`) for the statement to union in.
-- `source_read()`: the boot copy's read of a table's own rows, with no barrier.
-
-An undeclared statement waits on every org's owed rows of the tables it names and is
-counted by call site (`loom.mirror.undeclared`). A parked delivery is owed in every scope.
-"""
+"""Security mirrors under the Postgres authority: ClickHouse tables whose head is a
+Postgres table and that Loom's statements admit or filter rows through, so a stale mirror
+row is an open grant. This module holds the registry (`register`), the deliveries a head's
+transaction owes (`owe`), each table's one sender (`send_pass`, run by
+`server.memory.app.pg_lanes`), and `guard`, which the ClickHouse client runs before every
+statement in Postgres mode: a write to a mirror outside `publishing()` raises, and a read
+waits behind the barrier of the scope its call site declares (`reading`).
+The design: docs/architecture/storage-layout.md, "Mirrors" under "Deliveries"."""
 
 from __future__ import annotations
 
@@ -43,6 +13,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import operator
 import re
 import sys
 import threading
@@ -54,7 +25,6 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.core import ch_errors, ch_names, org_registry, pg, pg_lease
-from server.core.ch_class_settings import is_read_statement
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
@@ -162,13 +132,24 @@ def named(sql: str) -> list[str]:
 
 
 _IDENT = r'[\w`"]+(?:\s*\.\s*[\w`"]+)?'
-# The table a statement writes rows of: INSERT, DELETE, a lightweight UPDATE, or an ALTER
-# whose command is a mutation. DDL (`ALTER ... MODIFY`, CREATE, EXCHANGE) is not a write.
+_ON_CLUSTER = r"(?:\s+ON\s+CLUSTER\s+\S+)?"
+# The table a statement writes or removes rows of: INSERT, DELETE, a lightweight UPDATE,
+# TRUNCATE, or an ALTER whose command is a mutation or moves partitions. Other DDL
+# (`ALTER ... MODIFY`, CREATE, EXCHANGE) is not a write.
 _WRITE_TARGET = re.compile(
     LEADING_COMMENTS + rf"(?:INSERT\s+INTO(?:\s+TABLE)?\s+(?P<insert>{_IDENT})"
     rf"|DELETE\s+FROM\s+(?P<delete>{_IDENT})"
-    rf"|UPDATE\s+(?P<update>{_IDENT})\s+SET\b"
-    rf"|ALTER\s+TABLE\s+(?P<alter>{_IDENT})(?:\s+ON\s+CLUSTER\s+\S+)?\s+(?:UPDATE|DELETE)\b)",
+    rf"|UPDATE\s+(?P<update>{_IDENT}){_ON_CLUSTER}\s+SET\b"
+    rf"|TRUNCATE(?:\s+TEMPORARY)?(?:\s+TABLE)?(?:\s+IF\s+EXISTS)?\s+(?P<truncate>{_IDENT})"
+    rf"|ALTER\s+TABLE\s+(?P<alter>{_IDENT}){_ON_CLUSTER}\s+(?:UPDATE|DELETE|CLEAR\s+COLUMN"
+    r"|(?:DROP|DETACH|ATTACH|REPLACE|MOVE)\s+PART(?:ITION)?)\b)",
+    re.IGNORECASE,
+)
+# Statements that read no table rows. Any other statement naming a mirror reads its rows,
+# whatever it starts with (a parenthesised SELECT included).
+_NO_ROWS = re.compile(
+    LEADING_COMMENTS + r"(?:ALTER|ATTACH|CHECK|CREATE|DESC|DESCRIBE|DETACH|DROP|EXCHANGE"
+    r"|EXISTS|EXPLAIN|GRANT|KILL|OPTIMIZE|RENAME|REVOKE|SHOW|SYSTEM)\b",
     re.IGNORECASE,
 )
 
@@ -183,8 +164,8 @@ def _write_target(sql: str) -> str | None:
 
 @dataclass(frozen=True)
 class Scope:
-    """What a call site declares its mirror reads cover (`orgs`, `skip`, `patch`,
-    `source_read`)."""
+    """What a call site declares its mirror reads cover. Built only by `orgs`, `skip`,
+    `patch` and `source_read`; `read` is set for `patch` alone."""
 
     kind: Literal["orgs", "skip", "patch", "source"]
     orgs: tuple[str, ...] = ()
@@ -232,8 +213,10 @@ def reading(scope: Scope) -> Iterator[None]:
 
 
 def source_read() -> contextlib.AbstractContextManager[None]:
-    """The boot copy's read of the ClickHouse table it copies to its head: its source, not
-    a mirror yet, read with no barrier. Only server/core/pg_copy.py enters it."""
+    """A read of a mirror's ClickHouse rows as they stand, with no barrier: the boot
+    copy's read of the table it copies to its head, and the held-bytes meter's row count,
+    which a stale row does not change. Only the modules the census lists in
+    SOURCE_READERS enter it (tests/unit/test_mirror_system_tables.py)."""
     return reading(Scope("source"))
 
 
@@ -269,8 +252,8 @@ async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> di
         if not _publishing.get():
             raise MirrorWriteRefused(f"{target} is written by its mirror sender alone")
         return extra
-    if target is None and not is_read_statement(sql):
-        return extra  # DDL, DESCRIBE, SHOW and the like read no rows
+    if target is None and _NO_ROWS.match(sql):
+        return extra
     await _barrier(found)
     return {**(extra or {}), "select_sequential_consistency": 1}
 
@@ -357,8 +340,7 @@ async def behind(names: Sequence[str], params: dict[str, Any]) -> str:
         raise RuntimeError("pg_mirrors.behind runs in a skip or patch block")
     scope = current.scope
     owing = [str(r["org"]) for r in await pg.fetch(_OWING, list(names))]
-    if scope.kind == "patch":
-        assert scope.read is not None
+    if scope.read is not None:  # a `patch` scope
         params[PATCH_PARAM] = await scope.read(owing) if owing else []
     current.covered.update(names)
     _note_left_out(_site(), len(owing))
@@ -381,7 +363,14 @@ def _site() -> str:
 
 async def owe(conn: Any, org: str, table: str, key: Sequence[str]) -> int:
     """Owe ClickHouse the head row of `table` keyed `(org, *key)`, in the head's
-    transaction on `conn`; the delivery's `seq`, due at the commit."""
+    transaction on `conn`; the delivery's `seq`, due at the commit. `key` holds the
+    registered mirror's key columns after `org`, spelled as its head read returns them:
+    the sender matches the two as text."""
+    mirror = _mirrors.get(table)
+    if mirror is None:
+        raise ValueError(f"{table} is not a registered mirror")
+    if len(key) != len(mirror.key):
+        raise ValueError(f"{table} is keyed by org and {mirror.key}, not {len(key)} values")
     seq: int = await conn.fetchval(
         "INSERT INTO loom.mirror_deliveries (org, tbl, row_key) VALUES ($1, $2, $3) RETURNING seq",
         org,
@@ -412,21 +401,25 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
 
 @dataclass(frozen=True)
 class _Claimed:
-    org: str
     seq: int
     key: tuple[str, ...]  # (org, *row_key)
     token: int
 
+    @property
+    def org(self) -> str:
+        return self.key[0]
+
 
 @dataclass
 class Pass:
-    """What one sender pass did: deliveries claimed, landed (a key with no head row
-    left included), released with no outcome, and counted refused."""
+    """What one sender pass did: deliveries claimed, landed (`gone` included), released
+    with no outcome, counted refused, and deleted because their key had no head row."""
 
     claimed: int = 0
     landed: int = 0
     unanswered: int = 0
     failed: int = 0
+    gone: int = 0
 
 
 _CLAIM = """
@@ -464,7 +457,7 @@ async def send_pass(
 ) -> Pass:
     """One pass of `table`'s sender: up to `pg_delivery_batch_rows` due deliveries (a
     tenth in outage mode) claimed under `pg_delivery_lease_seconds`, their keys' head rows
-    read and sent in partition blocks. Starts no block once `held()` is false (the
+    read and sent in partition blocks. Sends nothing more once `held()` is false (the
     sender's lease lost): the claims left are released uncounted."""
     mirror = _mirrors[table]
     limit = settings.pg_delivery_batch_rows
@@ -480,39 +473,62 @@ async def send_pass(
     claims: dict[tuple[str, ...], list[_Claimed]] = {}
     for r in rows:
         key = (str(r["org"]), *(str(k) for k in r["row_key"]))
-        claims.setdefault(key, []).append(
-            _Claimed(str(r["org"]), int(r["seq"]), key, int(r["lease_token"]))
-        )
+        claims.setdefault(key, []).append(_Claimed(int(r["seq"]), key, int(r["lease_token"])))
+    try:
+        quorum = await _quorum(table)
+    except Exception as e:  # noqa: BLE001 — nothing was sent: the claims go back uncounted
+        log.warning("pg_mirrors: replicas of %s not read (%s)", table, error_summary(e))
+        await _settle(_RELEASE, [c for cs in claims.values() for c in cs])
+        run.unanswered = len(rows)
+        return run
     keys = sorted(claims)
     async with pg.durable_transaction() as conn:
         heads = {mirror.key_of(r): r for r in await mirror.read(conn, keys)}
     gone = [c for k in keys if k not in heads for c in claims[k]]
-    if gone:  # no head row left: nothing to send, nothing owed
+    if gone:
+        # Expected only for a head row removed since; a key spelled unlike the head read's
+        # would land here too, and lose its change.
+        log.warning(
+            "pg_mirrors: %d deliveries of %s name no head row (the first for org %r); deleted",
+            len(gone),
+            table,
+            gone[0].org,
+        )
         await _settle(_LANDED, gone)
         run.landed += len(gone)
+        run.gone += len(gone)
     sending = [heads[k] for k in keys if k in heads]
-    by_partition = (lambda r: r[mirror.partition]) if mirror.partition else (lambda r: None)
+    by_partition = operator.itemgetter(mirror.partition) if mirror.partition else None
     for block in partition_blocks(sending, by_partition):
-        if not held():
-            unsent = [c for r in block for c in claims[mirror.key_of(r)]]
-            await _settle(_RELEASE, unsent)
-            continue
-        await _send_block(mirror, block, claims, deadline, run)
+        await _send_block(mirror, block, claims, _Send(deadline, quorum, held), run)
     return run
+
+
+@dataclass(frozen=True)
+class _Send:
+    """What every send of one pass shares: the claim's deadline, the insert quorum
+    (`_quorum`) and whether the sender still holds its lease."""
+
+    deadline: float
+    quorum: int
+    held: Callable[[], bool]
 
 
 async def _send_block(
     mirror: Mirror,
     block: list[dict[str, Any]],
     claims: dict[tuple[str, ...], list[_Claimed]],
-    deadline: float,
+    send: _Send,
     run: Pass,
 ) -> None:
-    held = [c for r in block for c in claims[mirror.key_of(r)]]
-    error = await _send(mirror, block, deadline)
+    mine = [c for r in block for c in claims[mirror.key_of(r)]]
+    if not send.held():
+        await _settle(_RELEASE, mine)  # another holder sends them
+        return
+    error = await _send(mirror, block, send)
     if error is None:
-        await _settle(_LANDED, held)
-        run.landed += len(held)
+        await _settle(_LANDED, mine)
+        run.landed += len(mine)
         return
     if await _no_outcome(error):
         log.warning(
@@ -521,20 +537,20 @@ async def _send_block(
             mirror.table,
             error_summary(error),
         )
-        await _settle(_RELEASE, held)
-        run.unanswered += len(held)
+        await _settle(_RELEASE, mine)
+        run.unanswered += len(mine)
         return
     if len(block) > 1:
         # One org's bad row must not count against the others in its block.
         for row in block:
-            await _send_block(mirror, [row], claims, deadline, run)
+            await _send_block(mirror, [row], claims, send, run)
         return
-    run.failed += len(held)
+    run.failed += len(mine)
     parked = await pg.fetch(
         _REFUSED,
-        [c.org for c in held],
-        [c.seq for c in held],
-        [c.token for c in held],
+        [c.org for c in mine],
+        [c.seq for c in mine],
+        [c.token for c in mine],
         error_summary(error)[:1000],
         int(settings.pg_delivery_max_attempts),
         min(_BACKOFF_MAX_S, float(settings.pg_delivery_lease_seconds)),
@@ -544,29 +560,50 @@ async def _send_block(
             "pg_mirrors: a row of %s for org %r is parked after %d refusals (%s): reads of "
             "the org answer MIRROR_BEHIND until `loom deliveries release`",
             mirror.table,
-            held[0].org,
+            mine[0].org,
             settings.pg_delivery_max_attempts,
             error_summary(error),
         )
 
 
-async def _send(mirror: Mirror, rows: list[dict[str, Any]], deadline: float) -> Exception | None:
-    """One synchronous quorum insert of `rows`, cut at the claim's lease (less the
-    margin) and never longer than the write limit; the error that ended it, if any."""
+_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+async def _quorum(table: str) -> int:
+    """The insert quorum of a send into `table`: a majority of its replicas, or 1 (no
+    quorum) for a table that is not Replicated or has one replica. A quorum of one is
+    never asked for: on one replica, `insert_quorum = 'auto'` can leave its quorum
+    status open for good, and every later quorum insert then answers 286."""
+    from server.core.ch import get_client
+
+    params = {"db": ch_names.database(), "table": table.split(".", 1)[1]}
+    row = await get_client().query_one(_REPLICAS, params)
+    replicas = int(row["n"]) if row else 0
+    return replicas // 2 + 1 if replicas > 1 else 1
+
+
+async def _send(mirror: Mirror, rows: list[dict[str, Any]], send: _Send) -> Exception | None:
+    """One synchronous insert of `rows`, under the pass's quorum, cut at the claim's lease
+    (less the margin) and never longer than the write limit; the error that ended it, if
+    any."""
     from server.core.ch import get_client, write_limit_s
 
-    limit = min(deadline - time.monotonic(), write_limit_s())
-    quorum = {
-        "async_insert": 0,
-        "insert_quorum": "auto",
-        "insert_quorum_parallel": 0,
-        # A quorum that cannot form answers inside the lease, not after the 600 s default.
-        "insert_quorum_timeout": max(1, int(limit * 1000)),
-    }
+    limit = min(send.deadline - time.monotonic(), write_limit_s())
+    extra: dict[str, Any] = {"async_insert": 0}
+    if send.quorum > 1:
+        extra |= {
+            "insert_quorum": send.quorum,
+            "insert_quorum_parallel": 0,
+            # A quorum that cannot form answers inside the lease, not after the 600 s default.
+            "insert_quorum_timeout": max(1, int(limit * 1000)),
+        }
     try:
-        with publishing(), pg_lease.leased(deadline):
+        with publishing(), pg_lease.leased(send.deadline):
             async with asyncio.timeout(max(0.0, limit)):
-                await get_client().insert(mirror.table, rows, settings=quorum)
+                await get_client().insert(mirror.table, rows, settings=extra)
     except Exception as e:  # noqa: BLE001 — returned: the caller judges the outcome
         return e
     return None

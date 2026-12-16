@@ -1417,6 +1417,8 @@ NOT_PICKS: dict[str, str] = {
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
     "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
+    "server.core.pg_mirrors._CLAIM": "sends security mirror rows; a refused org's left owed "
+    "would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
@@ -1516,4 +1518,8 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
     "server.memory.store.pg_journal.drop_empty": "(c) DDL: two passes at once are harmless",
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
+    "server.core.pg_mirrors._CLAIM": (
+        "no leader write: the mirror sender of whichever serving process holds its table's "
+        "lease claims, under a SKIP LOCKED claim and its token"
+    ),
 }

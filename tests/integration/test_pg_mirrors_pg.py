@@ -2,9 +2,10 @@
 database of the test's own (LOOM_PG_DSN) and the test ClickHouse (LOOM_CH_*), with a
 test-only mirror table partitioned by org: a head change owed in its transaction holds
 that org's reads until the sender lands it and never another org's; a pass over 150 orgs
-lands in partition blocks; a row ClickHouse refuses parks, still owed, until released;
-one table's owed rows never hold up another's reads; org deletion's count reads past
-another org's parked row; and the claim and barrier reads use their indexes."""
+lands in partition blocks; every send into a Replicated mirror of one replica lands; a row
+ClickHouse refuses parks, still owed, until released; one table's owed rows never hold up
+another's reads; org deletion's count reads past another org's parked row; and the
+planner takes the claim's, the barriers' and `behind`'s indexes."""
 
 from __future__ import annotations
 
@@ -32,10 +33,14 @@ CREATE TABLE {head} (
 """
 
 
-def _mirror_ddl(table: str) -> str:
+def _mirror_ddl(table: str, replicated: bool) -> str:
+    columns = f"CREATE TABLE {table} (org String, subject String, version UInt64, active UInt8)"
+    order = "PARTITION BY org ORDER BY (org, subject)"
+    if replicated:
+        path = f"/clickhouse/tables/loom_tests/{table}"
+        return f"{columns} ENGINE = ReplicatedReplacingMergeTree('{path}', 'r1', version) {order}"
     return (
-        f"CREATE TABLE {table} (org String, subject String, version UInt64, active UInt8) "
-        "ENGINE = ReplacingMergeTree(version) PARTITION BY org ORDER BY (org, subject) "
+        f"{columns} ENGINE = ReplacingMergeTree(version) {order} "
         "SETTINGS non_replicated_deduplication_window = 1000"
     )
 
@@ -49,12 +54,12 @@ class _World:
         self.dsn = dsn
         self.tables: dict[str, str] = {}
 
-    async def add(self, name: str) -> str:
+    async def add(self, name: str, *, replicated: bool = False) -> str:
         suffix = uuid.uuid4().hex[:10]
         table, head = f"loom.{name}_{suffix}", f"loom.{name}_head_{suffix}"
         await pg.execute(_HEAD.format(head=head))
         with pg_mirrors.publishing():
-            await self.client.execute(_mirror_ddl(table))
+            await self.client.execute(_mirror_ddl(table, replicated))
 
         async def read(conn: Any, keys: list[tuple[str, ...]]) -> list[dict[str, Any]]:
             rows = await conn.fetch(
@@ -122,7 +127,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
         finally:
             with pg_mirrors.publishing():
                 for table in w.tables:
-                    await client.execute(f"DROP TABLE IF EXISTS {table}")
+                    await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
             await client.disconnect()
             await pg.close_pool()
 
@@ -137,6 +142,7 @@ async def _send_all(table: str) -> pg_mirrors.Pass:
         total.landed += done.landed
         total.unanswered += done.unanswered
         total.failed += done.failed
+        total.gone += done.gone
 
 
 async def test_a_head_change_holds_its_org_until_the_sender_lands_it(world: _World) -> None:
@@ -146,6 +152,12 @@ async def test_a_head_change_holds_its_org_until_the_sender_lands_it(world: _Wor
     await world.change(table, b, "u1", 1)
     with pytest.raises(pg_mirrors.MirrorBehindError):
         await world.mirror_rows(table, a)
+    # A read in parentheses is held as well: any statement naming a mirror reads it unless
+    # it starts with a keyword that reads no rows.
+    with pg_mirrors.reading(pg_mirrors.orgs([a])), pytest.raises(pg_mirrors.MirrorBehindError):
+        await world.client.query_all(
+            f"(SELECT subject FROM {table} FINAL WHERE org = {{org:String}})", {"org": a}
+        )
     # A writer that waits answers PUBLICATION_PENDING while its row is still owed.
     with pytest.raises(pg_lease.PublicationPending):
         await pg_mirrors.landed(a, [seq])
@@ -180,6 +192,25 @@ async def test_a_pass_over_150_orgs_lands_in_partition_blocks(world: _World) -> 
             {"orgs": orgs},
         )
     assert row is not None and row["n"] == 150
+
+
+async def test_every_send_into_a_replicated_mirror_of_one_replica_lands(world: _World) -> None:
+    """One replica asks no quorum: a quorum insert there can leave its quorum status open,
+    and every later quorum insert into the table then answers 286, so nothing would land."""
+    table = await world.add("mirror_it_repl", replicated=True)
+    replicas = await world.client.query_one(
+        "SELECT total_replicas FROM system.replicas WHERE database = {db:String} "
+        "AND table = {t:String}",
+        {"db": settings.ch_database, "t": table.split(".", 1)[1]},
+    )
+    assert replicas is not None and replicas["total_replicas"] == 1
+    org = unique_org("mirror-repl")
+    for active in (1, 0, 1):
+        await world.change(table, org, "u1", active)
+        done = await _send_all(table)
+        assert done.landed == 1 and done.unanswered == 0 and done.failed == 0
+    assert await world.owed() == 0
+    assert await world.mirror_rows(table, org) == [{"subject": "u1", "version": 3, "active": 1}]
 
 
 async def test_a_refused_row_parks_still_owed_until_released(world: _World) -> None:
@@ -235,31 +266,31 @@ async def test_a_skip_read_leaves_out_the_owing_org(world: _World) -> None:
 async def _plan(dsn: str, sql: str, *args: Any) -> str:
     conn = await asyncpg.connect(dsn)
     try:
-        await conn.execute("SET enable_seqscan = off")
         rows = await conn.fetch("EXPLAIN " + sql, *args)
         return "\n".join(r[0] for r in rows)
     finally:
         await conn.close()
 
 
-async def test_the_claim_and_the_barrier_read_their_indexes(world: _World) -> None:
+async def test_the_planner_takes_the_claim_barrier_and_behind_indexes(world: _World) -> None:
     table = await world.add("mirror_it")
     other = await world.add("mirror_it_other")
-    # Many orgs' rows in two tables, so the planner weighs the indexes as in a cell.
+    # A cell's shape: many orgs' rows of another table, a few of this one, so each
+    # statement on this table has an index worth taking over a scan.
     await pg.execute(
         "INSERT INTO loom.mirror_deliveries (org, tbl, row_key) "
-        "SELECT 'plan-' || (i % 200), CASE WHEN i % 2 = 0 THEN $1 ELSE $2 END, "
-        "ARRAY['u' || i] FROM generate_series(1, 4000) AS i",
+        "SELECT 'plan-' || (i % 400), CASE WHEN i % 200 = 0 THEN $1 ELSE $2 END, "
+        "ARRAY['u' || i] FROM generate_series(1, 20000) AS i",
         table,
         other,
     )
-    await pg.execute("ANALYZE loom.mirror_deliveries")
-    due = (
-        "SELECT org, seq FROM loom.mirror_deliveries WHERE tbl = $1 "
-        "AND lease_until <> 'infinity' AND lease_until <= now() ORDER BY lease_until LIMIT 10"
-    )
-    assert "using mirror_deliveries_due on" in await _plan(world.dsn, due, table)
+    await pg.execute("VACUUM ANALYZE loom.mirror_deliveries")
+    claim = await _plan(world.dsn, pg_mirrors._CLAIM, table, 500, 30.0)
+    assert "using mirror_deliveries_due on" in claim, claim
     owed = await _plan(world.dsn, pg_mirrors._OWED, ["plan-7"], [table], None)
-    assert "using mirror_deliveries_owed on" in owed
+    assert "using mirror_deliveries_owed on" in owed, owed
     cell = await _plan(world.dsn, pg_mirrors._OWED_CELL, [table], None)
-    assert "using mirror_deliveries_owed_cell on" in cell
+    assert "using mirror_deliveries_owed_cell on" in cell, cell
+    owing = await _plan(world.dsn, pg_mirrors._OWING, [table])
+    assert "using mirror_deliveries_owed on" in owing, owing
+    assert "Seq Scan" not in claim + owed + cell + owing

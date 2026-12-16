@@ -5,8 +5,8 @@ The mirror census of a table reads string literals; a statement built from names
 out of system.tables has none, yet the guard sees it when one of those names is a
 registered mirror. Each such site is listed here with the scope its call declares or the
 reason it never reads a mirror's rows through the guard. A new site fails until it is
-listed. `skip` is a closed list, and only the boot copy reads a mirror's source with no
-barrier."""
+listed. `skip` is a closed list, and so are the modules that read a mirror with no barrier
+(`source_read`). A call is found however the module imports pg_mirrors or its members."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`), or why
-# the statement never reads a mirror's rows through the guard.
+# `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`, `source`),
+# or why the statement never reads a mirror's rows through the guard.
 SITES = {
     # Declared scopes.
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
-    "server/insights/store/usage.py::held_ch_bytes": "skip",
+    "server/insights/store/usage.py::held_ch_bytes": "source",
     # Never a mirror's rows through the guard.
     "server/cli/authority_mover.py::_staging": "a Postgres temporary table",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
@@ -58,14 +58,14 @@ SITES = {
 }
 
 # The cell-wide scans that may leave out the orgs owing a mirror delivery: their work for
-# such an org waits for a later pass, and leaving it out admits, deletes and keeps nothing.
-SKIP_SITES = {
-    # The held-bytes reading is replaced by the next one.
-    "server/insights/store/usage.py::held_ch_bytes",
-}
+# such an org waits for a later pass, and leaving it out admits, deletes, keeps and records
+# nothing for good.
+SKIP_SITES: set[str] = set()
 
-# The only module that reads a mirror's ClickHouse source with no barrier.
-SOURCE_READERS = {"server/core/pg_copy.py"}
+# The modules that read a mirror's ClickHouse rows as they stand, with no barrier: the boot
+# copy reads the table it copies to its head, and the held-bytes meter counts rows: a stale
+# row holds as many bytes as a fresh one.
+SOURCE_READERS = {"server/core/pg_copy.py", "server/insights/store/usage.py"}
 
 _KEYWORD = re.compile(r"\b(FROM|JOIN|INTO|UPDATE|TABLE)\s*$", re.IGNORECASE)
 
@@ -117,17 +117,42 @@ def _sites() -> set[str]:
     return found
 
 
-def _calls(tree: ast.AST, name: str) -> list[ast.Call]:
-    """Calls of `pg_mirrors.<name>(...)`."""
-    return [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == name
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "pg_mirrors"
-    ]
+_MODULE = "server.core.pg_mirrors"
+# The names a module binds to pg_mirrors, and those bound to its members (name -> member).
+_Bindings = tuple[set[str], dict[str, str]]
+
+
+def _bindings(module: ast.AST) -> _Bindings:
+    """What `module` binds to pg_mirrors and its members, in any import form and at any
+    depth."""
+    modules = {_MODULE}
+    members: dict[str, str] = {}
+    for node in ast.walk(module):
+        if isinstance(node, ast.Import):
+            modules.update(a.asname for a in node.names if a.name == _MODULE and a.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "server.core":
+            modules.update(a.asname or a.name for a in node.names if a.name == "pg_mirrors")
+        elif isinstance(node, ast.ImportFrom) and node.module == _MODULE:
+            members.update((a.asname or a.name, a.name) for a in node.names)
+    return modules, members
+
+
+def _member(bindings: _Bindings, call: ast.expr) -> str | None:
+    """The pg_mirrors member `call` calls, if it calls one."""
+    if not isinstance(call, ast.Call):
+        return None
+    modules, members = bindings
+    func = call.func
+    if isinstance(func, ast.Attribute) and ast.unparse(func.value) in modules:
+        return func.attr
+    if isinstance(func, ast.Name):
+        return members.get(func.id)
+    return None
+
+
+def _calls(bindings: _Bindings, node: ast.AST, name: str) -> list[ast.Call]:
+    """The calls of pg_mirrors' `name` in `node`, under its module's `bindings`."""
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call) and _member(bindings, n) == name]
 
 
 def test_every_statement_built_from_system_tables_names_is_listed() -> None:
@@ -142,36 +167,58 @@ def test_every_statement_built_from_system_tables_names_is_listed() -> None:
 def test_each_listed_scope_is_declared_at_its_site() -> None:
     modules = {path: tree for path, _, tree in _server_modules()}
     for site, scope in SITES.items():
-        if scope not in ("orgs", "skip", "patch"):
+        if scope not in ("orgs", "skip", "patch", "source"):
             continue
         path, name = site.split("::")
-        (fn,) = [f for f in _functions(modules[path]) if f.name == name]
-        declared = {
-            c.args[0].func.attr
-            for c in _calls(fn, "reading")
-            if c.args
-            and isinstance(c.args[0], ast.Call)
-            and isinstance(c.args[0].func, ast.Attribute)
-        }
+        tree = modules[path]
+        (fn,) = [f for f in _functions(tree) if f.name == name]
+        bindings = _bindings(tree)
+        declared = {_member(bindings, c.args[0]) for c in _calls(bindings, fn, "reading") if c.args}
+        if _calls(bindings, fn, "source_read"):
+            declared.add("source")
         assert scope in declared, f"{site} is listed as {scope} but declares {declared or 'none'}"
 
 
 def test_only_the_listed_scans_skip_owing_orgs() -> None:
     skipping = set()
     for path, _, tree in _server_modules():
+        bindings = _bindings(tree)
         for fn in _functions(tree):
-            if _calls(fn, "skip") and path != "server/core/pg_mirrors.py":
+            if _calls(bindings, fn, "skip") and path != "server/core/pg_mirrors.py":
                 skipping.add(f"{path}::{fn.name}")
     assert skipping <= SKIP_SITES, (
-        "only a scan whose deferral admits, deletes and keeps nothing declares skip; "
-        "any other read with no org declares patch"
+        "only a scan whose deferral admits, deletes, keeps and records nothing for good "
+        "declares skip; any other read with no org declares patch"
     )
 
 
-def test_only_the_boot_copy_reads_a_mirror_source_with_no_barrier() -> None:
+def test_only_the_listed_modules_read_a_mirror_with_no_barrier() -> None:
     readers = {
         path
         for path, _, tree in _server_modules()
-        if _calls(tree, "source_read") and path != "server/core/pg_mirrors.py"
+        if _calls(_bindings(tree), tree, "source_read") and path != "server/core/pg_mirrors.py"
     }
     assert readers <= SOURCE_READERS
+
+
+def test_a_scope_is_built_by_its_constructor_alone() -> None:
+    building = {
+        path
+        for path, _, tree in _server_modules()
+        if _calls(_bindings(tree), tree, "Scope") and path != "server/core/pg_mirrors.py"
+    }
+    assert building == set(), "declare a scope with orgs, skip, patch or source_read"
+
+
+def test_calls_are_found_in_every_import_form() -> None:
+    tree = ast.parse(
+        "import server.core.pg_mirrors as pm\n"
+        "from server.core.pg_mirrors import skip as s, source_read\n"
+        "def f():\n"
+        "    from server.core import pg_mirrors\n"
+        "    pm.skip('org'); s('org'); pg_mirrors.skip('org'); other.skip('org')\n"
+        "    server.core.pg_mirrors.Scope('source'); source_read()\n"
+    )
+    bindings = _bindings(tree)
+    assert len(_calls(bindings, tree, "skip")) == 3
+    assert len(_calls(bindings, tree, "Scope")) == len(_calls(bindings, tree, "source_read")) == 1

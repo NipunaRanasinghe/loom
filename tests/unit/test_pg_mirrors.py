@@ -152,11 +152,22 @@ class _Deliveries:
 
 class _Inserts:
     """The ClickHouse client's inserts: each recorded, each answered by `answer(rows)`
-    (None: landed; an exception: raised)."""
+    (None: landed; an exception: raised); and its read of the table's replicas."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.answer: Any = lambda rows: None
+        # What system.replicas answers for the mirror table: its replica count, or an
+        # exception to raise.
+        self.replicas: Any = 3
+        self.replica_reads: list[dict[str, Any]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert sql is pg_mirrors._REPLICAS
+        self.replica_reads.append(params)
+        if isinstance(self.replicas, Exception):
+            raise self.replicas
+        return {"n": self.replicas}
 
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
@@ -235,12 +246,19 @@ def _head(org: str, subject: str, **extra: Any) -> dict[str, Any]:
         "SELECT * FROM loom_cell7.test_grants",
         "SELECT * FROM `loom_cell7`.`test_grants` AS g",
         "SELECT org FROM x JOIN loom . test_grants USING (org)",
+        "(SELECT subject FROM loom.test_grants FINAL WHERE org = {org:String})",
+        "/* tag */ (SELECT 1 FROM loom.test_grants) UNION ALL (SELECT 2)",
     ],
 )
 async def test_a_statement_naming_a_mirror_in_any_spelling_is_guarded(
     table: _Deliveries, sql: str
 ) -> None:
     assert pg_mirrors.named(sql) == [TABLE]
+    table.owe("a", TABLE, ("u1",))
+    with pg_mirrors.reading(pg_mirrors.orgs(["a"])), pytest.raises(pg_mirrors.MirrorBehindError):
+        await pg_mirrors.guard(sql, None, None)
+    with pg_mirrors.reading(pg_mirrors.orgs(["b"])):
+        assert await pg_mirrors.guard(sql, None, None) == {"select_sequential_consistency": 1}
 
 
 @pytest.mark.parametrize(
@@ -271,7 +289,16 @@ async def test_a_statement_that_names_no_mirror_is_not_guarded(
         "ALTER TABLE loom.test_grants DELETE WHERE org = 'a'",
         "ALTER TABLE loom_cell7.test_grants ON CLUSTER c UPDATE active = 0 WHERE 1",
         "DELETE FROM loom.test_grants WHERE org = 'a'",
+        "DELETE FROM loom.test_grants ON CLUSTER c WHERE org = 'a'",
         "UPDATE loom.test_grants SET active = 0 WHERE org = 'a'",
+        "UPDATE loom.test_grants ON CLUSTER default SET active = 0 WHERE org = 'a'",
+        "TRUNCATE TABLE loom.test_grants",
+        "truncate table if exists `loom_cell7`.`test_grants` on cluster c",
+        "ALTER TABLE loom.test_grants DROP PARTITION 'a'",
+        "ALTER TABLE loom.test_grants ON CLUSTER c DETACH PART 'a_1_1_0'",
+        "ALTER TABLE loom.test_grants REPLACE PARTITION 'a' FROM loom.test_roles",
+        "ALTER TABLE loom.test_grants MOVE PARTITION 'a' TO TABLE loom.test_roles",
+        "ALTER TABLE loom.test_grants CLEAR COLUMN active IN PARTITION 'a'",
     ],
 )
 async def test_a_write_to_a_mirror_outside_its_sender_raises(table: _Deliveries, sql: str) -> None:
@@ -299,6 +326,13 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
         "ALTER TABLE loom.test_grants MODIFY TTL toDateTime(at) + INTERVAL 1 DAY",
         "CREATE TABLE IF NOT EXISTS loom.test_grants (org String) ENGINE = MergeTree ORDER BY org",
         "DESCRIBE TABLE `loom_cell7`.`test_grants`",
+        "desc loom.test_grants",
+        "SHOW CREATE TABLE loom.test_grants",
+        "EXPLAIN SELECT * FROM loom.test_grants",
+        "OPTIMIZE TABLE loom.test_grants FINAL",
+        "DROP TABLE IF EXISTS loom.test_grants SYNC",
+        "EXCHANGE TABLES loom.test_grants AND loom.test_grants_new",
+        "SYSTEM SYNC REPLICA loom.test_grants",
         "INSERT INTO loom.test_grants_staging SELECT * FROM loom.memory",
     ],
 )
@@ -500,7 +534,9 @@ async def test_a_pass_sends_the_current_head_rows_in_one_quorum_insert_within_th
     assert done == pg_mirrors.Pass(claimed=2, landed=2)
     ((name, rows, quorum),) = inserts.sent
     assert name == TABLE and rows == [_head("a", "u1", version=3)]
-    assert quorum["async_insert"] == 0 and quorum["insert_quorum"] == "auto"
+    # A majority of the table's three replicas, read once a pass.
+    assert inserts.replica_reads == [{"db": "loom_cell7", "table": "test_grants"}]
+    assert quorum["async_insert"] == 0 and quorum["insert_quorum"] == 2
     assert quorum["insert_quorum_parallel"] == 0
     # The claim's lease (60 s) less the margin (5 s), capped by the write limit (30 s).
     assert 29_000 <= quorum["insert_quorum_timeout"] <= 30_000
@@ -520,12 +556,56 @@ async def test_a_quorum_timeout_never_outlasts_the_claim(
     assert 6_000 <= inserts.sent[0][2]["insert_quorum_timeout"] <= 7_000
 
 
+@pytest.mark.parametrize(("replicas", "quorum"), [(0, None), (1, None), (2, 2), (5, 3)])
+async def test_a_send_asks_a_majority_quorum_and_none_of_one_replica(
+    table: _Deliveries,
+    inserts: _Inserts,
+    heads: dict[tuple[str, ...], dict[str, Any]],
+    replicas: int,
+    quorum: int | None,
+) -> None:
+    """Not Replicated (no system.replicas row) or one replica: no quorum settings, since a
+    quorum insert into one replica can leave its quorum open for good (code 286 after)."""
+    inserts.replicas = replicas
+    heads[("a", "u1")] = _head("a", "u1")
+    table.owe("a", TABLE, ("u1",))
+    assert (await pg_mirrors.send_pass(TABLE)).landed == 1
+    ((_, _, sent),) = inserts.sent
+    assert sent["async_insert"] == 0 and sent.get("insert_quorum") == quorum
+    assert ("insert_quorum_timeout" in sent) == (quorum is not None)
+
+
+async def test_a_pass_that_cannot_read_the_replicas_releases_its_claims_uncounted(
+    table: _Deliveries, inserts: _Inserts, heads: dict[tuple[str, ...], dict[str, Any]]
+) -> None:
+    heads[("a", "u1")] = _head("a", "u1")
+    seq = table.owe("a", TABLE, ("u1",))
+    inserts.replicas = OperationalError("connection lost")
+    assert await pg_mirrors.send_pass(TABLE) == pg_mirrors.Pass(claimed=1, unanswered=1)
+    assert inserts.sent == []
+    row = table.rows[("a", seq)]
+    assert row["attempts"] == 0 and row["lease_until"] == table.now
+
+
 async def test_a_key_with_no_head_row_sends_nothing_and_deletes_its_delivery(
-    table: _Deliveries, inserts: _Inserts
+    table: _Deliveries, inserts: _Inserts, caplog: pytest.LogCaptureFixture
 ) -> None:
     table.owe("a", TABLE, ("gone",))
-    assert await pg_mirrors.send_pass(TABLE) == pg_mirrors.Pass(claimed=1, landed=1)
+    done = await pg_mirrors.send_pass(TABLE)
+    assert done == pg_mirrors.Pass(claimed=1, landed=1, gone=1)
     assert inserts.sent == [] and table.rows == {}
+    assert any("name no head row" in r.message for r in caplog.records)
+
+
+async def test_owe_refuses_a_table_not_registered_and_a_key_of_another_length(
+    table: _Deliveries,
+) -> None:
+    conn = SimpleNamespace(fetchval=table.fetchval)
+    with pytest.raises(ValueError, match="not a registered mirror"):
+        await pg_mirrors.owe(conn, "a", "loom.memory", ["u1"])
+    with pytest.raises(ValueError, match="keyed by org and"):
+        await pg_mirrors.owe(conn, "a", TABLE, ["ns", "u1"])
+    assert table.rows == {}
 
 
 async def test_a_pass_splits_its_rows_into_blocks_of_at_most_100_partitions(
@@ -636,6 +716,27 @@ async def test_a_sender_that_lost_its_lease_starts_no_block_and_releases_its_cla
     assert table.rows[("a", seq)]["lease_until"] == table.now
 
 
+async def test_a_sender_that_loses_its_lease_while_resending_row_by_row_stops(
+    table: _Deliveries, inserts: _Inserts, heads: dict[tuple[str, ...], dict[str, Any]]
+) -> None:
+    for org in ("a", "b", "c"):
+        heads[(org, "u1")] = _head(org, "u1")
+        table.owe(org, TABLE, ("u1",))
+    lease = {"held": True}
+
+    def answer(rows: Any) -> Any:
+        if len(rows) == 1:
+            lease["held"] = False  # lost during the first row's send
+        return DatabaseError("Code: 27. DB::Exception: Cannot parse input")
+
+    inserts.answer = answer
+    done = await pg_mirrors.send_pass(TABLE, held=lambda: lease["held"])
+    assert [len(rows) for _, rows, _ in inserts.sent] == [3, 1]
+    assert done == pg_mirrors.Pass(claimed=3, failed=1)
+    assert sorted(r["attempts"] for r in table.rows.values()) == [0, 0, 1]
+    assert all(r["lease_until"] <= table.now + 2 for r in table.rows.values())
+
+
 async def test_outage_mode_claims_a_tenth_of_the_rows(
     table: _Deliveries,
     inserts: _Inserts,
@@ -704,17 +805,44 @@ async def test_a_registered_mirror_is_not_one_without_postgres(
     assert not pg_mirrors.mirrored(TABLE)
 
 
+class _Sent(Exception):
+    """Raised by the fake driver once it has recorded what a statement was sent with."""
+
+
 async def test_every_client_entry_sends_the_settings_the_guard_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[str, str | None, Any]] = []
+    sent: list[dict[str, Any]] = []
 
     async def guard(sql: str, table: str | None, extra: Any) -> dict[str, Any]:
         seen.append((sql, table, extra))
-        raise pg_mirrors.MirrorBehindError("behind")
+        return {**(extra or {}), "x": 1}
+
+    async def record(*_: Any, settings: dict[str, Any] | None = None, **__: Any) -> Any:
+        sent.append(dict(settings or {}))
+        raise _Sent
+
+    async def record_batch(_table: str, _rows: Any, settings: Any, *_: Any) -> None:
+        await record(settings=settings)
+
+    async def passthrough(_op: str, fn: Any, **_: Any) -> Any:
+        return await fn()
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
 
     monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [guard])
     client = ch.CHClient.__new__(ch.CHClient)
+    driver = SimpleNamespace(query=record, raw_query=record, command=record, raw_stream=record)
+    monkeypatch.setattr(client, "_client", driver, raising=False)
+    monkeypatch.setattr(client, "_guard_schema", nothing, raising=False)
+    monkeypatch.setattr(client, "_with_retry", passthrough, raising=False)
+    monkeypatch.setattr(client, "_retry_ladder", passthrough, raising=False)
+    monkeypatch.setattr(client, "_ensure_state", lambda: None, raising=False)
+    monkeypatch.setattr(client, "_stream_slots", asyncio.Semaphore(1), raising=False)
+    monkeypatch.setattr(client, "_generation", 0, raising=False)
+    monkeypatch.setattr(client, "_insert_batch", record_batch, raising=False)
     sql = "SELECT 1 FROM loom.test_grants"
     for call in (
         client.query_all(sql),
@@ -722,15 +850,18 @@ async def test_every_client_entry_sends_the_settings_the_guard_returns(
         client.query_columns(sql),
         client.raw_bytes(sql),
         client.execute(sql, settings={"a": 1}),
-        client.insert(TABLE, [{"org": "a"}]),
     ):
-        with pytest.raises(pg_mirrors.MirrorBehindError):
+        with pytest.raises(_Sent):
             await call
-    with pytest.raises(pg_mirrors.MirrorBehindError):
+    with pytest.raises(_Sent):
+        await client.insert(TABLE, [{"org": "a"}], {"a": 1})
+    with pytest.raises(_Sent):
         async with client.raw_stream(sql):
             pass
     assert [t for _, t, _ in seen] == [None] * 5 + [TABLE, None]
-    assert seen[4][2] == {"a": 1}
+    assert seen[4][2] == {"a": 1} and seen[5][2] == {"a": 1}
+    assert len(sent) == 7
+    assert all(s.get("x") == 1 for s in sent), sent
 
 
 # -- the publication lanes' sender leases ------------------------------------------------
@@ -810,7 +941,7 @@ async def test_one_process_sends_each_mirror_table_and_another_takes_over_a_lost
         await asyncio.sleep(0.05)
         assert set(passes) == {TABLE, OTHER}
         # a's lease of TABLE expires and b takes it: a's sender of TABLE stops.
-        lease = a.senders[TABLE]
+        lease = a.senders[TABLE].lease
         del rows.rows["mirror_sender/" + TABLE]
         lease.held, lease.lost = False, True
         await b.balance()

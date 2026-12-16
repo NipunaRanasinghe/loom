@@ -6957,7 +6957,7 @@ full stop covers it.
      A rollback leaves nothing behind. The mixed-version gate does not check this rule.
 
 359. **Security mirror deliveries** (`loom.mirror_deliveries`, Postgres migration
-     `057_mirror_deliveries.sql`, the 503 code `MIRROR_BEHIND`): under the Postgres
+     `062_mirror_deliveries.sql`, the 503 code `MIRROR_BEHIND`): under the Postgres
      authority N sends a security mirror's rows from its Postgres head through this table,
      with one sender per table in the cell, and refuses a ClickHouse write to a mirror outside
      that sender. N registers no mirror table yet, so N writes no row, reads nothing behind

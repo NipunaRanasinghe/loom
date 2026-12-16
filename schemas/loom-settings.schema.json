@@ -7081,7 +7081,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
@@ -7102,13 +7102,13 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the delivery workers hold a memory revision's or a knowledge document's delivery before another may take it; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the delivery workers hold a memory revision's or a knowledge document's delivery, and a security mirror's sender its claimed rows, before another may take it; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,
           "minimum": 1,
           "type": "integer",
-          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
+          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). A security mirror's row ClickHouse refused alone is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
         },
         "pg_durability": {
           "default": "synchronous",
@@ -7201,7 +7201,7 @@
           "maximum": 2000,
           "minimum": 0,
           "type": "integer",
-          "description": "Average ms between a process's publication flushes (one insert per table each), capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none. Also the ms between the starts of a publication lane's passes, at least 50."
+          "description": "Average ms between a process's publication flushes (one insert per table each), capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none. Also the ms between the starts of a publication lane's passes, and of a security mirror sender's passes while none is due, at least 50."
         },
         "pg_publish_lanes": {
           "default": 2,

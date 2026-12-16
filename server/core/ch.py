@@ -2088,7 +2088,7 @@ class CHClient:
         block's check passes (`checked_attempts`)."""
         if not rows:
             return
-        await _guard_statement("", table, settings)
+        settings = await _guard_statement("", table, settings)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")

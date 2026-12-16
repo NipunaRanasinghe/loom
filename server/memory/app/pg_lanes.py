@@ -32,6 +32,7 @@ import logging
 import math
 import time
 from collections.abc import Coroutine
+from dataclasses import dataclass
 from typing import Any
 
 from server.core import leases, pg, pg_mirrors, pg_profile
@@ -63,6 +64,15 @@ MIN_PAUSE_S = 0.05
 STOP_WAIT_S = 5.0
 
 
+@dataclass
+class _Sender:
+    """A mirror table's sender in this process: its lease, and how long its last pass
+    took (for `loom.pg.mirror_pass_s`)."""
+
+    lease: leases.Lease
+    pass_s: float = 0.0
+
+
 class Lanes:
     """This process's presence row, the lane slots it holds and a task for each lane."""
 
@@ -70,8 +80,8 @@ class Lanes:
         self.holder = holder or leases.default_holder()
         self.presence: leases.Lease | None = None
         self.slots: dict[int, leases.Lease] = {}
-        # The mirror tables this process sends, each with its sender's lease.
-        self.senders: dict[str, leases.Lease] = {}
+        # The mirror tables this process sends.
+        self.senders: dict[str, _Sender] = {}
         self.tasks: set[asyncio.Task[None]] = set()
         # The task running `run`.
         self.runner: asyncio.Task[None] | None = None
@@ -130,19 +140,19 @@ class Lanes:
     async def _take_senders(self) -> None:
         """Give up a sender lease lost, and try to take each mirror table's that no
         process holds."""
-        for table, lease in list(self.senders.items()):
-            if lease.lost:
+        for table, sender in list(self.senders.items()):
+            if sender.lease.lost:
                 del self.senders[table]
                 pg_mirrors.drop_sender_reading(table)
-                await lease.release()
+                await sender.lease.release()
         for table in pg_mirrors.tables():
             if table in self.senders:
                 continue
             name = pg_mirrors.SENDER + table
             taken = await leases.take(name, ttl_s=TTL_S, renew=True, holder=self.holder)
             if taken is not None:
-                self.senders[table] = taken
-                self._spawn(self._sender(table, taken), f"mirror-sender-{table}")
+                sender = self.senders[table] = _Sender(taken)
+                self._spawn(self._sender(table, sender), f"mirror-sender-{table}")
 
     def _start(self, i: int, slot: leases.Lease) -> None:
         self.slots[i] = slot
@@ -172,14 +182,15 @@ class Lanes:
             pause = OUTAGE_PAUSE_S if outage else interval
             await asyncio.sleep(max(0.0, pause - (time.monotonic() - began)))
 
-    async def _sender(self, table: str, lease: leases.Lease) -> None:
+    async def _sender(self, table: str, sender: _Sender) -> None:
         set_query_tag(TAG)
         outage = False
-        while not self.stopping and self.senders.get(table) is lease:
+        while not self.stopping and self.senders.get(table) is sender:
             began = time.monotonic()
             more = False
-            if lease.held:
-                outage, more = await _send_pass(table, outage, lease)
+            if sender.lease.held:
+                outage, more = await _send_pass(table, outage, sender.lease)
+                sender.pass_s = time.monotonic() - began
             interval = max(MIN_PAUSE_S, settings.pg_publish_interval_ms / 1000)
             pause = OUTAGE_PAUSE_S if outage else 0.0 if more else interval
             await asyncio.sleep(max(0.0, pause - (time.monotonic() - began)))
@@ -207,9 +218,8 @@ class Lanes:
         unheld_s = 0.0 if self.unheld_since is None else now - self.unheld_since
         dropped = not named and settings.pg_durability == "synchronous"
         pg_pipeline.set_lane_check(pg_pipeline.LaneCheck(unheld_s, dropped))
-        for table in self.senders:
-            last = _pass_s.get(table, 0.0)
-            reading = pg_mirrors.SenderReading(await pg_mirrors.backlog(table), last)
+        for table, sender in self.senders.items():
+            reading = pg_mirrors.SenderReading(await pg_mirrors.backlog(table), sender.pass_s)
             pg_mirrors.set_sender_reading(table, reading)
 
     async def stop(self, timeout_s: float = STOP_WAIT_S) -> None:
@@ -228,7 +238,7 @@ class Lanes:
         await pg_delivery.drain_alone(max(0.0, until - time.monotonic()))
         held = [
             *self.slots.values(),
-            *self.senders.values(),
+            *(sender.lease for sender in self.senders.values()),
             *([self.presence] if self.presence else []),
         ]
         for table in self.senders:
@@ -260,21 +270,14 @@ async def _pass(i: int, outage: bool) -> bool:
     return outage
 
 
-# The duration of each mirror table's last pass in this process, for its gauge.
-_pass_s: dict[str, float] = {}
-
-
 async def _send_pass(table: str, outage: bool, lease: leases.Lease) -> tuple[bool, bool]:
     """One pass of `table`'s mirror sender; returns whether it is in outage mode after it,
     as a lane's `_pass` judges, and whether it landed a full batch, so more may be due."""
-    began = time.monotonic()
     try:
         done = await pg_mirrors.send_pass(table, outage=outage, held=lambda: lease.held)
     except Exception as e:  # noqa: BLE001 — the sender goes on; the next pass tries again
         log.warning("pg_lanes: mirror sender of %s failed: %s", table, error_summary(e))
         return outage, False
-    finally:
-        _pass_s[table] = time.monotonic() - began
     if done.landed:
         return False, done.claimed >= settings.pg_delivery_batch_rows
     if done.unanswered and not outage:

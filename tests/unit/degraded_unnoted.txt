@@ -500,6 +500,7 @@ server/memory/app/pg_delivery.py::deliver_namespace::1                          
 server/memory/app/pg_lanes.py::Lanes.run::1                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer
+server/memory/app/pg_lanes.py::_send_pass::1                                           logged_only_nonanswer
 server/memory/app/pipeline.py::_adopt_one::1                                           write
 server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings
