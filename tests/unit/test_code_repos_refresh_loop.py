@@ -261,7 +261,7 @@ async def test_a_process_reads_the_whole_head_once_then_only_the_orgs_that_chang
     assert await repo_registry.read_registry()
     cursor, whole = head.statements()
     assert cursor == _CURSOR  # taken before the whole read, so a write between is read again
-    assert "WHERE active OR row_kind = 'page' ORDER BY org, namespace" in whole
+    assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in whole
     beta = next(c for c in registry_repos() if c.org == "beta")
 
     unsealed.clear()
@@ -303,20 +303,27 @@ async def test_a_failed_read_keeps_the_snapshot_and_the_cursor(
     assert await repo_registry.read_registry()
     loaded_at = repo_registry._LOADED_AT
     head.write("acme", "code-b")
+    head.statements()
 
-    async def down(sql: str, *args: Any) -> Any:
-        raise ConnectionError("postgres unreachable")
+    async def rows_down(sql: str, *args: Any) -> Any:
+        # The change read answers; the read of the changed org's rows fails after it.
+        if "org = ANY" in sql:
+            raise ConnectionError("postgres unreachable")
+        return await head.fetch(sql, *args)
 
-    monkeypatch.setattr(pg, "fetch", down)
+    monkeypatch.setattr(pg, "fetch", rows_down)
     with degradations.unit():
         assert not await repo_registry.read_registry()
         assert degradations.current() == ["code_index: registry_unread (ConnectionError)"]
+    (changes,) = head.statements()
+    assert changes.startswith("SELECT org, change_seq FROM loom.code_repos_changes")
     assert repo_registry._LOADED_AT == loaded_at and repo_registry._cursor == 1
     assert [c.namespace for c in registry_repos()] == ["code-a"]
-    # The next read takes every change past the kept cursor.
+    # The next read takes the change again.
     monkeypatch.setattr(pg, "fetch", head.fetch)
     assert await repo_registry.read_registry()
     assert [c.namespace for c in registry_repos()] == ["code-a", "code-b"]
+    assert repo_registry._cursor == 2
 
 
 async def test_a_deleted_orgs_entries_and_page_names_leave_at_the_next_read(

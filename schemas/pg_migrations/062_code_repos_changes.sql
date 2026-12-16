@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS loom.code_repos_changes (
     PRIMARY KEY (org)
 ) WITH (fillfactor = 90);
 
-CREATE INDEX IF NOT EXISTS code_repos_changes_seq ON loom.code_repos_changes (change_seq);
+CREATE INDEX IF NOT EXISTS code_repos_changes_by_seq ON loom.code_repos_changes (change_seq);

@@ -166,36 +166,33 @@ SELECT org, namespace,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
        ignore_file, row_kind, active
 FROM loom.code_repos
-"""
+WHERE (active OR row_kind = 'page')"""
 
 
 async def registry_rows(orgs: Sequence[str] | None = None) -> list[dict[str, Any]]:
     """The rows the registry snapshot is read from: every active row and the removed page
     rows, in key order; of `orgs` alone when given."""
     await _copied()
-    if orgs is None:
-        rows = await pg.fetch(
-            _REGISTRY + "WHERE active OR row_kind = 'page' ORDER BY org, namespace"
-        )
-    else:
-        rows = await pg.fetch(
-            _REGISTRY + "WHERE (active OR row_kind = 'page') AND org = ANY($1::text[]) "
-            "ORDER BY org, namespace",
-            list(orgs),
-        )
-    return [as_row(r) for r in rows]
+    sql = _REGISTRY
+    args: list[Any] = []
+    if orgs is not None:
+        sql += " AND org = ANY($1::text[])"
+        args.append(list(orgs))
+    return [as_row(r) for r in await pg.fetch(sql + " ORDER BY org, namespace", *args)]
 
 
 # -- the change table ---------------------------------------------------------------------
 
-# Every writer takes it after its head rows and holds it to its commit, so change seqs
-# commit in order: a reader that has seen seq N has seen every change below it.
+# Taken before nextval and held to the commit, so change seqs commit in order: a reader
+# that has seen seq N has seen every change below it.
 _CHANGE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.code_repos_changes', 0))"
 
 
 async def mark(conn: Any, org: str) -> None:
-    """Record, last in a write's transaction on `conn`, that `org`'s registry rows changed:
-    a process re-reads the org at its next read (`changes_after`)."""
+    """Record, in a write's transaction on `conn`, that `org`'s registry rows changed: a
+    process re-reads the org at its next read (`changes_after`). Call it after the
+    transaction's row locks on loom.code_repos, so no two writers take the change lock and
+    a row lock in opposite orders."""
     await conn.execute(_CHANGE_LOCK)
     await conn.execute(
         "INSERT INTO loom.code_repos_changes (org, change_seq) "

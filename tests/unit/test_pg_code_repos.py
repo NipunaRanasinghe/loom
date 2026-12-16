@@ -287,7 +287,7 @@ async def test_the_store_reads_the_head_under_postgres(head: dict[str, Any]) -> 
     assert await repo.active_code_repo_count(ORG) == 0
     assert await repo.registered_repository_namespaces(ORG) == frozenset()
     sql = [s for s, _ in head["reads"]]
-    assert "WHERE active OR row_kind = 'page'" in sql[0] and "ORDER BY org, namespace" in sql[0]
+    assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in sql[0]
     assert all("FROM loom.code_repos" in s and "FINAL" not in s for s in sql)
 
 

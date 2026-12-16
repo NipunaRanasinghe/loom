@@ -145,8 +145,7 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
         async def execute(self, sql: str, *args: Any) -> None:
             self.sent.append((sql, args))
 
-    assert [b.table for b in org_scope.PG_ORG_BATCHES if b.marks] == [pg_code_repos.TABLE]
-    registry = org_scope.PG_ORG_BATCHES[-1]
+    (registry,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == pg_code_repos.TABLE]
     deleted = Conn(2)
     await org_scope.delete_pg_batch(deleted, "acme", registry, None, 100)
     (_, (lock, _), (change, args)) = deleted.sent
