@@ -1,0 +1,289 @@
+"""Conversation tombstones under the Postgres authority: the heads a compaction or an undo
+writes (`state_tombstones`), and the reads that leave their turns out where the rows carry
+no stamp: a session search's candidates and the thread list."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import pg
+from server.core.pg_lease import PublicationPending
+from server.knowledge.app import state_publish, state_tombstones
+from server.knowledge.store import conversations as conversation_repo
+from server.knowledge.store import pg_conversation_states as states
+from server.knowledge.store import session_lexical
+from server.workers import pg_publish_jobs
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.session_reach_fakes import everyone
+
+AT = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+
+
+class _Writes:
+    def __init__(self) -> None:
+        self.upserted: list[Any] = []
+        self.direct: list[dict[str, Any]] = []
+        self.marked: list[Any] = []
+        self.sent: list[Any] = []
+        self.late = False
+
+
+@pytest.fixture
+def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
+    """The transaction, the heads and the publication, recorded: a key named `saved` is
+    one a save claimed, which the upsert leaves as it is."""
+    state = _Writes()
+
+    @asynccontextmanager
+    async def transaction():
+        yield "conn"
+
+    async def upsert(conn, org, namespace, keys, *, at, summary_msg_id=""):
+        keys = list(keys)
+        state.upserted.append((org, namespace, keys, at, summary_msg_id))
+        return [
+            states.Head(
+                org=org,
+                namespace=namespace,
+                thread_id=t,
+                agent=a,
+                msg_id=m,
+                user_id="-",
+                is_saved=False,
+                saved_at=None,
+                tombstoned_at=at,
+                summary_msg_id=summary_msg_id,
+                released_by="",
+                ts=ts,
+                version=7,
+            )
+            for t, a, m, ts in keys
+            if m != "saved"
+        ]
+
+    async def publish(conn, org, namespace, heads, *, held):
+        assert conn == "conn" and held
+        return [h.key for h in heads]
+
+    async def clock_us(conn=None):
+        assert conn == "conn"
+        return 9
+
+    async def insert(table, rows):
+        assert table == state_publish.PROJECTION
+        state.direct.extend(rows)
+
+    async def mark(pairs):
+        state.marked.append(sorted(pairs))
+
+    async def send(held):
+        state.sent.append(held)
+        if state.late:
+            raise PublicationPending
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(states, "upsert_tombstones", upsert)
+    monkeypatch.setattr(states, "publish", publish)
+    monkeypatch.setattr(states, "clock_us", clock_us)
+    monkeypatch.setattr(states, "mark", mark)
+    monkeypatch.setattr(pg_publish_jobs, "insert", insert)
+    monkeypatch.setattr(state_publish, "send", send)
+    return state
+
+
+async def test_heads_take_each_keys_newest_ts_and_count_what_the_upsert_changed(writes):
+    """Two rows of one message (a save racing an append) give one head at the newer ts,
+    read back naive from ClickHouse; a key a save claimed is not counted."""
+    naive = AT.replace(tzinfo=None)
+    rows = [
+        ("t", "a", "m1", naive),
+        ("t", "a", "m1", naive + timedelta(seconds=5)),
+        ("t", "a", "saved", naive),
+    ]
+    taken, pending = await state_tombstones.tombstone("o", "n", rows, at=naive, summary_msg_id="s")
+    assert taken == {("t", "a", "m1")} and pending is None
+    [(org, ns, keys, at, summary)] = writes.upserted
+    assert (org, ns, at, summary) == ("o", "n", AT, "s")
+    assert keys == [("t", "a", "m1", AT + timedelta(seconds=5)), ("t", "a", "saved", AT)]
+    assert writes.sent == [[("t", "a", "m1")]]
+    assert writes.direct == [] and writes.marked == []
+
+
+async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_projection(writes):
+    """A NUL in a msg_id has no head: its tombstone version is inserted before the other
+    keys commit, at a version from the Postgres clock, and the namespace is marked."""
+    rows = [("t", "a", "m1", AT), ("t", "a", "nul\x00id", AT)]
+    taken, pending = await state_tombstones.tombstone("o", "n", rows, at=AT, summary_msg_id="s")
+    assert taken == {("t", "a", "m1"), ("t", "a", "nul\x00id")} and pending is None
+    assert [keys for _, _, keys, _, _ in writes.upserted] == [[("t", "a", "m1", AT)]]
+    [row] = writes.direct
+    assert row == {
+        "org": "o",
+        "namespace": "n",
+        "thread_id": "t",
+        "agent": "a",
+        "msg_id": "nul\x00id",
+        "user_id": "-",
+        "is_saved": False,
+        "saved_at": None,
+        "tombstoned_at": AT.replace(tzinfo=None),
+        "summary_msg_id": "s",
+        "ts": AT.replace(tzinfo=None),
+        "version": 9,
+    }
+    assert writes.marked == [[("o", "n")]]
+
+
+async def test_a_late_publication_is_returned_for_the_caller_to_raise(writes):
+    writes.late = True
+    taken, pending = await state_tombstones.tombstone("o", "n", [("t", "a", "m1", AT)], at=AT)
+    assert taken == {("t", "a", "m1")} and isinstance(pending, PublicationPending)
+
+
+async def test_a_replay_answers_pending_while_a_publication_of_its_keys_is_unfinished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    async def unfinished(org, namespace, keys):
+        asked.append((org, namespace, list(keys)))
+        return bool(keys)
+
+    monkeypatch.setattr(states, "publication_pending", unfinished)
+    with pytest.raises(PublicationPending):
+        await state_tombstones.replayed("o", "n", [("t", "a", "m1")])
+    await state_tombstones.replayed("o", "n", [])
+    assert asked == [("o", "n", [("t", "a", "m1")]), ("o", "n", [])]
+
+
+# --- a session search's candidates --------------------------------------------------------
+
+
+class _Ranked:
+    """The words ranking and the projection: `_rank` answers the first `window` of
+    `rows`, and the tombstone read answers the keys of `gone` it was asked for."""
+
+    def __init__(self, rows: list[dict[str, Any]], gone: set[tuple[str, ...]]) -> None:
+        self.rows, self.gone = rows, gone
+        self.ranked: list[int] = []
+        self.checked: list[int] = []
+
+    async def rank(self, f, scoring, *, window, order, counted, by_agent, ch):
+        assert by_agent
+        self.ranked.append(window)
+        return self.rows[:window]
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert "FROM loom.conversation_states" in sql and params["org"] == "o"
+        self.checked.append(len(params["keys"]))
+        keys = [k for k in params["keys"] if tuple(k) in self.gone]
+        columns = ("namespace", "thread_id", "agent", "msg_id")
+        return [dict(zip(columns, k, strict=True)) for k in keys]
+
+
+def _row(i: int, agent: str = "a", msg_id: str = "") -> dict[str, Any]:
+    msg = msg_id or f"m{i}"
+    return {"namespace": "n", "session_id": "t", "msg_id": msg, "h": 1, "agent": agent, "n": i}
+
+
+def _gone(*rows: dict[str, Any]) -> set[tuple[str, ...]]:
+    return {(r["namespace"], r["session_id"], r["agent"], r["msg_id"]) for r in rows}
+
+
+async def _search(ranked: _Ranked, monkeypatch, *, window: int, cap: int):
+    monkeypatch.setattr(session_lexical, "_rank", ranked.rank)
+    f = SimpleNamespace(org="o")
+    return await session_lexical.rank_live_conversations(
+        f, None, window=window, order="relevance", cap=cap, ch=ranked
+    )
+
+
+async def test_a_search_ranks_once_and_checks_its_candidates_in_two_slices(monkeypatch):
+    rows = [_row(i) for i in range(100)]
+    ranked = _Ranked(rows, _gone(*rows[:3]))
+    kept, short = await _search(ranked, monkeypatch, window=2, cap=500)
+    assert [r["n"] for r in kept] == [3, 4] and short is False
+    assert "agent" not in kept[0]
+    assert ranked.ranked == [40] and ranked.checked == [4, 36]
+
+
+async def test_a_live_copy_of_another_agents_compacted_turn_is_found(monkeypatch):
+    """One agent compacted the turn and another logged the same text: the second copy is
+    live, and the turn is listed once."""
+    rows = [_row(0, "a", "m"), _row(1, "b", "m"), _row(2, "c", "m"), _row(3)]
+    ranked = _Ranked(rows, _gone(rows[0]))
+    kept, _ = await _search(ranked, monkeypatch, window=2, cap=500)
+    assert [r["n"] for r in kept] == [1, 3]
+
+
+async def test_a_search_whose_candidates_are_compacted_ranks_again_for_what_it_needs(
+    monkeypatch,
+):
+    rows = [_row(i) for i in range(300)]
+    ranked = _Ranked(rows, _gone(*rows[:25]))
+    kept, short = await _search(ranked, monkeypatch, window=1, cap=500)
+    assert [r["n"] for r in kept] == [25] and short is False
+    # No live turn among the first 20: the next ranking asks for twice the window at that
+    # share more, and checks only the 40 candidates not checked yet.
+    assert ranked.ranked == [20, 60] and ranked.checked == [2, 18, 40]
+    # Still none among the first 60: it ranks again, for 120 more.
+    ranked = _Ranked(rows, _gone(*rows[:100]))
+    kept, short = await _search(ranked, monkeypatch, window=1, cap=500)
+    assert [r["n"] for r in kept] == [100] and short is False
+    assert ranked.ranked == [20, 60, 180] and ranked.checked == [2, 18, 40, 120]
+
+
+async def test_a_short_window_at_the_cap_is_reported_truncated(monkeypatch):
+    rows = [_row(i) for i in range(30)]
+    ranked = _Ranked(rows, _gone(*rows))
+    assert await _search(ranked, monkeypatch, window=1, cap=20) == ([], True)
+    # a ranking that came back short had every candidate: nothing is cut
+    ranked = _Ranked(rows[:5], _gone(*rows[:5]))
+    assert await _search(ranked, monkeypatch, window=1, cap=100) == ([], False)
+    assert ranked.ranked == [20]
+
+
+# --- the thread list ----------------------------------------------------------------------
+
+
+def _ago(hours: int) -> str:
+    at = datetime.now(UTC) - timedelta(hours=hours)
+    return at.strftime("%Y-%m-%d %H:%M:%S")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_thread_list_drops_an_emptied_thread_before_offset_and_limit(monkeypatch):
+    """The newest thread's turns were all compacted: its rows carry no stamp, and the list
+    starts at the next thread, on every page."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    turns = [("emptied", "e1", 1), ("emptied", "e2", 2), ("second", "s1", 3), ("third", "x1", 4)]
+    values = ", ".join(
+        f"('o', 'n', 'a', 't-{tid}', '{mid}', 'user', 'turn {mid}', '{_ago(h)}')"
+        for tid, mid, h in turns
+    )
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("conversation_states"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
+        f"content, ts) VALUES {values}",
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        f"tombstoned_at, ts, version) VALUES ('o', 'n', 't-emptied', 'a', 'e1', now(), "
+        f"'{_ago(1)}', 1), ('o', 'n', 't-emptied', 'a', 'e2', now(), '{_ago(2)}', 1)",
+    )
+
+    async def page(offset: int) -> list[tuple[str, int]]:
+        rows = await conversation_repo.recent_threads(
+            "o", "n", window_days=30, limit=1, offset=offset, reach=everyone("n"), ch=ch
+        )
+        return [(r["thread_id"], r["msg_count"]) for r in rows]
+
+    assert await page(0) == [("t-second", 1)]
+    assert await page(1) == [("t-third", 1)]
+    assert await page(2) == []
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await page(0) == [("t-emptied", 2)]  # ClickHouse-only reads the stamp alone

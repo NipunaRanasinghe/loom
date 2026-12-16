@@ -75,7 +75,7 @@ from server.knowledge.api.models_conversations import (
     _SavedMessageHit,
     _SessionTurn,
 )
-from server.knowledge.app import session_search, thread_heads
+from server.knowledge.app import session_search, state_publish, state_tombstones, thread_heads
 from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
@@ -1479,16 +1479,17 @@ async def handle_conversation_list(
 
     after = _decode_cursor(input.cursor) if input.cursor else None
     reach = await session_reach(input.org, [input.namespace])
-    rows = await conversation_repo.list_thread(
-        input.org,
-        input.namespace,
-        _thread_reader(input.agent),
-        input.thread_id,
-        run_id=named(input.run_id),
-        after=after,
-        limit=input.limit + 1,  # +1 to detect "more"
-        reach=reach,
-    )
+    async with state_publish.conversation_reads(input.org, [input.namespace]):
+        rows = await conversation_repo.list_thread(
+            input.org,
+            input.namespace,
+            _thread_reader(input.agent),
+            input.thread_id,
+            run_id=named(input.run_id),
+            after=after,
+            limit=input.limit + 1,  # +1 to detect "more"
+            reach=reach,
+        )
 
     truncated = len(rows) > input.limit
     page = rows[: input.limit]
@@ -1524,8 +1525,9 @@ async def readable_threads(
         return set()
     reach = await session_reach(org, [namespace])
     found: set[str] = set()
-    for part in ch_params.chunks(thread_ids):
-        found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
+    async with state_publish.conversation_reads(org, [namespace]):
+        for part in ch_params.chunks(thread_ids):
+            found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
     return found
 
 
@@ -1545,18 +1547,19 @@ async def readable_turns(
     # every turn, so a cut by thread alone may not fit.
     pairs = [(t, m) for t, ids in turns.items() for m in ids or ("",)]
     live: dict[str, set[str]] = {}
-    for part in ch_params.chunks_multi(
-        pairs, widths=lambda pair: [ch_params.rendered_width(v) for v in pair]
-    ):
-        found = await conversation_repo.live_turns(
-            org,
-            namespace,
-            list(dict.fromkeys(t for t, _ in part)),
-            list(dict.fromkeys(m for _, m in part if m)),
-            reach=reach,
-        )
-        for thread, msgs in found.items():
-            live.setdefault(thread, set()).update(msgs & turns[thread])
+    async with state_publish.conversation_reads(org, [namespace]):
+        for part in ch_params.chunks_multi(
+            pairs, widths=lambda pair: [ch_params.rendered_width(v) for v in pair]
+        ):
+            found = await conversation_repo.live_turns(
+                org,
+                namespace,
+                list(dict.fromkeys(t for t, _ in part)),
+                list(dict.fromkeys(m for _, m in part if m)),
+                reach=reach,
+            )
+            for thread, msgs in found.items():
+                live.setdefault(thread, set()).update(msgs & turns[thread])
     return live
 
 
@@ -1757,18 +1760,20 @@ async def handle_conversation_threads(input: ConversationThreadsInput) -> Conver
     """
     from server.knowledge.store import conversations as conversation_repo
 
-    rows = await conversation_repo.recent_threads(
-        input.org,
-        input.namespace,
-        window_days=int(input.window_days),
-        limit=input.limit,
-        offset=input.offset,
-        agent=_thread_reader(input.agent) if input.agent else None,
-        count_turns=not input.fields or "msg_count" in input.fields,
-        last_turn=not input.fields
-        or bool({"agent", "last_role", "last_content_excerpt"} & set(input.fields)),
-        reach=await session_reach(input.org, [input.namespace]),
-    )
+    reach = await session_reach(input.org, [input.namespace])
+    async with state_publish.conversation_reads(input.org, [input.namespace]):
+        rows = await conversation_repo.recent_threads(
+            input.org,
+            input.namespace,
+            window_days=int(input.window_days),
+            limit=input.limit,
+            offset=input.offset,
+            agent=_thread_reader(input.agent) if input.agent else None,
+            count_turns=not input.fields or "msg_count" in input.fields,
+            last_turn=not input.fields
+            or bool({"agent", "last_role", "last_content_excerpt"} & set(input.fields)),
+            reach=reach,
+        )
     # Titles live on the conversation_threads metadata table (set by
     # conversation.create), read for the listed threads only.
     titles = await thread_heads.namespace_titles(
@@ -1870,7 +1875,7 @@ def _window_of(candidates: list[dict[str, Any]], is_summary: list[bool]) -> tupl
 def _compacted_from(row: Mapping[str, Any]) -> list[str]:
     """The msg_ids a compaction summary replaced, from its metadata.compacted_from
     list; empty for any other turn. A summary is a system turn with a non-empty list,
-    the same test `_PEER_COPIES` applies in SQL."""
+    the same test `_peer_copies` applies in SQL."""
     if row.get("role") != "system":
         return []
     ids = metadata_object(row.get("metadata")).get("compacted_from")
@@ -1912,6 +1917,86 @@ def _compaction_candidates(
     return candidates, is_summary
 
 
+async def _tombstone_heads(
+    input: ConversationCompactInput,
+    rows: list[dict[str, Any]],
+    msg_ids: set[str],
+    summary_msg_id: str,
+    now: datetime,
+) -> set[str]:
+    """Under the Postgres authority, the compaction's tombstones as heads, in
+    `tombstone_messages`' order: the embeddings, the turns, the embeddings again. Returns
+    the msg_ids tombstoned, which leave out a turn saved since the window was read; a
+    publication that has not landed answers PUBLICATION_PENDING once the second
+    embeddings pass is done."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    org, namespace, agent, thread_id = input.org, input.namespace, input.agent, input.thread_id
+    ids = sorted(msg_ids)
+    await conversation_repo.tombstone_embeddings(
+        org, namespace, agent, thread_id, msg_ids=ids, when=now
+    )
+    taken, pending = await state_tombstones.tombstone(
+        org,
+        namespace,
+        [
+            (thread_id, agent, str(r["msg_id"]), r["ts"])
+            for r in rows
+            if str(r["msg_id"]) in msg_ids
+        ],
+        at=now,
+        summary_msg_id=summary_msg_id,
+    )
+    await conversation_repo.tombstone_embeddings(
+        org, namespace, agent, thread_id, msg_ids=ids, when=now
+    )
+    if pending is not None:
+        raise pending
+    return {key[2] for key in taken}
+
+
+async def _replay_pending(input: ConversationCompactInput, rows: list[dict[str, Any]]) -> None:
+    """Under the Postgres authority, PUBLICATION_PENDING for a replay of a compaction whose
+    tombstones have not landed: it reads their turns as live and would summarize them
+    again."""
+    if not pg.enabled():
+        return
+    older = rows[: max(len(rows) - input.keep_recent, 0)]
+    await state_tombstones.replayed(
+        input.org,
+        input.namespace,
+        [(input.thread_id, input.agent, str(r["msg_id"])) for r in older],
+    )
+
+
+async def _tombstone_window(
+    input: ConversationCompactInput,
+    rows: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    summaries: list[bool],
+    summary_msg_id: str,
+    now: datetime,
+) -> int:
+    """Tombstone the window's turns under the thread's saved-message lock and count the
+    turns summarized, an earlier summary in the window not counted. Under the Postgres
+    authority only the turns the heads took count: one saved since the window was read
+    stays live."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    ids = {str(r["msg_id"]) for r in candidates}
+    async with conversation_repo.saved_message_write_lock(
+        input.org, input.namespace, input.thread_id
+    ):
+        if not pg.enabled():
+            await conversation_repo.tombstone_messages(
+                input.org, input.namespace, input.agent, input.thread_id, sorted(ids), when=now
+            )
+            return summaries.count(False)
+        taken = await _tombstone_heads(input, rows, ids, summary_msg_id, now)
+    pairs = zip(summaries, candidates, strict=True)
+    return sum(not summary and str(r["msg_id"]) in taken for summary, r in pairs)
+
+
 @staged("compact")
 async def handle_conversation_compact(input: ConversationCompactInput) -> ConversationCompactOutput:
     """LLM-summarize the oldest turns before the last `keep_recent` that fit the prompt
@@ -1935,6 +2020,7 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     rows = await conversation_repo.live_messages(
         input.org, input.namespace, input.agent, input.thread_id
     )
+    await _replay_pending(input, rows)
     # A run that failed after tombstoning its turns leaves their embeddings to a retry,
     # whose window no longer holds those turns: the turns this agent's live summaries
     # name that are not live for it get an embeddings pass first. This pass leaves a
@@ -2093,21 +2179,12 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     )
     await conversation_repo.append(summary)
     await _store_embedding(summary, embedded)
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.thread_id
-    ):
-        await conversation_repo.tombstone_messages(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            sorted(candidate_ids),
-            when=now,
-        )
-
+    summarized = await _tombstone_window(
+        input, rows, candidates, [is_summary[i] for i in replaced], summary_msg_id, now
+    )
     return ConversationCompactOutput(
         compacted=True,
-        messages_summarized=sum(not is_summary[i] for i in replaced),
+        messages_summarized=summarized,
         summary_msg_id=summary_msg_id,
         tokens_in=result.tokens_in,
         tokens_out=result.tokens_out,

@@ -599,8 +599,8 @@ them and a save marks them by mutation (`is_saved`, `saved_at`, and the saver as
 facts are heads in Postgres `conversation_states`, one per
 `(org, namespace, thread_id, agent, msg_id)`
 (`server/knowledge/store/pg_conversation_states.py`), published to ClickHouse's
-`conversation_states` projection. Wave 3 moves compaction, undo, save and unsave onto
-them; until then no write path writes a head.
+`conversation_states` projection. Compaction and `conversation.undo_import` write
+tombstone heads; save and unsave still mark the rows until wave 3 moves them.
 
 - **A head.** It holds a saved message and its saver, the claim a flag-clearing unsave
   keeps, the release a removing unsave leaves (`released_by`, and `released_ts`, the
@@ -631,6 +631,14 @@ them; until then no write path writes a head.
   publication marks its namespace in `conversation_marks`, and a read in a namespace
   marked within the read-your-writes window reads sequentially
   (`state_publish.conversation_reads`).
+- **Tombstones.** A compaction and an undo page tombstone their turns in one transaction
+  (`server/knowledge/app/state_tombstones.py`): each head at the newest `ts` of the
+  message's rows the writer read, with the compaction's summary, skipping a saved head.
+  They count only the keys the upsert changed, send the publication themselves and answer
+  `PUBLICATION_PENDING` once their other writes are done when it has not landed. A key
+  Postgres cannot store gets its projection row in a waited insert before the transaction
+  commits. A replay finds its keys' publication job unfinished (`publication_pending`) and
+  answers `PUBLICATION_PENDING` too, so a compaction never summarizes turns twice.
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
   `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping
   column as in `sql_v1_conversations`, or an export) on `conversations` is rewritten
@@ -638,7 +646,25 @@ them; until then no write path writes a head.
   the session search statements in `server/knowledge/store/session_lexical.py`, the erasure exports in `server/erasure/store/exports.py`, the
   thread check of `server/memory/app/evidence_reads.py`, the thread heads' live-turn and
   opening-turn reads in `server/knowledge/store/thread_turns.py`, the user-scope census
-  predicate and the `conversations.tombstone` user step).
+  predicate and the `conversations.tombstone` user step). A live read leaves out the
+  projection's tombstones of exactly the keys its own bound names (a key, a thread, a page
+  of threads or sessions) through `server/knowledge/domain/turn_liveness.py`, and
+  ClickHouse-only reads the stamp alone. A session search ranks once and checks its
+  candidates by key in slices (`rank_live_conversations`); the thread list checks its
+  candidate threads' live turns before `offset` and `limit` apply; the exports and the
+  term-statistics rebuild join the tombstones with a `LEFT JOIN` that spills to disk
+  (`grace_hash`). `tests/unit/test_conversation_live_reads.py` pins each reader's
+  ClickHouse-only text and fails on a statement that reads `tombstoned_at` outside the
+  builders.
+- **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
+  `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
+  projection's versions per key under the same grants, a key any version tombstones left
+  out and a saver shown as the turn's user. The migration runner installs it after a file
+  that redefines the view, once the tables it reads exist, and at the end of every run,
+  when the stored `as_select` differs from the variant formatted by the same server. Under
+  the Postgres authority `pending_names` lists `view:sql_v1_conversations` while it
+  differs, so a boot runs the runner. A ledger holding a file this build lacks keeps its
+  view.
 - **The projection.** It serves every live read, the saved-only scans and the census.
   It has no TTL: its rows leave with retention and erasure.
 - **Retention.** A head and its projection rows leave once `conversations` holds no row
@@ -700,7 +726,8 @@ them; until then no write path writes a head.
     `LOOM_RETENTION_CONVERSATIONS_DAYS`) whose thread holds no live turn is deleted by the
     knowledge retention sweep (`server/knowledge/app/thread_retention.py`), with a removal
     version for a projected one, as messages leave by their own retention.
-- **No mutations.** Wave 3 leaves no statement under the Postgres authority that changes
+- **No mutations.** Under the Postgres authority compaction and undo send no
+  `ALTER … UPDATE` of `conversations`. Wave 3 leaves no statement there that changes
   a `conversations` row's state columns (`tombstoned_at`, `is_saved`, `saved_at`,
   `user_id`) or a `conversation_embeddings` row by `ALTER … UPDATE`: tombstones and saved
   state are heads, and the embeddings take version rows. The retention stamps are no

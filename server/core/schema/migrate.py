@@ -51,6 +51,7 @@ from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import (
     block_columns,
+    mode_views,
     partition_layout,
     preflight,
     table_rebuild,
@@ -402,7 +403,9 @@ def ledger_report(applied: dict[str, str], files: list[Path]) -> LedgerReport:
 
 def pending_names(mig_dir: str | Path | None = None) -> list[str]:
     """The repo's migration files the service's ledger lacks — what a process that skips the
-    boot step is serving without. One read of `loom._migrations`, no DDL. Fail-open: a
+    boot step is serving without. One read of `loom._migrations`, no DDL. Under Postgres,
+    also `view:<name>` for a `mode_views` view that does not hold its variant (one read of
+    `system.tables`), so a boot runs the runner that installs it. Fail-open: a
     missing directory, an unreachable service or an unreadable ledger yields [] and a
     WARNING, so the caller's boot never depends on this check."""
     try:
@@ -410,9 +413,25 @@ def pending_names(mig_dir: str | Path | None = None) -> list[str]:
         files = sorted_migrations(d.glob("*.sql"))
         if not files:
             return []
-        return list(ledger_report(applied_migrations(client()), files).pending)
+        ch = client()
+        report = ledger_report(applied_migrations(ch), files)
     except Exception as e:  # noqa: BLE001 — a diagnostic, never a boot failure
         logging.getLogger(__name__).warning("pending-migration check skipped: %s", e)
+        return []
+    return list(report.pending) + [f"view:{name}" for name in _stale_views(ch, report)]
+
+
+def _stale_views(ch: Client, report: LedgerReport) -> list[str]:
+    """Under Postgres, the `mode_views` views to put the variant in, none when the ledger
+    holds a file this build lacks: a newer build's view stays. CH-only sends nothing."""
+    from server.core import pg
+
+    if not pg.enabled() or report.ledger_only:
+        return []
+    try:
+        return mode_views.stale(ch)
+    except Exception as e:  # noqa: BLE001 — a diagnostic, never a boot failure
+        logging.getLogger(__name__).warning("mode view check skipped: %s", e)
         return []
 
 
@@ -862,6 +881,32 @@ def _run_file(
     mutations.finish()
 
 
+def _install_views(ch: Client, names: list[str]) -> None:
+    for name in names:
+        print(f"  ↻ loom.{name}: the Postgres-mode view")
+        ch.command(mode_views.statement(name))
+
+
+def _finish_views(ch: Client, report: LedgerReport) -> int:
+    """The end of a run under the migration lease: the variant of each `mode_views` view
+    that lacks it, so a file that redefined the view before its tables existed, or a
+    switch to Postgres with nothing pending, leaves the variant live. 1 when a replace
+    fails: the boot then refuses to serve."""
+    global FAILED_MIGRATION
+    from server.core import pg
+
+    if not pg.enabled() or report.ledger_only:
+        return 0
+    try:
+        _install_views(ch, mode_views.stale(ch))
+    except Exception as e:  # noqa: BLE001 — report a failed replace and fail the run
+        FAILED_MIGRATION = "view:" + ", ".join(mode_views.MODE_VIEWS)
+        # Logged: the text can carry the statement, and the log reaches the operator.
+        logging.getLogger(__name__).error("  ✗ %s: %s: %s", FAILED_MIGRATION, type(e).__name__, e)
+        return 1
+    return 0
+
+
 def _run_step(f: Path, step: Callable[[Path], None]) -> bool:
     """Run `step` on `f`. False when it raised, after printing the file's failure and
     keeping `f` as the file this run stopped on."""
@@ -936,6 +981,10 @@ def _apply_pending(
             replicated=replicated,
             unpartitioned=unpartitioned,
         )
+        if unpartitioned and (views := mode_views.redefined(f.read_text())):
+            # Under Postgres a view the file redefined takes its variant back before the
+            # file is recorded; its tables may not exist yet, and then the run's end does.
+            _install_views(ch, [name for name in mode_views.stale(ch) if name in views])
         record(f)
         print(f"  ✓ {f.name}")
 
@@ -1007,7 +1056,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
                 from server.core.schema.status import reset_cache
 
                 reset_cache()
-                return 0
+                return _finish_views(ch, ledger_report(applied, files))
             to_apply = still
         report = ledger_report(applied, files)
         rc = _apply_pending(
@@ -1028,7 +1077,24 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
 
             reset_cache()
             print(f"  done — {len(to_apply)} applied")
+            rc = _finish_views(ch, report)
         return rc
+    finally:
+        lease.release()
+
+
+def _views_under_lease(ch: Client, report: LedgerReport) -> int:
+    """A run with nothing pending whose view lacks its variant takes the lease for it."""
+    lease = _acquire_lease(ch)
+    try:
+        if lease.outcome == "timeout":
+            print(
+                f"  ✗ migration lease still held by another process after "
+                f"{lease.waited_s:.0f} s; giving up so the boot retries",
+                file=sys.stderr,
+            )
+            return 1
+        return _finish_views(ch, report)
     finally:
         lease.release()
 
@@ -1160,6 +1226,8 @@ def main(
                 print("  ✗", e.reason, file=sys.stderr)
                 return 1
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
+        if not args.dry_run and _stale_views(ch, report):
+            return _views_under_lease(ch, report)
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1
 
     print(f"  {len(to_apply)} migration(s) to apply" + ("  [dry-run]" if args.dry_run else ""))

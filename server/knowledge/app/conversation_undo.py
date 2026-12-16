@@ -3,8 +3,10 @@ one page per call, and only those the caller wrote and nobody saved."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
-from typing import Final
+from datetime import datetime
+from typing import Any, Final
 
 from server.core import pg
 from server.core.ch import sequential_reads
@@ -14,6 +16,7 @@ from server.knowledge.api.models_conversations import (
     ConversationUndoImportInput,
     ConversationUndoImportOutput,
 )
+from server.knowledge.app import state_tombstones
 from server.knowledge.app.session_reach import my_writer_list
 from server.knowledge.domain.conversations import shows_titler_work
 from server.knowledge.store import conversation_batches as batches
@@ -69,6 +72,7 @@ async def handle_conversation_undo_import(
         )
     page = batches.page_of(rows, max_threads=UNDO_THREADS_PER_CALL)
     taken = sum(len(ids) for ids in page.values())
+    removed, threads = taken, len(page)
     when = naive_utc_now()
     if taken:
         # Every page thread's lease, in one global order, so two undos never wait on each
@@ -78,19 +82,22 @@ async def handle_conversation_undo_import(
                 await stack.enter_async_context(
                     conversation_repo.saved_message_write_lock(input.org, input.namespace, tid)
                 )
-            await batches.tombstone_batch_page(
-                input.org, input.namespace, writers, input.batch_id, page, when=when
-            )
+            if pg.enabled():
+                removed, threads = await _tombstone_page_heads(input, page, rows, when)
+            else:
+                await batches.tombstone_batch_page(
+                    input.org, input.namespace, writers, input.batch_id, page, when=when
+                )
         if len(rows) == UNDO_TURNS_PER_CALL or taken < len(rows):
             return out.model_copy(
-                update={"turns_removed": taken, "threads": len(page), "more": True}
+                update={"turns_removed": removed, "threads": threads, "more": True}
             )
     # No page reaches a thread whose turns are all gone, so a rerun after a call that
     # stopped between its mutation and the titles blanks them here.
     if pg.enabled():
         left, more = await _left_titled_heads(input, writers, apply=True)
         return out.model_copy(
-            update={"turns_removed": taken, "threads": len(page) + len(left), "more": more}
+            update={"turns_removed": removed, "threads": threads + len(left), "more": more}
         )
     with sequential_reads():
         left = await batches.left_titled_threads(
@@ -101,6 +108,43 @@ async def handle_conversation_undo_import(
     return out.model_copy(
         update={"turns_removed": taken, "threads": len(page) + len(left), "more": more}
     )
+
+
+async def _tombstone_page_heads(
+    input: ConversationUndoImportInput,
+    page: Mapping[tuple[str, str], Sequence[str]],
+    rows: Sequence[Mapping[str, Any]],
+    when: datetime,
+) -> tuple[int, int]:
+    """Under the Postgres authority, one page's tombstones as heads, in
+    `tombstone_batch_page`'s order: each thread's embeddings, the turns, the titles of the
+    threads it emptied, the embeddings again. Returns the turns and the threads it
+    tombstoned, which leave out a turn saved or tombstoned since the page was read. A
+    publication of the page's turns that has not landed, its own or a call's before it,
+    answers PUBLICATION_PENDING once the writes are done."""
+    org, namespace = input.org, input.namespace
+    newest = {(str(r["agent"]), str(r["thread_id"]), str(r["msg_id"])): r["last_ts"] for r in rows}
+    keys = [(tid, agent, mid) for (agent, tid), ids in page.items() for mid in ids]
+    for (agent, tid), ids in page.items():
+        await conversation_repo.tombstone_embeddings(
+            org, namespace, agent, tid, msg_ids=list(ids), when=when
+        )
+    taken, pending = await state_tombstones.tombstone(
+        org, namespace, [(t, a, m, newest[(a, t, m)]) for t, a, m in keys], at=when
+    )
+    # Sequential: the emptied threads are read through the projection rows just sent.
+    with sequential_reads():
+        await conversation_repo.untitle_emptied_threads(
+            org, namespace, {tid for _, tid in page}, when=when
+        )
+    for (agent, tid), ids in page.items():
+        await conversation_repo.tombstone_embeddings(
+            org, namespace, agent, tid, msg_ids=list(ids), when=when
+        )
+    if pending is not None:
+        raise pending
+    await state_tombstones.replayed(org, namespace, keys)
+    return len(taken), len({(agent, tid) for tid, agent, _ in taken})
 
 
 async def _left_titled_heads(

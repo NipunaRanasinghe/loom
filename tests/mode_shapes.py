@@ -416,13 +416,14 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
-    # A thread's turns, their embeddings and the evidence its window reads; its head comes
-    # from Postgres.
+    # A thread's turns, the projection's tombstones that leave its compacted turns out,
+    # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(
         ("conversation.get",),
         _seq(
             "knowledge.app.conversations.handle_conversation_get",
             "conversation_embeddings",
+            "conversation_states",
             "conversations",
             "memory_evidence",
         ),

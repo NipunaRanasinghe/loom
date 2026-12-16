@@ -30,12 +30,12 @@ from typing import Any, Literal, cast
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import creator_owns
-from server.core import bm25, scan_slots
+from server.core import bm25, pg, scan_slots
 from server.core.ch import get_client
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
-from server.knowledge.app import thread_heads
+from server.knowledge.app import state_publish, thread_heads
 from server.knowledge.app.conversation_search import ConversationVectorQuery, vector_search
 from server.knowledge.app.session_reach import session_reach, token_creators
 from server.knowledge.domain.conversations import EMBEDDED_EXCERPT_CHARS
@@ -152,6 +152,13 @@ def leg_window(top_k: int) -> int:
 
 
 async def search(q: SessionQuery) -> SessionPage:
+    # A conversation state written in one of the namespaces within the read-your-writes
+    # window has its projection read sequentially.
+    async with state_publish.conversation_reads(q.org, q.namespaces):
+        return await _search(q)
+
+
+async def _search(q: SessionQuery) -> SessionPage:
     # Under the Postgres authority every ClickHouse read of the search counts on one of the
     # org's scan slots, as a memory search's do.
     with traced("session_search", mode=q.mode), scan_slots.counting(q.org):
@@ -299,7 +306,17 @@ async def _ranked(
     its older months out."""
     turns, truncated = await _capped(source, turns, estimate)
     with traced("ch.query.session_lexical", stmt=f"rank_{source}"):
-        if source == "conversation":
+        if source == "conversation" and pg.enabled():
+            rows, short = await session_lexical.rank_live_conversations(
+                turns,
+                scoring,
+                window=window,
+                order=order,
+                counted=rare,
+                cap=settings.conversation_search_max_candidates,
+            )
+            truncated = truncated or short
+        elif source == "conversation":
             rows = await session_lexical.rank_conversations(
                 turns, scoring, window=window, order=order, counted=rare
             )

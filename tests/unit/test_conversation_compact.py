@@ -637,7 +637,7 @@ def test_a_resent_compaction_replaces_the_summary_its_failed_run_left(monkeypatc
 def test_only_a_system_turn_with_a_compacted_from_list_is_a_summary(
     role: str, metadata: str, summary: bool
 ) -> None:
-    """The same test `_PEER_COPIES` applies in SQL: a system turn with a non-empty
+    """The same test `_peer_copies` applies in SQL: a system turn with a non-empty
     `compacted_from` list."""
     assert bool(ch_mod._compacted_from({"role": role, "metadata": metadata})) is summary
 
@@ -912,3 +912,113 @@ def test_long_turns_compact_and_the_check_stops_past_the_window(monkeypatch) -> 
     )
     assert out.compacted is True and out.messages_summarized == 2
     assert all(OPENAI_KEY not in text for text in checked)
+
+
+class _Heads:
+    """state_tombstones under the Postgres authority: what each call was given. A key in
+    `saved` is one a save claimed since the window was read, which the heads leave out;
+    `pending` is the late publication the tombstone call returns; `replay` makes the replay
+    probe answer PUBLICATION_PENDING."""
+
+    def __init__(self, *, saved: frozenset[str] = frozenset(), pending: bool = False) -> None:
+        self.saved, self.pending, self.replay = saved, pending, False
+        self.tombstoned: list[dict[str, Any]] = []
+        self.probed: list[list[tuple[str, str, str]]] = []
+
+
+@pytest.fixture
+def heads(monkeypatch) -> _Heads:
+    from server.core import pg
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.app import state_tombstones
+
+    state = _Heads()
+
+    async def tombstone(org, namespace, rows, *, at, summary_msg_id=""):
+        state.tombstoned.append(
+            {"org": org, "ns": namespace, "rows": list(rows), "at": at, "summary": summary_msg_id}
+        )
+        taken = {(t, a, m) for t, a, m, _ in rows if m not in state.saved}
+        return taken, PublicationPending() if state.pending else None
+
+    async def replayed(org, namespace, keys):
+        state.probed.append(list(keys))
+        if state.replay:
+            raise PublicationPending
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
+    monkeypatch.setattr(state_tombstones, "replayed", replayed)
+    return state
+
+
+def _compact_under_postgres(monkeypatch, rows: list[dict[str, Any]]) -> ConversationsCH:
+    import server.core.ch
+    import server.llm.client
+
+    fake = ConversationsCH(rows)
+    monkeypatch.setattr(server.core.ch, "get_client", lambda: fake)
+    monkeypatch.setattr(server.llm.client, "get_llm_client", lambda: _FakeLLM())
+    return fake
+
+
+def _compact(keep_recent: int = 2) -> Any:
+    return asyncio.run(
+        ch_mod.handle_conversation_compact(
+            ConversationCompactInput(
+                org="o",
+                namespace="n",
+                agent="a",
+                thread_id="t",
+                keep_recent=keep_recent,
+                min_to_compact=2,
+            )
+        )
+    )
+
+
+def _embedding_passes(fake: ConversationsCH) -> list[list[str]]:
+    return [params["ids"] for sql, params in fake.executed if "AS tombstoned_at" in sql]
+
+
+def test_compact_under_postgres_writes_tombstone_heads_and_no_mutation(monkeypatch, heads):
+    """Each compacted turn's tombstone is a head carrying its ts and the summary;
+    loom.conversations gets no ALTER, and the count is the keys the heads took, which
+    leave out a turn saved since the window was read."""
+    heads.saved = frozenset({"m2"})
+    fake = _compact_under_postgres(monkeypatch, [_turn(i) for i in range(6)])
+
+    out = _compact()
+
+    assert out.compacted is True and out.messages_summarized == 3
+    assert not [sql for sql in fake.sql if "ALTER TABLE loom.conversations" in sql]
+    [call] = heads.tombstoned
+    assert call["summary"] == out.summary_msg_id and (call["org"], call["ns"]) == ("o", "n")
+    assert call["rows"] == [("t", "a", f"m{i}", T0 + timedelta(seconds=i)) for i in range(4)]
+    # the embeddings are tombstoned before and after the heads, by the same ids
+    assert _embedding_passes(fake) == [["m0", "m1", "m2", "m3"]] * 2
+    # the replay probe read the window's turns before the summary was written
+    assert heads.probed == [[("t", "a", f"m{i}") for i in range(4)]]
+
+
+def test_a_compaction_replay_answers_pending_before_it_summarizes(monkeypatch, heads):
+    """A replay of a compaction whose tombstones have not landed reads its turns as live:
+    it answers PUBLICATION_PENDING and writes no second summary."""
+    from server.core.pg_lease import PublicationPending
+
+    heads.replay = True
+    fake = _compact_under_postgres(monkeypatch, [_turn(i) for i in range(6)])
+    with pytest.raises(PublicationPending):
+        _compact()
+    assert fake.inserted == [] and fake.embedded == [] and heads.tombstoned == []
+
+
+def test_a_late_compaction_publication_answers_pending_after_its_writes(monkeypatch, heads):
+    from server.core.pg_lease import PublicationPending
+
+    heads.pending = True
+    fake = _compact_under_postgres(monkeypatch, [_turn(i) for i in range(6)])
+    with pytest.raises(PublicationPending):
+        _compact()
+    assert len(fake.inserted) == 1 and len(heads.tombstoned) == 1
+    assert _embedding_passes(fake) == [["m0", "m1", "m2", "m3"]] * 2

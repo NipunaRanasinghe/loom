@@ -478,9 +478,11 @@ async def delete_older(
     )
 
 
-async def clock_us() -> int:
-    """The Postgres clock in microseconds, as a head's version reads it."""
-    return int(await pg.fetchval(f"SELECT {_NOW_US}"))
+async def clock_us(conn: Any = None) -> int:
+    """The Postgres clock in microseconds, as a head's version reads it, in `conn`'s
+    transaction when given."""
+    fetchval = pg.fetchval if conn is None else conn.fetchval
+    return int(await fetchval(f"SELECT {_NOW_US}"))
 
 
 # --- restores ---------------------------------------------------------------------------

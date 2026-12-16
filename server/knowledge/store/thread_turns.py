@@ -13,10 +13,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Collection
 from typing import Any
 
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain import turn_liveness
 
 # The rebuild's twin, named as server/core/schema/table_rebuild.py names its twins.
 TWIN_SUFFIX = "_rebuild"
@@ -25,6 +27,8 @@ _COPY_COLUMNS = (
     "org, namespace, thread_id, agent, title, metadata, run_id, user_id, created_at, updated_at"
 )
 _KEY = ("org", "namespace", "thread_id")
+# The projection's rows of one thread, for their tombstones.
+_THREAD = "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
 
 
 async def live_threads(
@@ -34,12 +38,16 @@ async def live_threads(
     if not thread_ids:
         return set()
     ch = ch or _default_client()
+    live = turn_liveness.live_sql(
+        "org = {org:String} AND namespace = {ns:String} AND thread_id IN {tids:Array(String)}",
+        heads=pg.enabled(),
+    )
     with sequential_reads():
         rows = await ch.query_all(
-            """
+            f"""
             SELECT DISTINCT thread_id FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND thread_id IN {{tids:Array(String)}} AND {live}
             """,
             params={"org": org, "ns": namespace, "tids": sorted(thread_ids)},
         )
@@ -52,6 +60,7 @@ async def has_live_turn(
     """Whether the thread holds a live turn of `user_id`, or of anyone when it is '-'."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "tid": thread_id}
+    live = turn_liveness.live_sql(_THREAD, heads=pg.enabled())
     by_user = ""
     if user_id != "-":
         by_user = "AND user_id = {user:String}"
@@ -61,7 +70,7 @@ async def has_live_turn(
             f"""
             SELECT 1 FROM loom.conversations
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND thread_id = {{tid:String}} AND tombstoned_at IS NULL {by_user}
+              AND thread_id = {{tid:String}} AND {live} {by_user}
             LIMIT 1
             """,
             params=params,
@@ -75,14 +84,18 @@ async def opening_turns(
     """The first live user/assistant turns of a thread (any agent), oldest first, each with
     the user who wrote it."""
     ch = ch or _default_client()
+    live = turn_liveness.live_sql(
+        "org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
+        heads=pg.enabled(),
+    )
     with sequential_reads():
         return await ch.query_all(
-            """
+            f"""
             SELECT role, content, user_id FROM loom.conversations
-            WHERE org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}
-              AND tombstoned_at IS NULL AND role IN ('user', 'assistant')
+            WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
+              AND {live} AND role IN ('user', 'assistant')
             ORDER BY ts ASC, msg_id ASC
-            LIMIT {lim:UInt32}
+            LIMIT {{lim:UInt32}}
             """,
             params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
         )

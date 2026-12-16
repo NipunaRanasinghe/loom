@@ -1,0 +1,466 @@
+"""The readers of a conversation turn's tombstone, in both modes.
+
+ClickHouse-only, every statement that tests `tombstoned_at` on loom.conversations sends
+the text it sent before conversation tombstones became Postgres heads: its SHA-256 is
+pinned. Under the Postgres authority no statement tests the row's stamp alone: the test
+reaches it only through `server.knowledge.domain.turn_liveness`, whose builders add the
+projection's tombstones (docs/architecture/storage-layout.md, "Conversation state").
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import instance_export
+from server.core import pg
+from server.erasure.store import exports
+from server.knowledge.domain import turn_liveness
+from server.knowledge.store import conversation_batches as batches
+from server.knowledge.store import conversations as repo
+from server.knowledge.store import session_lexical, thread_turns
+from server.memory.store import term_freq
+from tests.unit.session_reach_fakes import everyone
+
+ROOT = Path(__file__).resolve().parents[2]
+REACH = everyone("ns")
+AT = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+
+
+class Recorder:
+    """A ClickHouse client that records each statement and answers `rows` to the reads
+    whose text holds a key of `rows`, else nothing."""
+
+    def __init__(self, rows: dict[str, list[dict[str, Any]]] | None = None) -> None:
+        self.sql: list[str] = []
+        self.rows = rows or {}
+
+    def _answer(self, sql: str) -> list[dict[str, Any]]:
+        self.sql.append(sql)
+        return next((list(r) for k, r in self.rows.items() if k in sql), [])
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        return self._answer(sql)
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        rows = self._answer(sql)
+        return rows[0] if rows else None
+
+    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.sql.append(sql)
+
+    async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
+        self.sql.append(f"INSERT INTO {table}")
+
+
+def _filter(**kw: Any) -> session_lexical.TurnFilter:
+    return session_lexical.TurnFilter(org="o", namespaces=["ns"], reach=REACH, **kw)
+
+
+_SIZED = {"namespace": "ns", "thread_id": "t", "ts": AT, "msg_id": "m", "row_bytes": 2}
+_SIZED["bytes_before"] = 0
+_RANKED = {"namespace": "ns", "session_id": "t", "agent": "a", "msg_id": "m", "h": 1}
+_THREAD = [{"thread_id": "t", "msg_count": 2, "first_seen": AT, "last_seen": AT}]
+_COUNTED = [{"thread_id": "t", "n": 2, "last_turn": ("a", "user", "hi")}]
+Call = Callable[[Recorder], Awaitable[Any]]
+
+# Every builder whose statements test a turn's tombstone, with representative arguments, and
+# the rows its reads are answered with.
+CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
+    "message_exists": (
+        lambda ch: repo.message_exists("o", "ns", "a", "t", "m", live_only=True, ch=ch),
+        {},
+    ),
+    "message_state": (
+        lambda ch: repo.message_state("o", "ns", "a", "t", "m", user_id="u", ch=ch),
+        {},
+    ),
+    "embedding_state": (
+        lambda ch: repo.embedding_state(
+            "o",
+            "ns",
+            "a",
+            "t",
+            "m",
+            user_id="u",
+            embedding_model="e",
+            role="user",
+            content="hi",
+            ch=ch,
+        ),
+        {},
+    ),
+    "list_thread.agent": (
+        lambda ch: repo.list_thread("o", "ns", "a", "t", after=(AT, "m"), reach=REACH, ch=ch),
+        {},
+    ),
+    "list_thread.any_agent": (
+        lambda ch: repo.list_thread("o", "ns", None, "t", run_id="r", reach=REACH, ch=ch),
+        {},
+    ),
+    "count_thread_msgs": (
+        lambda ch: repo.count_thread_msgs("o", "ns", None, "t", reach=REACH, ch=ch),
+        {},
+    ),
+    "recent_threads": (
+        lambda ch: repo.recent_threads("o", "ns", window_days=7, limit=5, reach=REACH, ch=ch),
+        {
+            "GROUP BY thread_id\n        ORDER BY": _THREAD,
+            "LIMIT {asked:UInt32}": _THREAD,
+            "count() AS msg_count": [{**_THREAD[0], **_COUNTED[0]}],
+            "argMax((agent": _COUNTED,
+        },
+    ),
+    "live_threads": (
+        lambda ch: repo.live_threads("o", "ns", ["t"], reach=REACH, ch=ch),
+        {},
+    ),
+    "live_turns": (
+        lambda ch: repo.live_turns("o", "ns", ["t"], ["m"], reach=REACH, ch=ch),
+        {},
+    ),
+    "live_messages": (lambda ch: repo.live_messages("o", "ns", "a", "t", ch=ch), {}),
+    "removed_msg_ids": (
+        lambda ch: repo.removed_msg_ids("o", "ns", "a", "t", ["m"], ["w"], ch=ch),
+        {},
+    ),
+    "tombstone_embedding_if_message_gone": (
+        lambda ch: repo.tombstone_embedding_if_message_gone("o", "ns", "a", "t", "m", ch=ch),
+        {},
+    ),
+    "tombstone_embeddings": (
+        lambda ch: repo.tombstone_embeddings("o", "ns", "a", "t", msg_ids=["m"], when=AT, ch=ch),
+        {},
+    ),
+    "titler_candidates": (
+        lambda ch: repo.titler_candidates(
+            window_hours=24, min_turns=2, limit=10, exclude_orgs=(), ch=ch
+        ),
+        {"HAVING n >=": [{"org": "o", "namespace": "ns", "thread_id": "t", "n": 3}]},
+    ),
+    "opening_turns": (lambda ch: repo.opening_turns("o", "ns", "t", limit=4, ch=ch), {}),
+    "thread_turns.live_threads": (
+        lambda ch: thread_turns.live_threads("o", "ns", ["t"], ch=ch),
+        {},
+    ),
+    "thread_turns.has_live_turn": (
+        lambda ch: thread_turns.has_live_turn("o", "ns", "t", user_id="u", ch=ch),
+        {},
+    ),
+    "thread_turns.opening_turns": (
+        lambda ch: thread_turns.opening_turns("o", "ns", "t", limit=4, ch=ch),
+        {},
+    ),
+    "rank_conversations": (
+        lambda ch: session_lexical.rank_conversations(
+            _filter(user_id="u"), None, window=20, order="recent", ch=ch
+        ),
+        {},
+    ),
+    "rank_live_conversations": (
+        lambda ch: session_lexical.rank_live_conversations(
+            _filter(), None, window=20, order="recent", cap=1000, ch=ch
+        ),
+        {"cityHash64(content) AS h": [_RANKED]},
+    ),
+    "candidate_partitions": (
+        lambda ch: session_lexical.candidate_partitions(_filter(), ch=ch),
+        {},
+    ),
+    "conversation_turn_numbers": (
+        lambda ch: session_lexical.conversation_turn_numbers("o", [("ns", "t", "m")], ch=ch),
+        {},
+    ),
+    "conversation_window": (
+        lambda ch: session_lexical.conversation_window("o", "ns", "t", 1, 5, ch=ch),
+        {},
+    ),
+    "batch_page": (lambda ch: batches.batch_page("o", "ns", ["w"], "b", turns=10, ch=ch), {}),
+    "batch_size": (lambda ch: batches.batch_size("o", "ns", ["w"], "b", ch=ch), {}),
+    "left_titled_or_pending": (
+        lambda ch: batches.left_titled_or_pending(
+            "o", "ns", ["w"], "b", pending=["t"], after="", threads=10, ch=ch
+        ),
+        {},
+    ),
+    "term_freq.rebuild": (
+        lambda ch: term_freq.rebuild(ch, org="o", namespace="ns", planes=("sessions",)),
+        {"toYYYYMM(ts) AS m": [{"m": 202605}]},
+    ),
+    "instance_export._left_behind": (
+        lambda ch: instance_export._left_behind(ch, ["o"], None),
+        {},
+    ),
+    "export_conversations": (
+        lambda ch: exports.export_conversations(
+            "o",
+            "namespace",
+            "ns",
+            include_tombstoned=False,
+            limit=10,
+            max_bytes=1000,
+            as_of=AT,
+            ch=ch,
+        ),
+        {"bytes_before_previous": [_SIZED]},
+    ),
+}
+
+
+# What ClickHouse-only sent before conversation tombstones became Postgres heads, by
+# builder: the SHA-256 of its statements (`_digest`), cut to 16 hex digits.
+DIGESTS = {
+    "batch_page": "6f8c72770c4de3a3",
+    "batch_size": "b23e6ce0b41cabbc",
+    "candidate_partitions": "27d3741e58b980cd",
+    "conversation_turn_numbers": "d9b5e2f5358d3771",
+    "conversation_window": "eb0fdeac933c22f5",
+    "count_thread_msgs": "394c2f7c6a9244a2",
+    "embedding_state": "a29fd399524e7e52",
+    "export_conversations": "ab4977b1785257af",
+    "instance_export._left_behind": "30a3070696fc5503",
+    "list_thread.agent": "f845ced56e14280f",
+    "list_thread.any_agent": "c3d6cafd3b94d168",
+    "live_messages": "c71df4850618988f",
+    "live_threads": "9f5a9e920e2c7da4",
+    "live_turns": "f0b659c976db77db",
+    "message_exists": "4520f2e6b9daab41",
+    "message_state": "c7adeb6e64a025df",
+    "opening_turns": "babbe8f98daa831f",
+    "rank_conversations": "612bf39c54359424",
+    "recent_threads": "b5c64b11d39794cb",
+    "removed_msg_ids": "4d6276bfd985db3d",
+    "term_freq.rebuild": "a104b62e0b14c82d",
+    "thread_turns.has_live_turn": "1cd81155dd25a132",
+    "thread_turns.live_threads": "72480e83c6f9c36f",
+    "thread_turns.opening_turns": "44ba0919fbf19cfb",
+    "titler_candidates": "6bae5d943e1bbfe7",
+    "tombstone_embedding_if_message_gone": "8942e839b59640a1",
+    "tombstone_embeddings": "1840344f1d1df98f",
+}
+# Builders only the Postgres authority calls, and those whose ClickHouse-only text is its
+# own: none has a digest.
+POSTGRES_ONLY = {"left_titled_or_pending", "rank_live_conversations"}
+# Builders whose statements keep the bare stamp by design, with why.
+BARE_STAMP = {
+    # The candidate cap's count reads the text index alone, an overestimate already: a
+    # tombstone only lowers the true count.
+    "candidate_partitions": "reads no projection",
+}
+
+
+async def _sent(name: str, monkeypatch: pytest.MonkeyPatch, *, heads: bool) -> list[str]:
+    monkeypatch.setattr(pg, "enabled", lambda: heads)
+    call, rows = CALLS[name]
+    ch = Recorder(rows)
+    await call(ch)
+    return ch.sql
+
+
+def _digest(statements: list[str]) -> str:
+    return hashlib.sha256("\x00".join(statements).encode()).hexdigest()[:16]
+
+
+def test_every_builder_is_classified() -> None:
+    assert set(CALLS) == set(DIGESTS) | POSTGRES_ONLY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(DIGESTS))
+async def test_clickhouse_only_sends_what_it_sent(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = await _sent(name, monkeypatch, heads=False)
+    assert sent and _digest(sent) == DIGESTS[name]
+    assert not any(turn_liveness.STATES in sql for sql in sent)
+
+
+# A statement's text that the builders of `turn_liveness` returned is marked, so the
+# rendered-statement check below can take it out.
+_OPEN, _CLOSE = "\x01", "\x02"
+_MARKED = re.compile(f"{_OPEN}[^{_OPEN}{_CLOSE}]*{_CLOSE}")
+_BUILDERS = (
+    "stamp_sql",
+    "live_sql",
+    "tombstoned_sql",
+    "removed_at_sql",
+    "gone_join",
+    "joined_live_sql",
+    "joined_tombstoned_column",
+)
+_CONVERSATIONS = re.compile(r"\bFROM loom\.conversations(?!\w)")
+
+
+@pytest.fixture
+def marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _BUILDERS:
+        built = getattr(turn_liveness, name)
+
+        def wrapped(*a: Any, _built: Any = built, **kw: Any) -> str:
+            return f"{_OPEN}{_built(*a, **kw)}{_CLOSE}"
+
+        monkeypatch.setattr(turn_liveness, name, wrapped)
+
+
+def _unmarked(sql: str) -> str:
+    while (cut := _MARKED.sub("", sql)) != sql:
+        sql = cut
+    return sql
+
+
+def _flat(text: str) -> str:
+    """`text` without the subqueries in its parentheses."""
+    out: list[str] = []
+    opened: list[int] = []
+    for ch in text:
+        if ch == "(":
+            opened.append(len(out))
+            out.append(ch)
+        elif ch == ")" and opened:
+            start = opened.pop()
+            group = "".join(out[start:]) + ch
+            del out[start:]
+            if not re.search(r"\bSELECT\b", group, re.IGNORECASE):
+                out.append(group)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _level(sql: str, at: int) -> str:
+    """The SELECT that holds position `at`: its parenthesis level, cut at a UNION ALL."""
+    depth, start = 0, 0
+    for i in range(at - 1, -1, -1):
+        if sql[i] == ")":
+            depth += 1
+        elif sql[i] == "(":
+            if depth == 0:
+                start = i + 1
+                break
+            depth -= 1
+    depth, end = 0, len(sql)
+    for i in range(at, len(sql)):
+        if sql[i] == "(":
+            depth += 1
+        elif sql[i] == ")":
+            if depth == 0:
+                end = i
+                break
+            depth -= 1
+    level = sql[start:end]
+    union = r"\bUNION ALL\b"
+    parts = re.split(union, level)
+    if len(parts) != len(re.split(union, _flat(level))):
+        return level  # a UNION ALL inside a subquery: the whole level
+    offset = at - start
+    for part in parts:
+        if offset <= len(part):
+            return part
+        offset -= len(part) + len("UNION ALL")
+    return level
+    offset = at - start
+    for part in parts:
+        if offset <= len(part):
+            return part
+        offset -= len(part) + len("UNION ALL")
+    return level
+
+
+def stamp_tests(sql: str) -> list[str]:
+    """The SELECTs of `sql` over loom.conversations that still test `tombstoned_at` once
+    the builders' text is taken out."""
+    sql = _unmarked(sql)
+    blocks = [_flat(_level(sql, m.start())) for m in _CONVERSATIONS.finditer(sql)]
+    return [b for b in blocks if re.search(r"\btombstoned_at\b", b)]
+
+
+def test_the_check_finds_a_bare_stamp() -> None:
+    bare = "SELECT a FROM loom.conversations WHERE org = 'o' AND tombstoned_at IS NULL"
+    assert stamp_tests(bare)
+    nested = (
+        "SELECT * FROM loom.conversation_embeddings FINAL WHERE tombstoned_at IS NULL"
+        " AND agent NOT IN (SELECT agent FROM loom.conversations WHERE x = 1)"
+    )
+    assert not stamp_tests(nested)
+    assert stamp_tests(nested.replace("x = 1", "tombstoned_at IS NULL"))
+    marked = f"SELECT a FROM loom.conversations WHERE {_OPEN}tombstoned_at IS NULL{_CLOSE}"
+    assert not stamp_tests(marked)
+    other = "SELECT b FROM t WHERE tombstoned_at IS NULL"
+    assert not stamp_tests(f"{bare.replace('tombstoned_at IS NULL', 'true')} UNION ALL {other}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(set(CALLS) - set(BARE_STAMP)))
+async def test_postgres_reads_tombstones_through_the_builders(
+    name: str, monkeypatch: pytest.MonkeyPatch, marked: None
+) -> None:
+    sent = await _sent(name, monkeypatch, heads=True)
+    assert sent
+    assert [b for sql in sent for b in stamp_tests(sql)] == []
+    if name not in POSTGRES_ONLY | {"thread_turns.live_threads"}:
+        assert any(turn_liveness.STATES in _unmarked(sql) or _OPEN in sql for sql in sent)
+
+
+# --- the modules -------------------------------------------------------------------------
+
+# The columns whose value under the Postgres authority is not the row's own.
+MOVED = ("tombstoned_at",)
+_TABLE = re.compile(r"loom\.conversations\b(?!_)|[\"']conversations[\"']")
+# Modules that read a moved column of loom.conversations, each switched to the builders (its
+# readers are in CALLS) ...
+SWITCHED = {
+    "server/knowledge/store/conversations.py",
+    "server/knowledge/store/session_lexical.py",
+    "server/knowledge/store/conversation_batches.py",
+    "server/knowledge/store/thread_turns.py",
+    "server/memory/store/term_freq.py",
+    "server/cli/instance_export.py",
+    "server/erasure/store/exports.py",
+}
+# ... or reading or naming it for another reason.
+ALLOWED = {
+    "server/knowledge/domain/turn_liveness.py": "the builders",
+    "server/core/schema/mode_views.py": (
+        "the SQL view's variant, which joins the projection itself (test_mode_views.py)"
+    ),
+    "server/knowledge/store/pg_conversation_states.py": "a save's own tombstone check",
+    "server/knowledge/app/state_restore.py": "a restore reads both copies of a tombstone",
+    "server/core/schema/prechecks.py": (
+        "a name-in-use check that may count a namespace whose turns are all compacted: it "
+        "refuses a reserved name only, never serves a turn"
+    ),
+    "server/erasure/store/mutations.py": "the erasure steps match rows by scope",
+    "server/erasure/store/stamped.py": "the erasure steps match rows by scope",
+    "server/erasure/store/steps_pg.py": "the erasure steps match rows by scope",
+    "server/insights/app/ops.py": "the operator's SQL over the raw tables",
+    "server/knowledge/app/conversations.py": "conversation_threads' own column",
+}
+
+
+def _readers() -> set[str]:
+    found = set()
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        if _TABLE.search(text) and any(re.search(rf"\b{c}\b", text) for c in MOVED):
+            found.add(str(path.relative_to(ROOT)))
+    return found
+
+
+def test_every_module_that_reads_a_moved_column_is_classified() -> None:
+    readers = _readers()
+    assert readers - SWITCHED - set(ALLOWED) == set()
+    assert (SWITCHED | set(ALLOWED)) - readers == set()
+
+
+def test_every_switched_module_has_a_builder_in_calls() -> None:
+    names = {n for call, _ in CALLS.values() for n in call.__code__.co_names}
+    aliases = {"conversations": "repo", "conversation_batches": "batches"}
+    for module in SWITCHED:
+        stem = Path(module).stem
+        assert aliases.get(stem, stem) in names, module
