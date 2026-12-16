@@ -202,7 +202,7 @@ that moves it.
 | Table                                   | Key                                                        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.authority`                        | singleton                                                  | the recorded authority, its epoch and the deployment id                                                                                                                                                                                                                                                                                                                                                              |
-| `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each scope's fingerprint per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                                                                        |
+| `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each unit's fingerprint (a scope's, or an org's refusals' under namespace `''`) per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                 |
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                    |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                         |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                   |
@@ -2702,20 +2702,22 @@ the items it keeps out stay in ClickHouse in both modes, placed with
 
 ### Knowledge search
 
-ClickHouse reads a chunk as live until something retires it, so it also reads as live
-the older version's chunks while their retirement is owed, a deleted document's while its
+ClickHouse reads a chunk as live until something retires it, so it also reads as live the
+older version's chunks while their retirement is owed, a deleted document's while its
 tombstone is, and the chunks a write inserted before its commit: one still to commit, one
-refused, or one whose cleanup failed. The head says which of them are served. A commit
-whose write inserted chunks (an add, an upsert, a bulk add, an ingest's publish) records
-their revision and version on the head (`chunks_revision`, `chunks_version`,
+refused, or one whose cleanup failed. The head says which of them are served. A commit whose
+write inserted chunks (an add, an upsert, a bulk add, an ingest's publish) records their
+revision and version on the head (`chunks_revision`, `chunks_version`,
 `schemas/pg_migrations/004_knowledge_chunk_heads.sql`); a delete, a metadata edit or a
 restore inserts none and keeps them. A chunk is served when its source has no head (a
-document written before its namespace had heads), or when the head is not deleted, the
-chunk is of the head's revision, and, while `chunks_revision` is that revision, of
-`chunks_version` (`server/knowledge/domain/serving.py`). The version tells apart two
-writes that numbered one revision, the second refused; a chunk that recorded no revision
-is judged by the version alone while `chunks_revision` is the head's revision, and
-served otherwise.
+document written before its namespace had heads), or when the head is not deleted, the chunk
+is of the head's revision, and, while `chunks_revision` is that revision, of
+`chunks_version` (`server/knowledge/domain/serving.py`). The version tells apart two writes
+that numbered one revision, the second refused; a chunk that recorded no revision is judged
+by the version alone while `chunks_revision` is the head's revision, and served otherwise. A
+head `loom authority migrate` copied records no chunks, so it serves every chunk of its
+revision until its next write that inserts chunks; that state lasts, and every build serves
+it so ([authority migration](authority-migration.md#document-heads)).
 
 `knowledge.search` checks each page of candidates in one Postgres read
 (`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A full

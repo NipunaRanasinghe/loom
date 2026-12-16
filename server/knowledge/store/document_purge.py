@@ -23,10 +23,17 @@ reaches first, it takes only those written before the address's removal. A live 
 never purged, and a live head still carrying a removed `doc_id` is never treated as
 written again: it is answered in `PurgeResult.unremoved` for its caller to tombstone.
 `residue` counts what a purge leaves, by the same floors.
+
+Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
+heads and dataset catalog too: after its deletes, a purge that named an address takes the
+namespace out of it (`authority_copy.forget`), to be copied again, purged, by the next pass,
+and so does one that then raised; a stopped pass leaves that to its next walk. `residue`
+counts the pre-copy's rows of the addresses below the same floors.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -34,9 +41,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import ch_params, pg
+from server.core import authority_copy, ch_params, pg
 from server.core.ch import sequential_reads
 from server.core.key_range import key_range_where
+from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
 from server.core.vectors.index import state as index_state
@@ -44,6 +52,8 @@ from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, pg_documents
+
+log = logging.getLogger(__name__)
 
 _S = "String"
 # the enum columns' types, as the tables declare them, so a keyed delete matches
@@ -128,7 +138,9 @@ async def purge_page(
 # --- The purge of documents removed for privacy ---
 
 # Every table that holds a document's text or a copy derived from it, purged by
-# purge_documents in this order (tests/unit/test_document_purge_coverage.py).
+# purge_documents in this order (tests/unit/test_document_purge_coverage.py): `pg:` the
+# Postgres authority's tables, `copy:` those of a `loom authority migrate` pre-copy, which
+# loses the whole namespace under the ClickHouse authority.
 PURGED_TABLES: Final = (
     "pg:loom.knowledge_heads",
     "pg:loom.knowledge_deliveries",
@@ -152,6 +164,8 @@ PURGED_TABLES: Final = (
     "loom.document_drafts",
     "loom.document_blobs",
     "loom.documents",
+    "copy:loom.knowledge_heads",
+    "copy:loom.knowledge_datasets",
 )
 # Tables with a source_uri column that purge_documents leaves, and why.
 NOT_DOCUMENT_CONTENT: Final = {
@@ -448,30 +462,60 @@ async def purge_documents(
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
     `below_revision`, every version below each address's floor, which is below `FULL`
-    (lowered to a live head's revision); without, every version and copy of each
-    address, which needs, for every address, `removed_doc_ids`, the doc_ids the removal
-    recorded, and `removed_at`, when it removed them (naive UTC, as a ClickHouse time
-    reads): an ingestion or a draft written since stays. `vectors`: `window` joins the
-    namespace's purge window, closed no later than `due_by`; `now` asks for the rebuild
-    at the next audit. Each delete names literal keys or a floor read before the first,
-    so a repeat is a no-op. An exception propagates; the deletes sent before it stand."""
+    (lowered to a live head's revision); without, every version and copy of each address,
+    which needs, for every address, `removed_doc_ids`, the doc_ids the removal recorded, and
+    `removed_at`, when it removed them (naive UTC, as a ClickHouse time reads): an ingestion
+    or a draft written since stays. `vectors`: `window` joins the namespace's purge window,
+    closed no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
+    names literal keys or a floor read before the first, so a repeat is a no-op. An
+    exception propagates; the deletes sent before it stand. Under the ClickHouse authority,
+    every call that named an address, a retry and one that then raised too, takes the
+    namespace out of a `loom authority migrate` pre-copy after its deletes; a stopped pass
+    leaves that to its next walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     result = PurgeResult(done=[], left=[], statements=0)
-    for part in _slices(wanted):
-        with sequential_reads():
-            plan = await _plan(org, namespace, part, below_revision, removed_doc_ids, client)
-        result.statements += plan.reads
-        result.unremoved += plan.unremoved
-        result.left += plan.unremoved
-        if plan.uris:
-            result.statements += await _purge_slice(
-                org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
-            )
-            result.done += plan.uris
+    named = False
+    try:
+        for part in _slices(wanted):
+            with sequential_reads():
+                plan = await _plan(org, namespace, part, below_revision, removed_doc_ids, client)
+            result.statements += plan.reads
+            result.unremoved += plan.unremoved
+            result.left += plan.unremoved
+            if plan.uris:
+                named = True
+                result.statements += await _purge_slice(
+                    org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
+                )
+                result.done += plan.uris
+    except Exception:
+        # The slice that raised and every slice before it may have sent deletes.
+        if named:
+            try:
+                await _leave_copy(org, namespace, client)
+            except Exception as e:  # noqa: BLE001 — the purge's own failure is the one to raise
+                log.warning(
+                    "document purge: %s/%s stays in the pre-copy until the next walk: %s",
+                    log_value(org),
+                    log_value(namespace),
+                    type(e).__name__,
+                )
+        raise
+    if named:
+        await _leave_copy(org, namespace, client)
     return result
+
+
+async def _leave_copy(org: str, namespace: str, ch: _CHClient) -> None:
+    """A `loom authority migrate` pre-copy holds the heads and the dataset catalog too: the
+    namespace leaves it, to be copied again, purged, by the next pass. After the deletes: a
+    copy in flight holds the org's lock `forget` takes, so one that read a purged row
+    commits before it, and a pass defers while a delete of a table it copies applies."""
+    if (copy := await authority_copy.marker(ch)) is not None:
+        await authority_copy.forget(copy, org, [namespace])
 
 
 async def _purge_slice(
@@ -638,11 +682,13 @@ async def residue_by_uri(
     written again, every row of an unremoved address (it never reads clean). The tables
     with no revision column count for whole purges only, an ingestion or a draft only
     when written before the removal. Read with sequential consistency; under the Postgres
-    authority its heads, deliveries and jobs count too. The vector copies leave at a
+    authority its heads, deliveries and jobs count too, and under the ClickHouse authority a
+    `loom authority migrate` pre-copy's rows of the addresses. The vector copies leave at a
     rebuild and are not counted. An address with nothing left is absent."""
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     times = removed_at or {}
+    copy = await authority_copy.marker(client) if wanted else None
     out: dict[str, dict[str, int]] = defaultdict(dict)
     for part in _slices(wanted):
         with sequential_reads():
@@ -672,6 +718,11 @@ async def residue_by_uri(
                 plan.revs,
                 plan.whole_flags(),
                 [times.get(u) for u in plan.uris],
+            ):
+                out[uri][table] = n
+        elif copy is not None:
+            for uri, table, n in await authority_copy.address_residue(
+                copy, org, namespace, plan.uris, plan.revs, plan.vers
             ):
                 out[uri][table] = n
     return {uri: tables for uri, tables in out.items() if any(tables.values())}

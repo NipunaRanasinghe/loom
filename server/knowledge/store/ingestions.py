@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import org_registry
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -354,11 +355,12 @@ async def open_for_source(
 
 
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
-    """How many jobs, across every org, are still to run or running."""
+    """How many jobs, across every org, are still to run or running. Read whole
+    (`cell_ch.WHOLE`), as every read of `loom authority migrate`, its caller."""
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT count() AS n FROM {INGESTIONS} FINAL"
-        f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED}"
+        f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} SETTINGS {WHOLE_SETTINGS}"
     )
     return int(row["n"]) if row else 0
 

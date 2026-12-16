@@ -762,7 +762,7 @@ async def held_unpublished_heads(
     args: list[Any] = [org, names, list(tags), list(uris)]
     mine = ""
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($5::text[]) OR {_pg_document_person('$5')})"
+        mine = f" AND (lower(h.user_id) = ANY($5::text[]) OR {pg_document_person('$5')})"
         args.append([s for s in spellings if not pg.unstorable(s)])
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
@@ -1361,7 +1361,7 @@ def _pg_names_user(key: str, param: str) -> str:
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
 
-def _pg_document_person(param: str) -> str:
+def pg_document_person(param: str) -> str:
     """A document row naming the user in one of `PERSON_COLUMNS` (`DOCUMENT_PERSON`)."""
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
 
@@ -1389,7 +1389,7 @@ async def scrub_pg_document_people(
         # Locked in a commit's order: heads by key, then the deliveries.
         await conn.execute(
             "SELECT 1 FROM loom.knowledge_heads "
-            f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
+            f"WHERE org = $1 AND {pg_document_person('$2')}{locked} "
             f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
             names,
@@ -2618,8 +2618,7 @@ async def pg_residue(
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
-                    f" AND ({pred} OR {_pg_document_person('$3')})"
-                    + (_not_held(4) if kept else ""),
+                    f" AND ({pred} OR {pg_document_person('$3')})" + (_not_held(4) if kept else ""),
                     org,
                     arg,
                     names,

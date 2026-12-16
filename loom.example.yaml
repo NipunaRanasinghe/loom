@@ -6662,9 +6662,8 @@ settings:
   # [restart]
   # pg_dedicated_max_sessions: 4
 
-  # Postgres sessions a process opens outside the pool for work with no statement
-  # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and
-  # its census count, the boot migration, a pre-copy pass's lock) at once; more wait.
+  # Postgres sessions a process opens outside the pool for work the pool's statement
+  # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
   # [restart]
   # pg_dedicated_long_max_sessions: 1
 

@@ -408,6 +408,122 @@ def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
     assert order == ["keys", "release:chunks.supersede", "residue"]
 
 
+@pytest.mark.authority_copy
+@pytest.mark.parametrize("pg_authority", [False, True])
+@pytest.mark.parametrize("user_id", ["", "ana"])
+def test_a_release_takes_the_namespace_out_of_the_pre_copy_after_the_documents(
+    monkeypatch: pytest.MonkeyPatch, user_id: str, pg_authority: bool
+) -> None:
+    """Fails when a released document stays in a `loom authority migrate` pre-copy that
+    copied it while it was held: under the ClickHouse authority the release runs the
+    namespace's removal from the copy, whatever the scope, after the steps that delete the
+    document from ClickHouse, so a pass cannot copy it again. No copy exists under the
+    Postgres authority."""
+    from server.core import authority_copy, pg
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, mutations, steps_held
+
+    ran: list[tuple[str, str, Any]] = []
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def no_spellings(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    def step(steps: str) -> Any:
+        async def run(_org: str, scope: Any) -> int:
+            ran.append((steps, mutations.current_saga()[1], scope))
+            return 0
+
+        return run
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    async def marked(_ch: Any = None) -> authority_copy.Marker:
+        return authority_copy.Marker(deployment_id="d", copy_id="c")
+
+    async def forget(_copy: Any, _org: str, namespaces: list[str]) -> int:
+        ran.append(("copy", mutations.current_saga()[1], namespaces))
+        return 0
+
+    for steps in ("USER_STEPS", "NAMESPACE_STEPS"):
+        recorded = tuple((n, step(steps)) for n, _ in getattr(saga_steps, steps))
+        monkeypatch.setattr(saga_steps, steps, recorded)
+    # Under the Postgres authority the real marker answers that no copy exists.
+    if not pg_authority:
+        monkeypatch.setattr(authority_copy, "marker", marked)
+    monkeypatch.setattr(authority_copy, "forget", forget)
+    monkeypatch.setattr(pg, "enabled", lambda: pg_authority)
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_spellings)
+    monkeypatch.setattr(census, "document_residue", residue)
+    asyncio.run(hold_waits._run_docs(ORG, NS, ["doc://a"], erasure_id=E1, user_id=user_id))
+    forgets = [r for r in ran if r[0] == "copy"]
+    if pg_authority:
+        assert not forgets
+        return
+    # The namespace's removal, not the user's namespaces.
+    assert forgets == [("copy", "release:authority_copy.forget", [NS])]
+    tombstone = ("USER_STEPS" if user_id else "NAMESPACE_STEPS", "release:documents.tombstone")
+    assert ran.index(forgets[0]) > ran.index((*tombstone, user_id or NS))
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_release_removes_from_the_pre_copy_before_it_reads_the_residue(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Fails when a release reads its residue before the namespace's removal from a
+    `loom authority migrate` pre-copy, or swallows that removal's failure: the residue does
+    not count the copy, so its rows would be marked done with the document still copied. A
+    document left in ClickHouse still raises ReleaseLeft after the removal."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    order: list[str] = []
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def forget(_org: str, _scope: Any) -> int:
+        order.append("forget")
+        if fails:
+            raise RuntimeError("no long session")
+        return 0
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        order.append("residue")
+        return {"doc://a": 1}
+
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", ())
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", forget)
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(census, "document_residue", residue)
+    run = hold_waits._run_docs(ORG, NS, ["doc://a"], erasure_id=E1, user_id="")
+    if fails:
+        with pytest.raises(RuntimeError, match="no long session"):
+            asyncio.run(run)
+        assert order == ["forget"]
+        return
+    with pytest.raises(hold_waits.ReleaseLeft) as left:
+        asyncio.run(run)
+    assert left.value.left == ("doc://a",)
+    assert order == ["forget", "residue"]
+
+
 def test_a_stop_at_already_passed_runs_nothing(w: World) -> None:
     w.rows = [_row("doc://a")]
     assert _run(stop_at=0.0) == (0, True) and w.runs == []

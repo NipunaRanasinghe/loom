@@ -1511,8 +1511,9 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
     """A user saga a build with no rewrite for them completed left the documents of other
     writers naming the user as their publisher or protector: with `resume` the versions
     published or protected before the census are rewritten under the saga's documents
-    step, in the Postgres authority's heads and owed rows first, then counted again;
-    without it they are only counted. A namespace's go whole."""
+    step, in the Postgres authority's heads and owed rows first, then taken out of a
+    pre-copy by the saga's copy step and counted again; without it they are only counted. A
+    namespace's go whole."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1520,7 +1521,8 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
 
     since = datetime(2026, 10, 17, 8, 0)
     spellings = ["alice", "alice@example.com"]
-    counts = iter([2, 0])
+    # What the count after the rewrite finds is the answer, not 0.
+    counts = iter([2, 1])
     steps: list[Any] = []
 
     async def counted(org, folded, *, verified_at, ch=None):
@@ -1535,28 +1537,103 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
         steps.append(("pg", org, list(folded), before, erasure_mutations.current_saga()))
         return 1
 
+    async def copy_forgotten(org, user_id):
+        steps.append(("copy", org, user_id))
+        return 1
+
     monkeypatch.setattr(living_steps, "count_document_people_before", counted)
     monkeypatch.setattr(living_steps, "scrub_document_people", scrubbed)
     monkeypatch.setattr(steps_pg, "scrub_pg_document_people", pg_scrubbed)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_user", copy_forgotten)
     row = {"org": "o", "id": "c1"}
     left = await hygiene._document_people_left(
         object(), row, "user", "alice", spellings, since, resume=resume
     )
     if resume:
-        assert left == 0
+        assert left == 1
         assert steps == [
-            (store, "o", spellings, since, ("c1", "documents.tombstone")) for store in ("pg", "ch")
+            *(
+                (store, "o", spellings, since, ("c1", "documents.tombstone"))
+                for store in ("pg", "ch")
+            ),
+            ("copy", "o", "alice"),
         ]
-        assert "documents naming the user before the census: rewrote 2; left 0" in (
+        assert "documents naming the user before the census: rewrote 2; left 1" in (
             capsys.readouterr().out
         )
     else:
         assert (left, steps) == (2, [])
     assert erasure_mutations.current_saga() == ("", "")
+    done = list(steps)
     assert (
         await hygiene._document_people_left(object(), row, "namespace", "n", [], since, resume=True)
         == 0
     )
+    assert steps == done
+
+
+@pytest.mark.parametrize("resume", [True, False])
+async def test_a_repair_run_again_after_its_copy_step_failed_reaches_the_copy(
+    monkeypatch, capsys, resume
+) -> None:
+    """The run whose copy step failed left ClickHouse clean, so the next finds no document
+    to rewrite: with `resume` it still takes the user's namespaces out of a pre-copy, and
+    without it changes nothing."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.store import steps_pg
+
+    since = datetime(2026, 10, 17, 8, 0)
+    steps: list[Any] = []
+
+    async def none_left(org, folded, *, verified_at, ch=None):
+        return 0
+
+    async def no_scrub(*a, **k):
+        raise AssertionError("nothing to rewrite")
+
+    async def copy_forgotten(org, user_id):
+        steps.append(("copy", org, user_id))
+        return 1
+
+    monkeypatch.setattr(living_steps, "count_document_people_before", none_left)
+    monkeypatch.setattr(living_steps, "scrub_document_people", no_scrub)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", no_scrub)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_user", copy_forgotten)
+    row = {"org": "o", "id": "c1"}
+    left = await hygiene._document_people_left(
+        object(), row, "user", "alice", ["alice"], since, resume=resume
+    )
+    if resume:
+        assert (left, steps) == (0, [("copy", "o", "alice")])
+        line = "documents naming the user before the census: rewrote 0; left 0"
+    else:
+        assert (left, steps) == (0, [])
+        line = "documents naming the user before the census: 0"
+    assert line in capsys.readouterr().out
+
+
+async def test_a_repair_whose_copy_step_fails_fails(monkeypatch) -> None:
+    """A copy step that cannot reach the copy (no `LOOM_PG_DSN`, say) ends the run with its
+    error rather than reading as a clean repair."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    async def none_left(org, folded, *, verified_at, ch=None):
+        return 0
+
+    async def copy_unreachable(org, user_id):
+        raise RuntimeError("set LOOM_PG_DSN")
+
+    monkeypatch.setattr(living_steps, "count_document_people_before", none_left)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_user", copy_unreachable)
+    since = datetime(2026, 10, 17, 8, 0)
+    with pytest.raises(RuntimeError, match="LOOM_PG_DSN"):
+        await hygiene._document_people_left(
+            object(), {"org": "o", "id": "c1"}, "user", "alice", ["alice"], since, resume=True
+        )
 
 
 async def test_completed_since_only_counts_parse_records_and_anchors_without_resume(

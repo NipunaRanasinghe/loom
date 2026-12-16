@@ -874,7 +874,7 @@ NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
 SessionStep = tuple[str, Callable[[str, str, str], Awaitable[int]]]
 
 
-async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
+async def forget_copy_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's rows out of a `loom authority migrate` pre-copy, if one exists."""
     from server.core import authority_copy
 
@@ -885,14 +885,21 @@ async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
     )
 
 
-async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
-    """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists;
-    counts the user's own rows."""
+async def forget_copy_by_user(org: str, user_id: str) -> int:
+    """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists:
+    those holding a row of the user or a document head of any writer that names the user,
+    whose name `documents.tombstone` blanks in ClickHouse; counts those rows."""
     from server.core import authority_copy
 
     if (copy := await authority_copy.marker()) is None:
         return 0
-    return await authority_copy.forget_user(copy, org, user_id)
+    return await authority_copy.forget_user(
+        copy,
+        org,
+        user_id,
+        spellings=await folded_spellings(org, user_id),
+        named=pg_steps.pg_document_person("$3"),
+    )
 
 
 # The steps that run after the memory steps; each deletes its own tables.
@@ -1136,7 +1143,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     *_LATE_STEPS_USER,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
-    ("authority_copy.forget", _step_forget_copy_by_user),
+    ("authority_copy.forget", forget_copy_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
@@ -1219,7 +1226,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
-    ("authority_copy.forget", _step_forget_copy_by_ns),
+    ("authority_copy.forget", forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),

@@ -45,7 +45,6 @@ _READERS = {
     ("server/memory/store/pg_memory.py", "_POINT_AT_JOURNAL"): (
         "the boot copies the revision of each delivery an older build wrote into the journal"
     ),
-    ("server/cli/authority_mover.py", "_ANY_MEMORY"): _MOVER,
     ("server/cli/authority_mover.py", "_TORN_HEADS"): _MOVER,
     ("server/cli/authority_mover.py", "_INSERT_HEADS"): _MOVER,
     ("server/cli/authority_mover.py", "verify_scope"): _MOVER,

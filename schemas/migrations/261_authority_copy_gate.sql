@@ -1,0 +1,7 @@
+-- No statement: this file marks the first build whose privacy purges of documents, org
+-- deletions, releases of held documents and erasures of a user's name in another writer's
+-- documents also remove from a `loom authority migrate` pre-copy, by raising the build's
+-- schema version to its number (`COPY_MIGRATION` in server/cli/authority_mover.py).
+-- `--precopy` refuses while a live process reports an older version: a build from the
+-- marker's migration, 162, leaves a purged or released document, an erased name or a
+-- deleted org in the copy.

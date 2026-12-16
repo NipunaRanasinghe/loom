@@ -4,6 +4,7 @@ addresses is bound in, and what a purge leaves an address written again."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -12,15 +13,17 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import authority_copy, ch_params
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
+from server.workers.pass_context import PassStopped
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS = "acme", "team"
 REMOVED = datetime(2026, 12, 1, 12, 0)  # naive UTC, as a removal's `changed_at` reads
+COPY = authority_copy.Marker("d-1", "c-1")
 
 
 def _removed(doc_ids: Mapping[str, set[str]]) -> dict[str, Any]:
@@ -570,9 +573,345 @@ async def test_a_failing_slice_reaches_the_caller(
     assert len(ch.statements("DELETE FROM loom.documents")) == 1
 
 
-def _residue_client(left: Mapping[str, list[dict[str, Any]]]) -> RecordingCH:
+def _pre_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    world: _World,
+    *,
+    marked: bool = True,
+    held: Mapping[str, int] | None = None,
+    refuses: bool = False,
+) -> list[tuple[str, Any]]:
+    """A `loom authority migrate` pre-copy, when `marked`, holding `held` heads of each
+    address: each marker read (with its client), removal and count from it, the removal
+    logged with the purge's steps too. `refuses`: its Postgres refuses the removal."""
+    calls: list[tuple[str, Any]] = []
+    heads = dict(held or {})
+
+    async def marker(ch: Any = None) -> authority_copy.Marker | None:
+        calls.append(("marker", ch))
+        return COPY if marked else None
+
+    async def forget(copy: authority_copy.Marker, org: str, namespaces: list[str]) -> int:
+        world.log.append("authority_copy.forget")
+        calls.append(("forget", (copy, org, namespaces)))
+        if refuses:
+            raise RuntimeError("the copy's Postgres refused the removal")
+        return 2
+
+    async def address_residue(
+        copy: authority_copy.Marker,
+        org: str,
+        ns: str,
+        uris: list[str],
+        floors: list[int],
+        version_floors: list[int],
+    ) -> list[tuple[str, str, int]]:
+        calls.append(("address_residue", (copy, org, ns, list(uris), floors, version_floors)))
+        return [(u, "copy:loom.knowledge_heads", heads[u]) for u in uris if u in heads]
+
+    monkeypatch.setattr(authority_copy, "marker", marker)
+    monkeypatch.setattr(authority_copy, "forget", forget)
+    monkeypatch.setattr(authority_copy, "address_residue", address_residue)
+    return calls
+
+
+async def test_a_purge_takes_the_namespace_out_of_a_pre_copy_after_every_delete(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge under the ClickHouse authority leaves a purged document's head in
+    a `loom authority migrate` pre-copy, or removes it before a ClickHouse delete a pass
+    could still copy it back from."""
+    uris = [f"{i:04d}/" + "x" * 195 for i in range(400)]
+    world.heads = {u: _head(1, "A", live=False) for u in uris}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, uris, **_removed({u: {"A"} for u in uris}), vectors="window", ch=ch
+    )
+    assert sorted(result.done) == sorted(uris)
+    assert world.log.count("DELETE FROM loom.documents") == 2  # two slices
+    assert world.log[-2:] == ["DELETE FROM loom.documents", "authority_copy.forget"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
+async def test_a_purge_without_a_pre_copy_reads_the_marker_and_removes_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world, marked=False)
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert calls == [("marker", ch)]
+    assert "authority_copy.forget" not in world.log
+
+
+async def test_a_purge_that_names_no_address_leaves_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert result.done == [] and result.unremoved == ["a.md"]
+    assert calls == [] and world.log == []
+
+
+@pytest.mark.authority_copy
+async def test_under_the_postgres_authority_a_purge_reaches_no_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres authority's tables are the copy: a purge deletes from them first, and
+    neither the purge nor its residue removes from or counts a pre-copy, whose marker is not
+    read (the fakes' clients answer no marker query)."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    real_marker = authority_copy.marker
+    calls = _pre_copy(monkeypatch, world, held={"a.md": 1})
+    monkeypatch.setattr(authority_copy, "marker", real_marker)
+
+    async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
+        return set()
+
+    async def purge_residue(*_: Any) -> list[tuple[str, str, int]]:
+        return []
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg_documents, "delete_pg_knowledge_by_uris", delete_pg)
+    monkeypatch.setattr(document_purge.pg_documents, "purge_residue", purge_residue)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+    )
+    left = await document_purge.residue_by_uri(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=_residue_client({})
+    )
+    assert left == {} and calls == []
+
+
+async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker then leaves the batch `removed`, and its next walk purges it again, which
+    removes the namespace again; the ClickHouse deletes sent stand."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    _pre_copy(monkeypatch, world, refuses=True)
+    ch = _client(world)
+    with pytest.raises(RuntimeError, match="refused the removal"):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert ch.statements("DELETE FROM loom.documents")
+
+
+async def test_a_purge_whose_later_slice_fails_still_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge that raised after a slice's deletes leaves the purged documents'
+    heads in a `loom authority migrate` pre-copy for as long as the failing slice fails."""
+    uris = [f"{i:04d}/" + "x" * 195 for i in range(400)]
+    world.heads = {u: _head(1, "A", live=False) for u in uris}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    turns = 0
+    execute = ch.execute
+
+    async def failing(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        nonlocal turns
+        if "discussion_turns" in sql:
+            turns += 1
+            if turns == 2:
+                raise RuntimeError("the second slice's turns delete failed")
+        await execute(sql, params, **kw)
+
+    ch.execute = failing  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="second slice"):
+        await document_purge.purge_documents(
+            ORG, NS, uris, **_removed({u: {"A"} for u in uris}), vectors="window", ch=ch
+        )
+    assert len(ch.statements("DELETE FROM loom.documents")) == 1
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+    assert world.log[-1] == "authority_copy.forget"
+
+
+async def test_a_stopped_purge_leaves_the_pre_copy_to_its_next_walk(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped pass ends at once, with no removal from the copy: its next walk purges the
+    batch again, and removes the namespace then."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    execute = ch.execute
+
+    async def stopping(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if "discussion_turns" in sql:
+            raise PassStopped
+        await execute(sql, params, **kw)
+
+    ch.execute = stopping  # type: ignore[method-assign]
+    with pytest.raises(PassStopped):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert calls == []
+
+
+async def test_a_purge_whose_bucket_refuses_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a one-slice purge that raised after its deletes, here at the bucket's
+    refusal of the originals' delete, after `loom.datasets` went and before
+    `loom.documents`, leaves the copy holding catalog rows ClickHouse no longer has."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+    refused = document_purge.blobs.objects.ObjectStoreError(
+        "object store delete failed (AccessDenied)", operation="delete"
+    )
+
+    async def delete(org: str, ns: str, shas: list[str], *, ch: Any = None) -> Any:
+        world.log.append("blobs.delete")
+        return document_purge.blobs.Deleted(0, error=refused)
+
+    monkeypatch.setattr(document_purge.blobs, "delete", delete)
+    ch = _client(world)
+    with pytest.raises(document_purge.blobs.objects.ObjectStoreError) as raised:
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert raised.value is refused
+    assert "DELETE FROM loom.documents" not in world.log
+    assert world.log.index("DELETE FROM loom.datasets") < world.log.index("blobs.delete")
+    assert world.log[-2:] == ["blobs.delete", "authority_copy.forget"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
+async def test_a_purge_that_raised_before_any_delete_leaves_a_pre_copy_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge whose first read raised, having sent no delete, still reads the
+    marker and takes the namespace out of the copy, to be copied again for nothing."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world)
+
+    async def head_facts(*_: Any, **__: Any) -> dict:
+        raise RuntimeError("the head read failed")
+
+    monkeypatch.setattr(document_purge.documents, "head_facts", head_facts)
+    with pytest.raises(RuntimeError, match="the head read failed"):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+        )
+    assert calls == []
+    assert not any(e.startswith("DELETE") for e in world.log)
+
+
+async def test_a_failed_removal_after_a_failed_slice_raises_the_slices_own_error(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the copy's removal, failing on a purge's exception path, replaces the
+    purge's own error, which the worker's log line and the pass's notes then never name."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    _pre_copy(monkeypatch, world, refuses=True)
+    ch = _client(world)
+    execute = ch.execute
+
+    async def failing(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if "discussion_turns" in sql:
+            raise RuntimeError("the turns delete failed")
+        await execute(sql, params, **kw)
+
+    ch.execute = failing  # type: ignore[method-assign]
+    with (
+        caplog.at_level(logging.WARNING, logger=document_purge.__name__),
+        pytest.raises(RuntimeError, match="the turns delete failed"),
+    ):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert world.log[-1] == "authority_copy.forget"
+    assert "stays in the pre-copy until the next walk: RuntimeError" in caplog.text
+
+
+async def test_a_retry_whose_rows_are_gone_still_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge called again after a removal from the copy failed, with its
+    ClickHouse rows already deleted, no longer names the address, and so leaves the copy."""
+    world.heads = {}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert result.done == ["a.md"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
+async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uris = [f"{i:04d}/" + "x" * 195 for i in range(400)]
+    world.heads = {u: _head(1, "A", live=False) for u in uris}
+    calls = _pre_copy(monkeypatch, world, held={uris[0]: 1, uris[-1]: 2})
+    ch = _residue_client({}, vfloors={u: 5 for u in uris})
+    left = await document_purge.residue_by_uri(
+        ORG, NS, uris, **_removed({u: {"A"} for u in uris}), ch=ch
+    )
+    assert left == {
+        uris[0]: {"copy:loom.knowledge_heads": 1},
+        uris[-1]: {"copy:loom.knowledge_heads": 2},
+    }
+    # the marker read once, through the residue's client; the copy counted per slice
+    assert [name for name, _ in calls] == ["marker", "address_residue", "address_residue"]
+    assert calls[0] == ("marker", ch)
+    counted = [args for _, args in calls[1:]]
+    assert all(args[:3] == (COPY, ORG, NS) for args in counted)
+    assert [u for args in counted for u in args[3]] == uris
+    # each address's floors, as the ClickHouse counts bind them: one past the tombstone's
+    # revision, and the version floor step 0 read, not the parse floor (none read: FULL)
+    assert all(args[4] == [2] * len(args[3]) for args in counted)
+    assert all(args[5] == [5] * len(args[3]) for args in counted)
+
+
+async def test_residue_without_a_pre_copy_counts_none(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    calls = _pre_copy(monkeypatch, world, marked=False, held={"a.md": 1})
+    ch = _residue_client({})
+    assert (
+        await document_purge.residue_by_uri(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=ch)
+        == {}
+    )
+    assert calls == [("marker", ch)]
+
+
+async def test_residue_of_no_address_reads_no_marker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the residue of a walk whose purge named no address reads the marker: a
+    failing read (two markers, ClickHouse down) would then fail a walk that touched nothing.
+    """
+    calls = _pre_copy(monkeypatch, world)
+    assert await document_purge.residue_by_uri(ORG, NS, [], ch=_residue_client({})) == {}
+    assert calls == []
+
+
+def _residue_client(
+    left: Mapping[str, list[dict[str, Any]]], vfloors: Mapping[str, int] | None = None
+) -> RecordingCH:
+    """Step 0 finds a version floor for each address of `vfloors` and no parse; each table
+    of `left` answers its rows, every other count none."""
     ch = RecordingCH()
-    ch.on("AS vfloor", [])
+    ch.on(
+        "AS vfloor",
+        [
+            {"source_uri": u, "vfloor": v, "blobs": [], "artifacts": [], "doc_ids": []}
+            for u, v in (vfloors or {}).items()
+        ],
+    )
     ch.on("AS pfloor", [])
     for table, rows in left.items():
         ch.on(f"count() AS n FROM {table} ", rows)

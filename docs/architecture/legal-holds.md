@@ -325,19 +325,20 @@ reaches namespaces whose holds the caller may not read, so both count only the o
 each document, and a release's `would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
-waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers
-and runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per
-scope type): the document steps again under the `include` filter of exactly those
-documents, then their residue per address (`census.document_residue`). The index is
-rebuilt once per call when any released document had vectors. A page whose documents
-overflow one filter runs as two halves, down to one document. A finished row is written
-`done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a
-document left, or a runner that fails, stays `waiting` for the next pass. A stopped pass
-writes nothing more, since another replica may hold the worker by then: the rows it
-finished stay `waiting`, and the next pass runs them again, deleting nothing new and
-finding no residue, then writes them `done` once. Done rows are
-deleted 90 days after they finished, every version at or below the `done` one, never by
-TTL: a TTL could leave an older `waiting` version for `FINAL`.
+waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
+runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per scope
+type): the document steps again under the `include` filter of exactly those documents, their
+namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
+([authority migration](authority-migration.md)), then their residue per address
+(`census.document_residue`). The index is rebuilt once per call when any released document
+had vectors. A page whose documents overflow one filter runs as two halves, down to one
+document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
+(an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
+the next pass. A stopped pass writes nothing more, since another replica may hold the worker
+by then: the rows it finished stay `waiting`, and the next pass runs them again, deleting
+nothing new and finding no residue, then writes them `done` once. Done rows are deleted 90
+days after they finished, every version at or below the `done` one, never by TTL: a TTL
+could leave an older `waiting` version for `FINAL`.
 
 **Requests and removals.** An `erasure.request` whose scope holds a held document waits
 until every server runs `HOLD_WAITS_MIGRATION` (503 `OVERLOADED`), and an unreadable hold

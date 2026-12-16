@@ -459,8 +459,9 @@ async def _run_docs(
     erasure_id: str,
     user_id: str,
 ) -> None:
-    """The erasure's document steps for exactly `docs`, under their include filter, then
-    their residue: ReleaseLeft naming each document a row of is left of."""
+    """The erasure's document steps for exactly `docs`, under their include filter, and the
+    namespace's removal from a pre-copy, then their residue: ReleaseLeft naming each
+    document a row of is left of."""
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
@@ -474,6 +475,11 @@ async def _run_docs(
             if name in saga_steps.DOCUMENT_STEPS and name != "chunk_vectors.drop":
                 with step_scope(f"{RELEASE_STEP_PREFIX}{name}"):
                     await fn(org, scope)
+        # A `loom authority migrate` pre-copy may have copied the documents while they were
+        # held: their namespace leaves it, to be copied again without them, whatever the
+        # scope.
+        with step_scope(f"{RELEASE_STEP_PREFIX}authority_copy.forget"):
+            await saga_steps.forget_copy_by_ns(org, namespace)
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
     residue = await census.document_residue(
         org,

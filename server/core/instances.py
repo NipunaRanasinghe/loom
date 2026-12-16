@@ -58,6 +58,7 @@ from server.core import (
     readiness,
 )
 from server.core.background import create_deferred_task, detached_task
+from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.core.election_fence import Term
 from server.settings import settings
@@ -299,8 +300,9 @@ async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str
 
 
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind;
-    security checks can include every process sharing the database."""
+    """Newest live beat per process. Ordinary reads cache this process's kind; security
+    checks can include every process sharing the database. No setting of the user's profile
+    cuts the list short (`WHOLE_SQL`)."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
     seq = _live_seq
@@ -324,6 +326,7 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
           AND heartbeat_at > now64(3) - toIntervalMillisecond({{ms:UInt32}})
         GROUP BY instance_id
         HAVING last_stopped = 0
+        {WHOLE_SQL}
         """,
         params={
             "all_deployments": all_deployments,

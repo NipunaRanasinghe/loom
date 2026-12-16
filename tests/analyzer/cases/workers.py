@@ -483,6 +483,9 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 # version and one dataset, and the original stays needed, so every delete renders.
 _PURGE_ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
+        # drive carries on to the residue counts after the purge.
+        "FROM loom.authority_copy": [{"m": []}],
         "AS vfloor": [
             {
                 "source_uri": "doc://a",
@@ -501,10 +504,10 @@ _PURGE_ROWS = rows_by_substring(
 
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The privacy purge of documents: step 0's reads, every delete of a whole purge or
-    one below a revision, the residue counts and the read of unfinished mutations. The
-    vector request writes nothing here (no namespace has an index); the memory index's
-    case renders the purge window's write."""
+    """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
+    below a revision, the read of the pre-copy's marker, the residue counts and the read of
+    unfinished mutations. The vector request writes nothing here (no namespace has an
+    index); the memory index's case renders the purge window's write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"

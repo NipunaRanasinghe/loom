@@ -73,10 +73,11 @@ postgres:
   # proofs, which the budget counts.
   poolMaxSize: 4
   # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
-  # processes: sessions outside the pool for request-bounded work and for work with no
-  # statement timeout, an erasure or the boot migration (each at least 1). Three short
-  # sessions hold a document source write beside two regression suite writes; nothing
-  # reserves one for either, and a write that finds none free answers 503.
+  # processes: sessions outside the pool for request-bounded work and for work the pool's
+  # statement timeout would cut short, an erasure or the boot migration among them
+  # (docs/operations/postgres.md lists them; each at least 1). Three short sessions hold a
+  # document source write beside two regression suite writes; nothing reserves one for
+  # either, and a write that finds none free answers 503.
   dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every

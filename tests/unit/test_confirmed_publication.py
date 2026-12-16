@@ -62,7 +62,7 @@ class _Replicas:
         await asyncio.sleep(self.delay)  # the round trip, in which other searches run
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
-        assert "empty_result_for_aggregation_by_empty_set = 0" in sql
+        assert "empty_result_for_aggregation_by_empty_set = '0'" in sql
         if self.fails:
             raise self.fails
         out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]

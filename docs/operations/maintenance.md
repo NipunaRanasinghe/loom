@@ -228,6 +228,13 @@ and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. I
 cannot be recovered, issue the same `erasure.request` again; the operation is
 idempotent.
 
+While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
+`--completed-since` with `--resume` also takes each completed user saga's namespaces out of
+the pre-copy, as the saga's own copy step does, even when it finds no document naming the
+user left to rewrite; the next pass copies them again. The step writes to the copy's
+Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error at the
+first completed user saga.
+
 `--purge` takes the completed sagas an older build may have tombstoned rather than deleted:
 those whose ledger row says `purge` false, and a single namespace's that completed before
 the ledger kept a census, which recorded the `purge` asked for and tombstoned anyway. With
