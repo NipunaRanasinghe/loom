@@ -6132,8 +6132,8 @@ full stop covers it.
      `tests/integration/test_webhook_jobs_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-311. **Coverage watches live in Postgres under the Postgres authority**
-     (`loom.code_coverage_watches`, Postgres migration `054_code_coverage_watches.sql`):
+319. **Coverage watches live in Postgres under the Postgres authority**
+     (`loom.code_coverage_watches`, Postgres migration `055_code_coverage_watches.sql`):
      N's `code.coverage.watch` upserts the watch's row by its key, `code.coverage.unwatch`
      deletes it and a delivery marks it once; the `code_coverage_notify` pass reads the
      undelivered watches by key from the key its last pass reached, and first deletes the

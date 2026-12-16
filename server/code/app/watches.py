@@ -82,8 +82,8 @@ class NotifyResult:
     expired: int = 0
 
 
-# Under the Postgres authority, the key of the last watch a full page of the notify walk
-# read: the next pass reads past it. None starts the walk from the first key.
+# Under the Postgres authority, the key of the last watch the notify walk handled: the
+# next pass reads past it. None starts the walk from the first key.
 _walked_to: tuple[str, str, str, str] | None = None
 
 
@@ -208,7 +208,8 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     read per namespace; the covered ones are delivered. Under the Postgres
     authority the pass first deletes the watches past their time
     (`pg_coverage_watches.expire`) and reads up to `limit` watches from the key the
-    last pass handled, starting again from the first after a short page."""
+    last pass handled, starting again from the first after a short page. The walk
+    moves with each watch handled, so a pass cut by its deadline is not read again."""
     from server.code.domain.index.repos import derived_once, repo_for_namespace
     from server.code.store.index import CodeRepo
 
@@ -217,8 +218,9 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     if refused is None:  # a shut cell gate: nothing may be taken
         return NotifyResult(pending=0)
     expired = 0
+    walking = pg.enabled()
     walked_to: tuple[str, str, str, str] | None = None
-    if pg.enabled():
+    if walking:
         expired = await pg_repo.expire()
         watches = await pg_repo.pending(_walked_to, limit=limit, refused=refused)
         if len(watches) == limit:
@@ -239,20 +241,24 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
             cfg = repo_for_namespace(org, ns)
             if cfg is None:
                 unknown += len(rows)
+                if walking:
+                    _walked_to = pg_repo.key_of(rows[-1])
                 continue
             state = states.get((org, ns)) or {}
             for w in rows:
                 try:
                     coverage = await coverage_for(cfg, w.commit_sha, state)
-                    if not coverage.get("ready"):
-                        continue
-                    posted, _ = await deliver(w, coverage)
+                    if coverage.get("ready"):
+                        posted, _ = await deliver(w, coverage)
+                        delivered += 1
+                        emitted += int(posted)
                 except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
                     log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
-                    continue
-                delivered += 1
-                emitted += int(posted)
-    # Only now: a pass that failed before here reads the same page again.
+                # The page is in key order, so a pass cut at its deadline goes on
+                # from here next time.
+                if walking:
+                    _walked_to = pg_repo.key_of(w)
+    # Past the full page's last key, or after a short page back to the first.
     _walked_to = walked_to
     return NotifyResult(
         pending=len(watches),

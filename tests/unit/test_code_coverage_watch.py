@@ -552,6 +552,43 @@ async def test_under_postgres_a_pass_that_fails_reads_its_page_again(
 
 
 @pytest.mark.asyncio
+async def test_under_postgres_a_pass_cut_by_its_deadline_goes_on_from_the_cut(
+    fake: Fake,
+    pg_fake: PgWatches,
+    history: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page too slow for one pass: each pass checks one watch before its deadline
+    cancels it, and the next pass starts at the watch it was cut on, so every watch of
+    the page is reached though none is covered."""
+    _, shas = history
+    for sha in shas:
+        await pg_fake.watch(ORG, NS, sha, INBOX, "")
+    checked: list[str] = []
+    budget = 0
+
+    async def slow(cfg: Any, sha: str, state: Any) -> dict[str, Any]:
+        nonlocal budget
+        if not budget:
+            await asyncio.Event().wait()  # outlasts the pass's deadline
+        budget -= 1
+        checked.append(sha)
+        return {"ready": False}
+
+    monkeypatch.setattr(svc, "coverage_for", slow)
+    for _ in shas[:-1]:
+        budget = 1
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):  # how the supervisor cuts a pass
+                await svc.notify_once()
+    budget = 1
+    async with asyncio.timeout(5):
+        last = await svc.notify_once()
+
+    assert last.pending == 1 and checked == sorted(shas)
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_unwatch_deletes_the_row(
     fake: Fake, pg_fake: PgWatches, history: tuple[str, list[str]]
 ) -> None:
