@@ -363,6 +363,7 @@ async def test_a_head_whose_metadata_clickhouse_cannot_read_is_left_untitled(
 ) -> None:
     """Fails without the skip: the head's refusal mark is written every pass, since
     `title_refused` cannot read it back, and a model call made each time."""
+    head_titler["turns"] = _turns("u")
     head = _HEAD._replace(title="", metadata='{"score": NaN}')
     result = titler.ConversationTitlerResult()
     assert await titler._title_head(dict(_CANDIDATE), None, ("o", "n", "t"), head, result) is None

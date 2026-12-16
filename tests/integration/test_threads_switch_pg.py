@@ -435,8 +435,10 @@ async def test_a_restarted_walk_takes_clickhouses_newer_version(
     assert await pg_threads.copy_ended()  # ended: nothing restarts
     await pg.execute(
         "UPDATE loom.threads_backfill SET copied_through = NULL, walk_org = $1, "
-        "walk_namespace = 'n', walk_thread = 't'",
-        org,
+        "walk_namespace = $2, walk_thread = $3",
+        json.dumps(org),
+        json.dumps("n"),
+        json.dumps("t"),
     )
     await pg_threads.restart_walk()
     assert await pg.fetchval("SELECT walk_org FROM loom.threads_backfill") == ""
@@ -533,7 +535,9 @@ async def test_the_rebuild_writes_the_projected_heads_alone(stores: str, ch_clie
 async def test_before_the_copy_ends_the_rebuild_leaves_the_table_and_restarts_it(
     uncopied: str,
 ) -> None:
-    await pg.execute("INSERT INTO loom.threads_backfill (id, walk_org) VALUES (true, 'o')")
+    await pg.execute(
+        "INSERT INTO loom.threads_backfill (id, walk_org) VALUES (true, $1)", json.dumps("o")
+    )
     rebuilt = await thread_rebuild.rebuild(ch.get_client(), table="loom.no_such_table")
     assert rebuilt.rows is None
     row = await pg.fetchrow("SELECT copied_through, walk_org FROM loom.threads_backfill")

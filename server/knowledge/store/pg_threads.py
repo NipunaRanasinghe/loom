@@ -535,8 +535,8 @@ def holds_unstorable(row: dict[str, Any]) -> bool:
     return key_too_long(row["org"], row["namespace"], row["thread_id"], row["user_id"])
 
 
-# The walk's key, each part saved as JSON: JSON escapes the NUL or lone surrogate a
-# ClickHouse key may hold, which Postgres text cannot store. '' is the walk's start.
+# The walk's key, each part saved as JSON: JSON escapes the NUL a ClickHouse key may
+# hold, which Postgres text cannot store. '' is the walk's start.
 _WALK_COLUMNS = ("walk_org", "walk_namespace", "walk_thread")
 
 
