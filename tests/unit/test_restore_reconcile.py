@@ -93,15 +93,16 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`reconcile` copies the registry to its head if it must and rebuilds its mirror; no
-    Postgres or ClickHouse here."""
-    from server.core import mode_steps, pg_registry
+    """`reconcile` copies the namespace and repository registries to their heads if it
+    must and rebuilds their mirrors; no Postgres or ClickHouse here."""
+    from server.core import mode_steps, pg_code_repos, pg_registry
 
     async def nothing(*args: Any) -> int:
         return 0
 
     monkeypatch.setattr(mode_steps, "run_once", nothing)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", nothing)
 
 
 @pytest.fixture(autouse=True)
@@ -639,6 +640,7 @@ def test_refusals_not_copied_back_run_no_erasure(
         "mirror_latch",
         "list",
         "namespaces_mirror",
+        "code_repos_mirror",
         "source_cleanup",
         "source_requests",
         "refusals",
@@ -776,6 +778,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
     assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
         "  list: 1.000 s, rows: 3",
         "  namespaces_mirror: 0.000 s, rows: 0",
+        "  code_repos_mirror: 0.000 s, rows: 0",
         # No rows: one revision can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
@@ -810,6 +813,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "mirror_latch",
                 "list",
                 "namespaces_mirror",
+                "code_repos_mirror",
                 "source_cleanup",
                 "source_requests",
                 "refusals",
@@ -880,6 +884,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         "mirror_latch",
         "list",
         "namespaces_mirror",
+        "code_repos_mirror",
         "source_cleanup",
     ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
@@ -1039,6 +1044,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     assert [s["step"] for s in steps] == [
         "list",
         "namespaces_mirror",
+        "code_repos_mirror",
         "hold",
         "source_cleanup",
         "erasures",
@@ -2005,6 +2011,47 @@ def test_an_unread_code_registry_refuses_before_any_write(
     )
     assert rc == 2
     assert capsys.readouterr().err == f"loom reconcile: refused: {REGISTRY_UNREAD_MESSAGE}\n"
+
+
+def test_the_repository_registry_is_copied_before_its_read_and_rebuilt_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres restored to before the head's copy holds an empty registry head: the copy
+    runs again before the registry is read, and the mirror is rebuilt from the head after
+    the read, beside the namespace registry's."""
+    from server.boot import COPY_NAMESPACES
+    from server.code.app.index import repo_registry
+    from server.core import mode_steps, pg_code_repos
+    from server.memory.app import restore_reconcile
+
+    order: list[str] = []
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    async def run_once(name: str, step: Any) -> int:
+        order.append(name)
+        return 0
+
+    async def read(ch: Any = None) -> bool:
+        order.append("read")
+        return True
+
+    async def rebuild(ch: Any) -> int:
+        order.append("rebuild")
+        raise RuntimeError("stop after the rebuild")
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(mode_steps, "run_once", run_once)
+    monkeypatch.setattr(repo_registry, "read_registry", read)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", rebuild)
+    with pytest.raises(RuntimeError, match="stop after the rebuild"):
+        asyncio.run(
+            cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=[])
+        )
+    assert order == [pg_code_repos.STEP, "read", COPY_NAMESPACES, "rebuild"]
 
 
 def test_erasures_are_read_from_the_point_and_revisions_from_before_it(

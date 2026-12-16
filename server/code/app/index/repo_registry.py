@@ -445,11 +445,23 @@ async def upsert_access(
     including ones added by later migrations) with only those two fields, `created_by`
     and the stamps changed, so a member's add stays one. An operator entry with no
     active row gets an access row built from the repository as configured, which
-    `_with_registry` lets win over the entry."""
+    `_with_registry` lets win over the entry. Under the Postgres authority a current row is
+    changed in place, so a column written since `live_row` read it (a resealed token) stays."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
+    from server.core import pg, pg_code_repos
 
+    if current and pg.enabled():
+        changed = await pg_code_repos.change_access(
+            cfg.org,
+            cfg.namespace,
+            classification=classification,
+            join_policy=join_policy,
+            created_by=created_by,
+        )
+        if changed:
+            return
     repo = CodeRepo(ch)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     if current:

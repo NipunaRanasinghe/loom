@@ -57,7 +57,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota, pg, pg_registry, write_deadline
+from server.core import org_quota, pg, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -499,6 +499,7 @@ async def _require_repo_room(org: str) -> None:
         raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
 
 
+@pg_mirrors.waits_once
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -610,6 +611,7 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
+@pg_mirrors.waits_once
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
@@ -644,6 +646,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     return out
 
 
+@pg_mirrors.waits_once
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
     """A maintainer retires the branches of a repository their confirmation named, in one
     call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
@@ -930,6 +933,7 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
+@pg_mirrors.waits_once
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -1138,7 +1142,7 @@ async def _write_directory_access(
         await ch.insert("loom.namespaces", [{**row, **changes}])
 
 
-@pg_registry.landing()
+@pg_mirrors.waits_once
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
     on the namespace) sets its classification and join policy. The decision

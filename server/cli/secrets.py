@@ -61,7 +61,11 @@ PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
         "client_secret_sealed",
         "org_oidc_connections.client_secret",
     ),
+    # The ClickHouse table is the head's mirror there, without the column.
+    ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token"),
 )
+# The SEALED tables whose sealed column lives in Postgres alone under the Postgres authority.
+_PG_HEADS = frozenset({"loom.code_repos"})
 # not a setting: rows per transaction of a one-off operator command
 _PG_BATCH = 500
 # Each table's key, to name a row whose value opens with neither root.
@@ -176,11 +180,19 @@ async def reseal_all(
     value opens with neither (lost before this rotation: re-enter them). The
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
+    from server.core import mode_steps, pg, pg_code_repos
+
+    if pg.enabled():
+        # Until the boot copies the tokens into Postgres, ClickHouse holds them: a reseal
+        # that skipped them would leave the copied ones sealed under the previous root.
+        await mode_steps.require_passed(pg_code_repos.STEP)
     checked = await _check_previous(ch)
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
     for table, column, path, purpose, where in SEALED:
+        if table in _PG_HEADS and pg.enabled():
+            continue  # resealed in its Postgres head (`reseal_postgres`)
         registry = await _reseal_registry(table, column, purpose, dry_run=dry_run, ch=ch)
         if registry is not None:
             n, missing = registry

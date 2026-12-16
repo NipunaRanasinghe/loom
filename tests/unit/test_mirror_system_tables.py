@@ -63,9 +63,13 @@ SITES = {
 SKIP_SITES: set[str] = set()
 
 # The modules that read a mirror's ClickHouse rows as they stand, with no barrier: the boot
-# copy reads the table it copies to its head, and the held-bytes meter counts rows: a stale
-# row holds as many bytes as a fresh one.
-SOURCE_READERS = {"server/core/pg_registry.py", "server/insights/store/usage.py"}
+# copies read the tables they copy to their heads, and the held-bytes meter counts rows: a
+# stale row holds as many bytes as a fresh one.
+SOURCE_READERS = {
+    "server/core/pg_code_repos.py",
+    "server/core/pg_registry.py",
+    "server/insights/store/usage.py",
+}
 
 # The modules that declare scopes for their callers: the registry's `skipping` and
 # `patching`, whose sites the registry's census lists (tests/unit/test_moved_access_tables.py).

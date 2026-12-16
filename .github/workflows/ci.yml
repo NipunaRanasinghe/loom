@@ -1791,6 +1791,7 @@ jobs:
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_code_repos_head_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py

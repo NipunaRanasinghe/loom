@@ -944,3 +944,76 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
     # Another org's token learns nothing of this org's namespaces.
     with pytest.raises(PermissionError):
         await call(ORG, scoped("other-org"))
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monkeypatch) -> None:
+    """Both registries' writes only record their deliveries inside the op: the snapshot,
+    the classification note, the host's mirror and the maintainers' sync all run, and the
+    op answers PUBLICATION_PENDING (committed) once, outside its claims, while one of
+    them is owed; 200 once both have landed."""
+    from server.code.app import repo_admin as h
+    from server.code.app.index import maintainers
+    from server.core import pg, pg_lease, pg_mirrors
+    from server.identity.app import namespace_classification as nc
+
+    cfg = _cfg("code-weave", classification="standard", source="registry")
+    ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "standard"})
+    claims = MemoryClaims()
+    steps: list[str] = []
+    owed: set[int] = {5, 6}
+
+    async def change(org: str, ns: str, edit: Any, *, wait: bool = True) -> None:
+        assert grant_claims._account(ORG, ns)[0] in claims.held
+        steps.append("directory row")
+        await pg_mirrors.landed(org, [5])
+
+    async def upsert(c, *, classification, join_policy, created_by, current, ch=None):
+        steps.append("registry row")
+        await pg_mirrors.landed(ORG, [6])
+
+    async def refresh(*a, **k):
+        steps.append("refresh")
+        return []
+
+    async def sync(org: str, ns: str, **k: Any) -> None:
+        steps.append("sync")
+
+    async def live_row(c: Any, ch: Any = None) -> dict[str, Any]:
+        return {"org": ORG, "namespace": "code-weave", "active": True}
+
+    async def poll(sql: str, org: str, seqs: list[int]) -> int:
+        assert not claims.held  # outside every claim
+        steps.append("wait")
+        return len(owed & set(seqs))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", poll)
+    monkeypatch.setattr(pg_mirrors.settings, "pg_mirror_wait_s", 0.05)
+    monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    monkeypatch.setattr(h.pg_registry, "change", change)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "live_row", live_row)
+    monkeypatch.setattr(maintainers, "sync_quietly", sync)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "note_restricted", lambda org, ns: steps.append("noted"))
+    monkeypatch.setattr(h, "restrict_entry", lambda c: steps.append("host mirror"))
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace="code-weave",
+        classification="restricted",
+        join_policy="approval",
+        confirm="",
+    )
+    with pytest.raises(pg_lease.PublicationPending):
+        await h.handle_code_repo_set_access(inp)
+    done = ["refresh", "directory row", "registry row", "refresh", "noted", "host mirror", "sync"]
+    assert steps[: len(done)] == done and set(steps[len(done) :]) == {"wait"}
+    owed.clear()
+    steps.clear()
+    out = await h.handle_code_repo_set_access(inp)
+    assert out.classification == "restricted" and steps[-1] == "wait"

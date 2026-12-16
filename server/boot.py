@@ -500,6 +500,18 @@ def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
     return pg_registry.copy_step(ch)
 
 
+# The repository registry's rows into its Postgres head, and its ClickHouse table rebuilt
+# as the head's mirror without the sealed fetch tokens (`server.core.pg_code_repos`).
+COPY_CODE_REPOS = "head_copied:code_repos"
+
+
+def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga has a step on the registry."""
+    from server.core import pg_code_repos
+
+    return pg_code_repos.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -512,6 +524,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
     COPY_NAMESPACES: _copy_namespaces,
+    COPY_CODE_REPOS: _copy_code_repos,
 }
 
 
