@@ -2681,6 +2681,12 @@ class _SharedCH:
             return [{"memory_key": k, "version": self.projected[k]} for k in keys]
         if "system.parts" in sql:
             return [] if params["after"] else [{"partition_id": "p1"}, {"partition_id": "p2"}]
+        if "system.columns" in sql:
+            return [
+                {"name": name, "type": "String", "default_kind": kind}
+                | {"default_expression": "", "compression_codec": ""}
+                for name, kind in (("org", ""), ("memory_key", ""), ("digest", "MATERIALIZED"))
+            ]
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
@@ -2706,20 +2712,21 @@ class _SharedCH:
 
 @pytest.fixture
 def shared_heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The heads of ("o", "ns") a case sets (`heads`), and the keys whose jobs the step
-    enqueued (`enqueued`), each enqueue in a transaction of its own."""
+    """The heads of ("o", "ns") a case sets (`heads`, the version-only ones also in
+    `version_only`), and the keys whose jobs the step enqueued (`enqueued`), each enqueue in
+    a transaction of its own."""
     from server.core import pg
     from server.memory.store import pg_shared
 
-    state: dict[str, Any] = {"heads": {}, "enqueued": [], "order": []}
+    state: dict[str, Any] = {"heads": {}, "version_only": set(), "enqueued": [], "order": []}
 
     async def head_namespaces() -> set[tuple[str, str]]:
         state["order"].append("heads read")
         return {("o", "ns")} if state["heads"] else set()
 
-    async def head_page(org: str, ns: str, after: str, limit: int) -> list[tuple[str, int]]:
+    async def head_page(org: str, ns: str, after: str, limit: int) -> list[pg_shared.Head]:
         keys = sorted(k for k in state["heads"] if k > after)[:limit]
-        return [(k, state["heads"][k]) for k in keys]
+        return [pg_shared.Head(k, state["heads"][k], k in state["version_only"]) for k in keys]
 
     async def enqueue_head_jobs(conn: Any, org: str, keys: list[tuple[str, str]]) -> int:
         assert conn == "conn"
@@ -2756,8 +2763,7 @@ def test_a_head_clickhouse_lacks_is_republished_and_a_headless_copy_deleted(
     assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
     for _, params in deletes:
         assert (params["above_keys"], params["above_versions"]) == (["a"], [5])
-        assert (params["below_keys"], params["below_versions"]) == (["c"], [2])
-        assert params["keys"] == ["a", "c"]
+        assert params["gone"] == ["c"]
 
 
 def test_after_a_postgres_restore_rows_above_the_head_are_deleted_and_it_republished(
@@ -2768,11 +2774,7 @@ def test_after_a_postgres_restore_rows_above_the_head_are_deleted_and_it_republi
     _follow(ch, "postgres")
     assert shared_heads["enqueued"] == [[("ns", "a")]]
     (_, params), _ = ch.deletes()
-    assert (params["above_keys"], params["above_versions"], params["below_keys"]) == (
-        ["a"],
-        [5],
-        [],
-    )
+    assert (params["above_keys"], params["above_versions"], params["gone"]) == (["a"], [5], [])
     # A Postgres restore leaves loom.shared's layout alone.
     assert not any("system.tables" in sql for sql, _ in ch.sent)
 
@@ -2786,8 +2788,45 @@ def test_a_page_of_many_differing_keys_sends_one_delete_a_table(
     assert _follow(ch, page=1000) == (1000, 2)
     deletes = ch.deletes()
     assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
-    assert all(len(p["above_keys"]) == 1000 and p["below_keys"] == [] for _, p in deletes)
+    assert all(len(p["above_keys"]) == 1000 and p["gone"] == [] for _, p in deletes)
     assert [len(keys) for keys in shared_heads["enqueued"]] == [1000]
+
+
+def test_a_page_of_long_keys_deletes_in_statements_each_within_one_bound_field(
+    shared_heads: dict[str, Any],
+) -> None:
+    """ClickHouse refuses a bound field past `http_max_field_value_size`: a page whose keys
+    do not fit one is cut, each key in one statement a table, with its version."""
+    from clickhouse_connect.driver.binding import format_bind_value
+
+    from server.core.ch_params import FIELD_BYTES
+
+    keys = [f"k{i:04}-" + "x" * 200 for i in range(1000)]
+    shared_heads["heads"] = dict.fromkeys(keys[:500], 7)
+    ch = _SharedCH(dict.fromkeys(keys, 6))
+    enqueued, deleted = _follow(ch, page=1000)
+    assert enqueued == 500 and deleted == len(ch.deletes())
+    shared = [p for table, p in ch.deletes() if table == "loom.shared"]
+    assert len(shared) > 1
+    assert sorted(k for p in shared for k in p["above_keys"]) == keys[:500]
+    assert sorted(k for p in shared for k in p["gone"]) == keys[500:]
+    for p in shared:
+        assert p["above_versions"] == [7] * len(p["above_keys"])
+        for values in (p["gone"], p["above_keys"], p["above_versions"]):
+            assert len(format_bind_value(values).encode()) <= FIELD_BYTES
+
+
+def test_a_version_only_head_with_no_projection_row_matches_it(
+    shared_heads: dict[str, Any],
+) -> None:
+    """A no-publish demote leaves no loom.shared row: its head is not published again on
+    every run. A projection row below it still is, so the job deletes it."""
+    shared_heads["heads"] = {"demoted": 9, "below": 9}
+    shared_heads["version_only"] = {"demoted", "below"}
+    ch = _SharedCH({"below": 8})
+    enqueued, _ = _follow(ch)
+    assert enqueued == 1 and shared_heads["enqueued"] == [[("ns", "below")]]
+    assert all(p["above_keys"] == ["below"] and p["gone"] == [] for _, p in ch.deletes())
 
 
 def test_a_page_with_nothing_to_delete_sends_no_delete(shared_heads: dict[str, Any]) -> None:
@@ -2806,7 +2845,7 @@ def test_pages_end_where_the_first_full_read_ends(shared_heads: dict[str, Any]) 
     _follow(ch, page=2)
     # `c` has no head, `b` no projection; `d` is current on both sides.
     assert shared_heads["enqueued"] == [[("ns", "b")]]
-    pages = [(p["above_keys"], p["below_keys"]) for t, p in ch.deletes() if t == "loom.shared"]
+    pages = [(p["above_keys"], p["gone"]) for t, p in ch.deletes() if t == "loom.shared"]
     assert pages == [(["b"], []), ([], ["c"])]
 
 
@@ -2819,8 +2858,13 @@ def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
     statements = [sql for sql, _ in ch.sent]
     create = next(sql for sql in statements if sql.startswith("CREATE TABLE loom.shared_rebuild"))
     assert "PARTITION BY" not in create
-    copies = [p for sql, p in ch.sent if sql.startswith("INSERT INTO loom.shared_rebuild")]
-    assert copies == [{"ids": ["p1", "p2"]}]
+    copies = [(sql, p) for sql, p in ch.sent if sql.startswith("INSERT INTO loom.shared_rebuild")]
+    assert [p for _, p in copies] == [{"ids": ["p1", "p2"]}]
+    # Every column an insert may name, by name: a materialized one is computed again.
+    assert all(
+        sql.startswith("INSERT INTO loom.shared_rebuild (`org`, `memory_key`) SELECT")
+        for sql, _ in copies
+    )
     exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
     first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
     assert exchange < first_read
@@ -2887,8 +2931,8 @@ def test_allow_live_is_refused_once_the_shared_heads_are_followed(
     assert "--allow-live" in why and "shared copies" in why
 
 
-def test_the_holds_re_arm_no_shared_head() -> None:
-    """No shared commit is a memory revision: `hold` and `publish_held` reach none."""
+def test_the_hold_functions_name_no_shared_table() -> None:
+    """No shared commit is a memory revision, so the holds' functions never name one."""
     import inspect
 
     for fn in (pg_memory.hold_for_republish, pg_memory.release_held, pg_memory.claim_due):
@@ -2896,7 +2940,7 @@ def test_the_holds_re_arm_no_shared_head() -> None:
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_restore_delete_takes_rows_above_a_head_and_at_or_below_a_headless_read() -> None:
+def test_the_restore_delete_takes_rows_above_a_head_and_every_row_of_a_headless_key() -> None:
     from server.memory.store import pg_shared
 
     rows = [("a", 4), ("a", 5), ("a", 6), ("c", 2), ("c", 3), ("d", 1), ("e", 9)]
@@ -2908,19 +2952,22 @@ def test_the_restore_delete_takes_rows_above_a_head_and_at_or_below_a_headless_r
         "INSERT INTO loom.shared (org, namespace, memory_key, version) "
         f"SETTINGS optimize_on_insert = 0 VALUES {', '.join(values)}",
     ]
-    params = {
-        "org": "o",
-        "ns": "ns",
-        "keys": ["a", "c"],
-        "above_keys": ["a"],
-        "above_versions": [5],
-        "below_keys": ["c"],
-        "below_versions": [2],
-    }
+    params = {"org": "o", "ns": "ns", "gone": ["c"], "above_keys": ["a"], "above_versions": [5]}
     found = clickhouse_local.run(
         setup,
-        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._ABOVE_OR_BELOW} "
+        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._OFF_HEADS} "
         "ORDER BY memory_key, version",
         params,
     )
-    assert [(r["memory_key"], int(r["version"])) for r in found] == [("a", 6), ("c", 2)]
+    # A headless key's rows above the version read go too: the embedding worker writes a
+    # repaired vector one version above the stub it repairs.
+    assert [(r["memory_key"], int(r["version"])) for r in found] == [("a", 6), ("c", 2), ("c", 3)]
+    # With one arm empty, as a page with nothing above its heads binds it.
+    params = {"org": "o", "ns": "ns", "gone": ["c"], "above_keys": [], "above_versions": []}
+    found = clickhouse_local.run(
+        setup,
+        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._OFF_HEADS} "
+        "ORDER BY memory_key, version",
+        params,
+    )
+    assert [(r["memory_key"], int(r["version"])) for r in found] == [("c", 2), ("c", 3)]

@@ -707,7 +707,8 @@ and a token of its own per term, for the histories the Postgres primary keeps: u
 synchronous durability with an HA manager that keeps the synchronous set. A failover that
 loses an acknowledged take loses the token it drew too, so the next take can draw the same
 token and the fenced writes of both terms land; `loom reconcile --restored postgres
---allow-live` lets two holders overlap, the old one's fenced writes matching nothing
+--allow-live`, which runs only until the first boot has copied the shared copies into
+Postgres, lets two holders overlap, the old one's fenced writes matching nothing
 ([background workers](failure-and-recovery.md#background-workers)). The KeeperMap
 `task_leases` becomes columns of the row it guards, and `agent_run_claims` the Postgres
 `run_claims` until `agent_runs` moves and its key becomes the claim ([merges and

@@ -3,9 +3,10 @@ own (LOOM_PG_DSN): an erasure page removes a namespace's heads and a user's, the
 with them, scrubs every pending version of those heads out of its `shared.publish` job and
 lists them for the ClickHouse steps; the user's jobs fence cancels a pending version of a
 key that moved on to another user; the residue census counts heads by namespace and by
-user; a redaction scrubs the head holding the redacted version's copy and queues a job of
-every head the key's entry names, and its scrub of the memory empties a pending copy
-(server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
+user; a user page takes a summary its memories fed with the summary's shared copies; a
+redaction scrubs the head holding the redacted version's copy, a sealed one too, and queues
+a job of every head the key's entry names, and its scrub of the memory empties a pending
+copy (server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import pytest
 
 from server.core import jobs, pg
 from server.erasure.store import mutations, pg_ledger, steps_pg
+from server.memory.domain.content_keys import SEALED, seal_row
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_shared
 from server.memory.store.shared import SHARED_PERSISTED_COLS
@@ -77,11 +79,21 @@ async def _head(
     sources: Mapping[str, UUID | None],
     *,
     sha: str = "sha",
+    content_key: bytes | None = None,
     **over: Any,
 ) -> UUID:
-    """A head and its sources as a promote commits them; its memory id."""
+    """A head and its sources as a promote commits them, its row sealed under
+    `content_key` when one is given; its memory id."""
     mid = uuid4()
     row = pg_shared.encode_row(_row(ns, key, version, list(sources), **over))
+    if content_key is not None:
+        row = seal_row(row, content_key)
+        await pg.execute(
+            "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', $1, $2, $3)",
+            ns,
+            mid,
+            content_key,
+        )
     await pg.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) "
@@ -235,6 +247,55 @@ async def test_the_users_jobs_fence_cancels_a_pending_version_of_a_key_that_move
     assert await _keys("loom.shared_current") == [("n", "k")]
 
 
+async def _memory(ns: str, user: str, key: str, memory_id: UUID, seq: int, **row: Any) -> str:
+    """A memory head of `user`; its `promoted_from` entry."""
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ('o', $1, 'agent', $2, '-', $3, $4, 1, $5, '', $6)",
+        ns,
+        user,
+        key,
+        memory_id,
+        seq,
+        {"memory_key": key, "tombstoned_at": None, **row},
+    )
+    return _entry(user, key, ns)
+
+
+async def test_a_user_page_takes_a_summary_its_memories_fed_with_the_summarys_copies(
+    dsn: str,
+) -> None:
+    """Alice's memory fed a consolidated summary under another identity, and a shared head
+    is that summary's copy: the page removes the summary and the copy together, scrubs the
+    copy's pending job, and lists the head and the summary's entry for the ClickHouse
+    steps. No source of the copy names alice: only the summary reaches it."""
+    summary_id = uuid4()
+    await _memory("n", "alice", "k", uuid4(), 1)
+    summary = await _memory("n", "digest", "summary", summary_id, 2, tags=["consolidated", "src:k"])
+    copy = await _head("n", "copy", 2, {summary: summary_id})
+    await _head("n", "other", 1, {_entry("bob"): uuid4()})
+    pending = await _job("n", copy, _row("n", "copy", 2, [summary]), {summary: summary_id})
+    saga = uuid4()
+    await pg_ledger.record(
+        {
+            "org": "o",
+            "id": saga,
+            "scope_type": "user_id",
+            "scope_value": "alice",
+            "requested_at": datetime.now(UTC),
+        }
+    )
+    with mutations.saga_scope(str(saga)):
+        # Alice's head, the summary and its copy.
+        assert await steps_pg.delete_pg_memory_by_user("o", "alice") == 3
+
+    assert await _keys("loom.shared_current") == [("n", "other")]
+    assert await _keys("loom.memory_current") == []
+    assert await _sendable(pending) is None
+    assert await pg_ledger.shared_erased("o", str(saga)) == ([("n", "copy", 2)], [summary])
+
+
 async def test_the_copies_of_a_summary_are_found_by_its_entry(dsn: str) -> None:
     summary = (_entry("digest", "summary"), uuid4())
     copy = await _head("n", "copy", 1, {summary[0]: summary[1]})
@@ -274,10 +335,31 @@ async def test_a_redaction_scrubs_the_copy_of_the_version_and_republishes_every_
     assert sent[str(later)].vector is not None and sent[str(later)].vector["embedding"] == []
 
 
+async def test_a_redaction_scrubs_a_sealed_copy_and_republishes_it_scrubbed(dsn: str) -> None:
+    entry, source = _entry("alice"), uuid4()
+    copy = await _head("n", "copy", 3, {entry: source}, sha="redacted-sha", content_key=b"k" * 32)
+    async with pg.transaction() as conn:
+        assert await pg_shared.redact(conn, "o", entry, "redacted-sha", REDACTED_VALUE) == 1
+    stored = await pg.fetchval("SELECT row FROM loom.shared_current WHERE memory_id = $1", copy)
+    assert SEALED not in stored and "value_len" not in stored
+    assert stored["value"] == REDACTED_VALUE
+    (queued,) = await pg.fetch(
+        "SELECT id FROM loom.jobs WHERE org = 'o' AND kind = $1", pg_shared.KIND
+    )
+    sent = await _sendable(queued["id"])
+    assert sent is not None and sent.row["value"] == REDACTED_VALUE
+
+
 async def test_the_restore_walk_reads_heads_in_key_order_with_their_versions(dsn: str) -> None:
     for key, version in (("b", 2), ("a", 1), ("B", 5), ("c", 3)):
         await _head("n", key, version, {_entry("alice", key): None})
-    assert await pg_shared.head_page("o", "n", "", 3) == [("B", 5), ("a", 1), ("b", 2)]
-    assert await pg_shared.head_page("o", "n", "b", 3) == [("c", 3)]
+    # A no-publish demote's head: a tombstone that names no source.
+    await _head("n", "d", 4, {}, tombstoned_at=PROMOTED, value="")
+    assert await pg_shared.head_page("o", "n", "", 3) == [
+        ("B", 5, False),
+        ("a", 1, False),
+        ("b", 2, False),
+    ]
+    assert await pg_shared.head_page("o", "n", "b", 3) == [("c", 3, False), ("d", 4, True)]
     versions = await pg_shared.head_versions([("o", "n", "a"), ("o", "n", "missing")])
     assert versions == {("o", "n", "a"): 1}

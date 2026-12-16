@@ -448,7 +448,6 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_shared.py": {
         ("_delete_counted", "DELETE FROM", "{table}"): 1,
         ("unpartition_start", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
-        ("unpartition_page", "INSERT INTO", "loom.{TWIN}"): 1,
         ("unpartition_finish", "DROP TABLE", "loom.{TWIN}"): 1,
         ("unpartition", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
     },

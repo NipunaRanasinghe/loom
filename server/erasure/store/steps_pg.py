@@ -439,7 +439,10 @@ async def _with_dependents(
     entries_of = {(d["namespace"], d["memory_id"]): list(d["entries"]) for d in found}
     # A summary leaves with its shared copies, in one page: they count toward it.
     copies_of = await _summary_copies(conn, org, entries_of)
-    counted = [(p, int(d["n"]) + len(copies_of[p])) for p, d in zip(entries_of, found, strict=True)]
+    counted = []
+    for d in found:
+        summary = (d["namespace"], d["memory_id"])
+        counted.append((summary, int(d["n"]) + len(copies_of[summary])))
     counts = dict(candidates)
     dependents, cut = _page(counted, [(p, counts[p]) for p in cut], limit)
     copies = [c for d in dependents for c in copies_of[d]]
@@ -494,19 +497,17 @@ def _page_where(alias: str) -> str:
     )
 
 
-# A scope's shared heads as (namespace, memory_id): by a user scope's sources ($2 the user)
-# or a namespace scope's namespaces ($2).
-_SHARED_HEADS = {
-    False: (
-        "SELECT DISTINCT c.namespace, c.memory_id FROM loom.shared_sources s "
-        "JOIN loom.shared_current c USING (org, namespace, memory_key) "
-        "WHERE s.org = $1 AND s.user_id = $2 LIMIT $3"
-    ),
-    True: (
-        "SELECT namespace, memory_id FROM loom.shared_current "
-        "WHERE org = $1 AND namespace = ANY($2::text[]) LIMIT $3"
-    ),
-}
+# A scope's shared heads as (namespace, memory_id): those a source of the user ($2) names,
+# or those of the namespaces ($2).
+_USER_SHARED_HEADS = (
+    "SELECT DISTINCT c.namespace, c.memory_id FROM loom.shared_sources s "
+    "JOIN loom.shared_current c USING (org, namespace, memory_key) "
+    "WHERE s.org = $1 AND s.user_id = $2 LIMIT $3"
+)
+_NAMESPACE_SHARED_HEADS = (
+    "SELECT namespace, memory_id FROM loom.shared_current "
+    "WHERE org = $1 AND namespace = ANY($2::text[]) LIMIT $3"
+)
 
 
 async def _candidates(
@@ -553,7 +554,8 @@ async def _candidates(
         pairs += list(dict.fromkeys((f["namespace"], f["memory_id"]) for f in found))
     if read_all:
         # Then the shared heads: a namespace's own, or those a source of the user names.
-        found = await conn.fetch(_SHARED_HEADS[user_id is None], org, *scope_args, limit)
+        heads_sql = _NAMESPACE_SHARED_HEADS if user_id is None else _USER_SHARED_HEADS
+        found = await conn.fetch(heads_sql, org, *scope_args, limit)
         read_all = len(found) < limit
         pairs += [(f["namespace"], f["memory_id"]) for f in found]
     counts = await conn.fetch(

@@ -1,17 +1,19 @@
 """A user erasure's ClickHouse steps over the shared copies under the Postgres authority
 (server/erasure/store/steps_memory.py): beside the copies `promoted_from` names, they delete
 what the saga's Postgres pages listed in `erasure_ledger.shared_erased` — each removed
-head's rows and vectors at or below its version, its history at exactly that version, and
-every row holding a listed summary's entry — and under ClickHouse alone they send what
-they always did. The Postgres pages run in tests/integration/test_shared_heads_pg.py."""
+head's rows and vectors at or below its version, and every row and history row holding a
+listed summary's entry — and under ClickHouse alone they send what they always did. The
+Postgres pages run in tests/integration/test_shared_heads_pg.py."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import pg
+from server.core.ch_params import FIELD_BYTES
 from server.erasure.store import mutations, pg_ledger, steps_memory
 from server.erasure.store.scope_reads import SummaryRows
 
@@ -82,17 +84,40 @@ async def test_the_copies_step_deletes_each_listed_head_at_or_below_its_version(
     assert by_source and all(p["sources"] == sorted([SUMMARY, LISTED_SUMMARY]) for p in by_source)
 
 
-async def test_the_history_step_deletes_exactly_the_listed_versions(
+async def test_the_history_step_reaches_the_listed_heads_through_their_entries(
     deleted: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A listed head was reached through a source of the user or a listed summary's entry,
+    so its history row holds one: the step's `promoted_from` match takes it, and the key's
+    history from other sources stays."""
     _postgres(monkeypatch)
     await steps_memory.delete_shared_versions_by_user("o", "alice", ch=_CH())
-    history = _listed(deleted, "loom.shared_versions")
-    assert all("version = transform(" in s for s, _ in history)
-    assert [(p["ns"], p["keys"], p["versions"]) for _, p in history] == [
-        ("m", ["x"], [2]),
-        ("n", ["j", "k"], [3, 5]),
-    ]
+    assert _listed(deleted, "loom.shared_versions") == []
+    history = [p for t, _, p in deleted if t == "loom.shared_versions"]
+    assert history and all(p["sources"] == sorted([SUMMARY, LISTED_SUMMARY]) for p in history)
+
+
+async def test_many_long_listed_keys_go_in_statements_each_within_one_bound_field(
+    deleted: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse refuses a bound field past `http_max_field_value_size`: thousands of long
+    keys of one namespace go in several statements, each key once, with its version."""
+    removed = [("n", f"key-{i:05}-" + "x" * 30, i) for i in range(4000)]
+
+    async def shared_erased(org: str, erasure_id: str) -> tuple[list[Any], list[str]]:
+        return removed, []
+
+    _postgres(monkeypatch)
+    monkeypatch.setattr(pg_ledger, "shared_erased", shared_erased)
+    await steps_memory.delete_shared_by_user("o", "alice", ch=_CH())
+    shared = [p for _, p in _listed(deleted, "loom.shared")]
+    assert len(shared) > 1
+    for p in shared:
+        for values in (p["keys"], p["versions"]):
+            assert len(format_bind_value(values).encode()) <= FIELD_BYTES
+    pins = {k: v for p in shared for k, v in zip(p["keys"], p["versions"], strict=True)}
+    assert pins == {k: v for _, k, v in removed}
+    assert sum(len(p["keys"]) for p in shared) == len(removed)
 
 
 async def test_a_re_verify_bounded_in_time_deletes_no_listed_key(

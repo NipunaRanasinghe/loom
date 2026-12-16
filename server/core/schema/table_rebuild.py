@@ -37,7 +37,7 @@ import json
 import re
 import signal
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -214,30 +214,41 @@ def row_count(ch: Any, table: str) -> int:
     return int(ch.query(f"SELECT count() FROM loom.{table}", settings=CONSISTENT).result_rows[0][0])
 
 
+# A table's columns as `columns` returns them, by name in position order.
+COLUMNS_SQL = (
+    "SELECT name, type, default_kind, default_expression, compression_codec "
+    "FROM system.columns WHERE database = currentDatabase() AND table = {t:String} "
+    "ORDER BY position"
+)
+
+
 def columns(ch: Any, table: str) -> dict[str, tuple[Any, ...]]:
     """name -> (type, default kind, default expression, codec). Order is left
     out: a column added by ALTER sits last on an old deployment and in place on
     a fresh one, and every reader and writer names its columns."""
-    rows = ch.query(
-        "SELECT name, type, default_kind, default_expression, compression_codec "
-        "FROM system.columns WHERE database = currentDatabase() AND table = {t:String} "
-        "ORDER BY position",
-        parameters={"t": table},
-    ).result_rows
+    rows = ch.query(COLUMNS_SQL, parameters={"t": table}).result_rows
     return {str(r[0]): tuple(r[1:]) for r in rows}
 
 
+def insertable(cols: Mapping[str, tuple[Any, ...]]) -> list[str]:
+    """The columns of `cols` (as `columns` returns them) an INSERT may name: every one
+    but MATERIALIZED and ALIAS, which the server computes and refuses to be given."""
+    return [n for n, c in cols.items() if c[1:2] not in (("MATERIALIZED",), ("ALIAS",))]
+
+
 def insertable_columns(ch: Any, table: str) -> list[str]:
-    """The columns an INSERT may name: every one but MATERIALIZED and ALIAS,
-    which the server computes and refuses to be given."""
-    return [
-        n for n, c in columns(ch, table).items() if c[1:2] not in (("MATERIALIZED",), ("ALIAS",))
-    ]
+    return insertable(columns(ch, table))
 
 
 def same_columns(ch: Any, table: str, twin: str) -> None:
     """Raise unless `twin` has exactly the columns of `table`."""
-    have, want = columns(ch, table), columns(ch, twin)
+    require_same(table, columns(ch, table), columns(ch, twin))
+
+
+def require_same(
+    table: str, have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
+) -> None:
+    """Raise unless the twin's columns `want` are exactly `table`'s, `have`."""
     if have != want:
         diff = sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
         raise RuntimeError(

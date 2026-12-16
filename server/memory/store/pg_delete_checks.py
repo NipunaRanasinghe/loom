@@ -70,12 +70,6 @@ FOR KEY SHARE
 # Seconds since the first job `sweep_finished` deletes from its cursor became deletable: at
 # its finish, or once the insert bound ($1) has passed since its last run's lease ended,
 # whichever is later (`jobs.QUIET`).
-_FINISHED_AGE = (
-    "SELECT greatest(extract(epoch FROM now() - greatest(finished_at, "
-    "lease_until + make_interval(secs => $1))), 0) FROM loom.jobs "
-    "WHERE kind = 'delete_version_check' AND finished_at >= coalesce($2::timestamptz, "
-    "'-infinity') ORDER BY finished_at LIMIT 1"
-)
 _EXPIRED_AGE = (
     "SELECT greatest(extract(epoch FROM now() - created_at) - $1::float8, 0) FROM loom.jobs "
     "WHERE kind = 'delete_version_check' AND created_at >= coalesce($2::timestamptz, "
@@ -179,7 +173,7 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
 async def finished_age(after: datetime | None = None) -> float:
     """Seconds since the first check `sweep_finished` deletes from `after` became deletable;
     0 for none."""
-    return float(await pg.fetchval(_FINISHED_AGE, pg.insert_bound_s(), after) or 0)
+    return await jobs.finished_age(KIND, after)
 
 
 async def expired_age(after: datetime | None = None) -> float:

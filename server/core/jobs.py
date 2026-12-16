@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
@@ -167,6 +168,35 @@ WITH job AS (
 )
 SELECT id FROM job
 """
+# `_INSERT` of many jobs, each row with its own org, in one statement: a row the dedup
+# index takes in place of its own gets no index rows, as `_INSERT` gives it none.
+_INSERT_ALL = """
+WITH job AS (
+    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, dedup_key, payload,
+        lease_until)
+    SELECT s.org, s.id, s.kind, s.namespace, s.fair_key, s.dedup_key, s.payload::jsonb,
+        now() + make_interval(secs => s.delay_s)
+    FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[],
+        $7::text[], $8::float8[])
+        AS s(org, id, kind, namespace, fair_key, dedup_key, payload, delay_s)
+    ON CONFLICT (org, kind, dedup_key)
+        WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
+    DO UPDATE SET updated_at = clock_timestamp()
+    RETURNING j.id
+), users AS (
+    INSERT INTO loom.job_users (org, user_id, job_id)
+    SELECT u.org, u.user_id, u.job_id
+    FROM unnest($9::text[], $10::text[], $11::uuid[]) AS u(org, user_id, job_id)
+    WHERE u.job_id IN (SELECT id FROM job)
+), memories AS (
+    INSERT INTO loom.job_memories (org, namespace, memory_id, job_id, user_id)
+    SELECT m.org, m.ns, m.id, m.job_id, m.user_id
+    FROM unnest($12::text[], $13::text[], $14::text[], $15::uuid[], $16::uuid[])
+        AS m(org, ns, user_id, id, job_id)
+    WHERE m.job_id IN (SELECT id FROM job)
+)
+SELECT count(*) FROM job
+"""
 _HELD = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 _RENEW = (
     "UPDATE loom.jobs j SET lease_until = clock_timestamp() + make_interval(secs => $4), "
@@ -239,6 +269,14 @@ _LEFT_S = (
 QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
 # The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
 # term, its last two arguments.
+# Seconds since the first finished job of a kind ($1) from $3 on became deletable by its
+# sweep, with $2 the insert bound.
+_FINISHED_AGE = (
+    "SELECT greatest(extract(epoch FROM now() - greatest(finished_at, "
+    "lease_until + make_interval(secs => $2))), 0) FROM loom.jobs "
+    "WHERE kind = $1 AND finished_at >= coalesce($3::timestamptz, '-infinity') "
+    "ORDER BY finished_at LIMIT 1"
+)
 _SWEEP_FINISHED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
@@ -555,18 +593,36 @@ class Spec:
 
 
 async def enqueue_all(specs: Sequence[Spec], *, conn: Any) -> None:
-    """Each job of `specs`, in `conn`'s transaction: the commit that causes them."""
+    """Each job of `specs`, in `conn`'s transaction (the commit that causes them), in one
+    statement. Of specs that share a dedup key the first is enqueued, as `enqueue` one at a
+    time would leave it."""
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[tuple[Any, ...]] = []
+    users: list[tuple[Any, ...]] = []
+    memories: list[tuple[Any, ...]] = []
     for s in specs:
-        await enqueue(
-            s.org,
-            s.kind,
-            s.payload,
-            namespace=s.namespace,
-            dedup_key=s.dedup_key,
-            fair_key=s.fair_key,
-            delay_s=s.delay_s,
-            conn=conn,
+        if s.dedup_key is not None:
+            if (s.org, s.kind, s.dedup_key) in seen:
+                continue
+            seen.add((s.org, s.kind, s.dedup_key))
+        job_id = uuid4()
+        index = _indexed(s.payload)
+        payload = json.dumps(index.payload)
+        rows.append(
+            (s.org, job_id, s.kind, s.namespace, s.fair_key, s.dedup_key, payload, float(s.delay_s))
         )
+        users += [(s.org, user, job_id) for user in index.users]
+        named = zip(index.memory_namespaces, index.memory_users, index.memory_ids, strict=True)
+        memories += [(s.org, ns, user, mid, job_id) for ns, user, mid in named]
+    if rows:
+        await conn.execute(
+            _INSERT_ALL, *_columns(rows, 8), *_columns(users, 3), *_columns(memories, 5)
+        )
+
+
+def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
+    """`rows` as `width` column lists, for `unnest`."""
+    return [list(column) for column in zip(*rows, strict=True)] if rows else [[]] * width
 
 
 async def claim(
@@ -818,6 +874,12 @@ async def sweep(
     args = (kind, pg.insert_bound_s(), list(states), float(keep_s), int(limit), after)
     row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
+
+
+async def finished_age(kind: str, after: datetime | None = None) -> float:
+    """Seconds since the first job of `kind` that `sweep(kind, 0, ...)` deletes from `after`
+    became deletable; 0 for none."""
+    return float(await pg.fetchval(_FINISHED_AGE, kind, pg.insert_bound_s(), after) or 0)
 
 
 async def sweep_enqueued(

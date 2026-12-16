@@ -13,7 +13,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
@@ -97,7 +96,15 @@ class _Postgres:
         yield _Conn(self)
 
     def jobs(self) -> list[tuple[Any, ...]]:
-        return [args for t in self.committed for sql, args in t if sql == jobs._INSERT]
+        """Each job enqueued, as (org, id, kind, namespace, fair_key, dedup_key, payload,
+        delay_s): the rows of `jobs._INSERT_ALL`'s first eight arrays."""
+        return [
+            job
+            for t in self.committed
+            for sql, args in t
+            if sql == jobs._INSERT_ALL
+            for job in zip(*args[:8], strict=True)
+        ]
 
 
 class _Conn:
@@ -110,14 +117,11 @@ class _Conn:
         self.statements.append((sql, args))
         return sorted(k for k in set(zip(*args, strict=True)) if k in self.db.heads)
 
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert sql == jobs._INSERT
-        self.statements.append((sql, args))
-        return uuid4()
-
-    # The step's record, on the boot's own session.
+    # The page's jobs, and the step's record on the boot's own session.
     async def execute(self, sql: str, *args: Any) -> None:
-        if sql == mode_steps._PASS:
+        if sql == jobs._INSERT_ALL:
+            self.statements.append((sql, args))
+        elif sql == mode_steps._PASS:
             self.db.passed = True
         else:
             assert sql == mode_steps._LOCK, "the step records no cursor"
@@ -180,12 +184,13 @@ async def test_the_boot_carries_each_owed_check_with_a_head_and_a_second_boot_re
     assert len(db.committed) == 3
     for statements in db.committed:
         assert statements[0][0] == pg_delete_checks._HEADS
-        assert {sql for sql, _ in statements[1:]} <= {jobs._INSERT}
+        # The page's jobs in one statement.
+        assert len(statements) <= 2 and {sql for sql, _ in statements[1:]} <= {jobs._INSERT_ALL}
     carried = [c for c in owed if c["memory_key"] != "k4"]
-    assert sorted(args[6] for args in db.jobs()) == sorted(
+    assert sorted(job[5] for job in db.jobs()) == sorted(
         pg_delete_checks.dedup_key(c) for c in carried
     )
-    assert {args[8] for args in db.jobs()} == {0.0}  # due now
+    assert {job[7] for job in db.jobs()} == {0.0}  # due now
     assert db.passed
     # The carry logs its counts, and the step's closing line claims no copy.
     logged = [r.getMessage() for r in caplog.records]

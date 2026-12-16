@@ -135,6 +135,10 @@ class _Conn:
         self.log.append(sql)
         return {"n": 1, "live": 1, "left_s": []}
 
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.log.append(sql)
+        return []
+
 
 async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_rows(
     monkeypatch: pytest.MonkeyPatch,
@@ -163,8 +167,10 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     keys = log.index(steps_pg.DELETE_CONTENT_KEYS_SQL)
     heads = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_current" in s)
     revisions = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_revisions" in s)
+    shared = next(i for i, s in enumerate(log) if "DELETE FROM loom.shared_current" in s)
     assert log[0] == "BEGIN" and log[-1] == "COMMIT"
-    assert max(heads, revisions) < keys < len(log) - 1
-    # Only a key no head or revision of the memory still holds.
+    assert max(heads, revisions, shared) < keys < len(log) - 1
+    # Only a key no head, revision or shared head of the memory still holds.
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg.DELETE_CONTENT_KEYS_SQL
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_revisions" in steps_pg.DELETE_CONTENT_KEYS_SQL
+    assert "NOT EXISTS (SELECT 1 FROM loom.shared_current" in steps_pg.DELETE_CONTENT_KEYS_SQL

@@ -146,6 +146,48 @@ async def test_dedup_folds_only_into_a_job_no_run_has_started(dsn: str) -> None:
     assert await jobs.enqueue("o", KIND, {"v": 4}, dedup_key="k") == second
 
 
+async def test_a_batch_enqueues_in_one_statement_and_folds_by_dedup_key(dsn: str) -> None:
+    """One statement for the batch: a spec whose dedup key a job no run has started holds
+    folds into it, as does a later spec of a key the batch already holds, and only the jobs
+    it inserted are indexed."""
+    held = await jobs.enqueue("o", KIND, {"v": 0}, dedup_key="held")
+    mid = uuid4()
+    specs = [
+        jobs.Spec("o", KIND, {"users": {"u": {}}, "memories": {"n": {"u": {str(mid): {}}}}}),
+        jobs.Spec("o", KIND, {"v": 1}, dedup_key="held"),
+        jobs.Spec("p", KIND, {"v": 2}, namespace="m", dedup_key="new", delay_s=60),
+        jobs.Spec("p", KIND, {"v": 3}, dedup_key="new"),
+    ]
+    sent: list[str] = []
+
+    class _Recorded:
+        def __init__(self, conn: Any) -> None:
+            self.conn = conn
+
+        async def execute(self, sql: str, *args: Any) -> Any:
+            sent.append(sql)
+            return await self.conn.execute(sql, *args)
+
+    async with pg.transaction() as conn:
+        await jobs.enqueue_all(specs, conn=_Recorded(conn))
+    assert sent == [jobs._INSERT_ALL]
+    rows = await pg.fetch("SELECT org, id, namespace, payload, dedup_key FROM loom.jobs ORDER BY 1")
+    assert sorted((r["org"], r["dedup_key"] or "", r["payload"].get("v")) for r in rows) == [
+        ("o", "", None),
+        ("o", "held", 0),
+        ("p", "new", 2),
+    ]
+    indexed = next(r["id"] for r in rows if r["dedup_key"] is None)
+    assert await _users("o", indexed) == ["u"]
+    assert await _memories("o", indexed) == [("n", mid, "u")]
+    assert await _users("o", held) == [] and await _memories("o", held) == []
+    delayed = next(r for r in rows if r["org"] == "p")
+    assert delayed["namespace"] == "m"
+    assert (await _row("p", delayed["id"]))["lease_until"] > datetime.now(UTC) + timedelta(
+        seconds=30
+    )
+
+
 async def test_a_fold_holds_the_job_until_the_enqueuing_commit(dsn: str) -> None:
     first = await jobs.enqueue("o", KIND, {}, dedup_key="k")
     async with pg.transaction() as conn:

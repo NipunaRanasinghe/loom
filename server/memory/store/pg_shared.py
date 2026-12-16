@@ -31,6 +31,7 @@ import numpy as np
 
 from server.core import jobs, pg
 from server.core.ch import set_query_tag
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import (
     committed_insert_settings,
     mirrored_insert_settings,
@@ -39,7 +40,8 @@ from server.core.ch_writes import (
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import ValidationError
 from server.core.repo_base import _CHClient
-from server.memory.domain.content_keys import key_sql, open_row
+from server.core.schema import table_rebuild
+from server.memory.domain.content_keys import SEALED, VALUE_LEN, key_sql, open_row
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.promotion_source import parse_promotion_source
@@ -63,14 +65,12 @@ _SHARED_VECTORS = (
     "org = {org:String} AND scope = 'shared' AND agent = {agent:String} "
     "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
 )
-# The rows of one namespace's keys above a pinned version ({above}) or at or below another
-# ({below}), each key's pin bound by `transform`: a key with no pin matches neither arm.
-_ABOVE_OR_BELOW = (
-    "org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} "
-    "AND (version > transform(memory_key, {above_keys:Array(String)}, "
-    "{above_versions:Array(UInt64)}, toUInt64(18446744073709551615)) "
-    "OR version <= transform(memory_key, {below_keys:Array(String)}, "
-    "{below_versions:Array(UInt64)}, toUInt64(0)))"
+# Every row of one namespace's keys with no head ({gone}), and the rows of its other keys
+# above their head's version ({above_keys} at {above_versions}, matched by `transform`).
+_OFF_HEADS = (
+    "org = {org:String} AND namespace = {ns:String} AND (memory_key IN {gone:Array(String)} "
+    "OR (memory_key IN {above_keys:Array(String)} AND version > transform(memory_key, "
+    "{above_keys:Array(String)}, {above_versions:Array(UInt64)}, toUInt64(0))))"
 )
 _BELOW = (
     "org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} "
@@ -138,11 +138,10 @@ def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def pack_vector(floats: Sequence[float]) -> str:
-    """`floats` as little-endian BFloat16, rounded to nearest as ClickHouse narrows a
-    Float32, in base64: what `unpack_vector` reads back, so every send of a job sends the
-    same vector."""
-    bits = np.asarray(floats, dtype="<f4").view("<u4").astype(np.uint64)
-    halves = ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype("<u2")
+    """`floats` as little-endian BFloat16 in base64, each the upper half of its Float32, as
+    ClickHouse and its driver narrow one: what `unpack_vector` reads back, so every send of
+    a job sends the same vector, the one a direct write stores."""
+    halves = (np.asarray(floats, dtype="<f4").view("<u4") >> 16).astype("<u2")
     return base64.b64encode(halves.tobytes()).decode()
 
 
@@ -314,11 +313,13 @@ async def head_versions(keys: Sequence[tuple[str, str, str]]) -> dict[tuple[str,
 
 
 # The heads whose current row was promoted from `entry` ($2) and is its copy (content hash
-# $3): the redaction's scrub of their value.
-_REDACT_HEADS = """
-UPDATE loom.shared_current c SET row = jsonb_set(c.row, '{value}', to_jsonb($4::text)),
+# $3): the redaction's scrub of their value ($4), a sealed row's ciphertext with it, as
+# `pg_memory` scrubs a memory row.
+_REDACT_HEADS = f"""
+UPDATE loom.shared_current c
+SET row = (c.row - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object('value', $4::text),
     updated_at = now()
-WHERE c.org = $1 AND c.content_sha256 = $3 AND c.row IS NOT NULL AND NOT c.row ? 'enc'
+WHERE c.org = $1 AND c.content_sha256 = $3 AND c.row IS NOT NULL
   AND (c.namespace, c.memory_key) IN (
     SELECT s.namespace, s.memory_key FROM loom.shared_sources s
     WHERE s.org = $1 AND s.entry = $2)
@@ -357,11 +358,20 @@ async def projection_namespaces(*, ch: _CHClient) -> set[tuple[str, str]]:
     return {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 
-async def head_page(org: str, namespace: str, after: str, limit: int) -> list[tuple[str, int]]:
-    """Up to `limit` of the namespace's heads past the key `after`, by key, with their
-    versions. COLLATE "C" orders keys by their bytes, as ClickHouse orders a String."""
+class Head(NamedTuple):
+    """A head as the restore walk reads it."""
+
+    memory_key: str
+    version: int
+    version_only: bool
+
+
+async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Head]:
+    """Up to `limit` of the namespace's heads past the key `after`, by key. COLLATE "C"
+    orders keys by their bytes, as ClickHouse orders a String."""
     rows = await pg.fetch(
-        "SELECT memory_key, version FROM loom.shared_current WHERE org = $1 "
+        "SELECT memory_key, version, row->'tombstoned_at' AS tombstoned_at, "
+        "row->'promoted_from' AS promoted_from FROM loom.shared_current WHERE org = $1 "
         "AND namespace = $2 AND memory_key > $3 AND row IS NOT NULL "
         "ORDER BY memory_key LIMIT $4",
         org,
@@ -369,7 +379,7 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[tu
         after,
         limit,
     )
-    return [(r["memory_key"], int(r["version"])) for r in rows]
+    return [Head(r["memory_key"], int(r["version"]), version_only(r)) for r in rows]
 
 
 async def projection_page(
@@ -388,12 +398,6 @@ async def projection_page(
 
 # --- Retention and backlog ---
 
-_FINISHED_AGE = (
-    "SELECT greatest(extract(epoch FROM now() - greatest(finished_at, "
-    "lease_until + make_interval(secs => $1))), 0) FROM loom.jobs "
-    f"WHERE kind = '{KIND}' AND finished_at >= coalesce($2::timestamptz, '-infinity') "
-    "ORDER BY finished_at LIMIT 1"
-)
 _BACKLOG = (
     "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs WHERE kind = $1 "
     "AND state IN ('ready', 'running') LIMIT $2) AS p) AS pending, 0 AS parked, "
@@ -411,7 +415,7 @@ async def sweep_finished(limit: int, after: datetime | None = None) -> tuple[int
 async def finished_age(after: datetime | None = None) -> float:
     """Seconds since the first job `sweep_finished` deletes from `after` became deletable;
     0 for none."""
-    return float(await pg.fetchval(_FINISHED_AGE, pg.insert_bound_s(), after) or 0)
+    return await jobs.finished_age(KIND, after)
 
 
 async def backlog(cap: int) -> pg_pipeline.Backlog:
@@ -464,11 +468,12 @@ async def live_vectors(
     embedding model's, read sequentially: a vector another replica just wrote is seen."""
     out: list[dict[str, Any]] = []
     for org, pairs in _by_org(keys).items():
-        out += await ch.query_all(
-            f"SELECT * FROM loom.memory_embeddings FINAL PREWHERE {_SHARED_VECTORS} "
-            f"WHERE tombstoned_at IS NULL {_SEQUENTIAL}",
-            params={"org": org, "agent": SHARED_AGENT, "keys": pairs},
-        )
+        for part in chunks(pairs):
+            out += await ch.query_all(
+                f"SELECT * FROM loom.memory_embeddings FINAL PREWHERE {_SHARED_VECTORS} "
+                f"WHERE tombstoned_at IS NULL {_SEQUENTIAL}",
+                params={"org": org, "agent": SHARED_AGENT, "keys": part},
+            )
     return out
 
 
@@ -479,12 +484,15 @@ async def newest_vectors(
     read sequentially; a key with none is left out."""
     out: dict[tuple[str, str, str], int] = {}
     for org, pairs in _by_org(keys).items():
-        rows = await ch.query_all(
-            "SELECT namespace, memory_key, max(version) AS v FROM loom.memory_embeddings "
-            f"WHERE {_SHARED_VECTORS} GROUP BY namespace, memory_key {_SEQUENTIAL}",
-            params={"org": org, "agent": SHARED_AGENT, "keys": pairs},
-        )
-        out.update({(org, str(r["namespace"]), str(r["memory_key"])): int(r["v"]) for r in rows})
+        for part in chunks(pairs):
+            rows = await ch.query_all(
+                "SELECT namespace, memory_key, max(version) AS v FROM loom.memory_embeddings "
+                f"WHERE {_SHARED_VECTORS} GROUP BY namespace, memory_key {_SEQUENTIAL}",
+                params={"org": org, "agent": SHARED_AGENT, "keys": part},
+            )
+            out.update(
+                {(org, str(r["namespace"]), str(r["memory_key"])): int(r["v"]) for r in rows}
+            )
     return out
 
 
@@ -517,8 +525,12 @@ def retired_vector(org: str, namespace: str, row: Mapping[str, Any], model: str)
 
 
 async def _delete_counted(table: str, where: str, params: dict[str, Any], ch: _CHClient) -> int:
-    """A lightweight DELETE of `where`'s rows, sent only when a count finds one."""
-    found = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params=params)
+    """A lightweight DELETE of `where`'s rows, sent only when a count finds one. The count
+    reads sequentially, so it sees a row another replica just wrote, a send's own insert
+    among them."""
+    found = await ch.query_one(
+        f"SELECT count() AS n FROM {table} WHERE {where} {_SEQUENTIAL}", params=params
+    )
     n = int((found or {}).get("n") or 0)
     if n:
         await ch.execute(
@@ -529,61 +541,87 @@ async def _delete_counted(table: str, where: str, params: dict[str, Any], ch: _C
     return n
 
 
+def _pin_widths(pin: tuple[str, int]) -> tuple[int, int]:
+    return rendered_width(pin[0]), rendered_width(pin[1])
+
+
 async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch: _CHClient) -> int:
     """A no-publish demote's delete: each key's rows below its pin, in loom.shared and in
     the history of shared copies, so a read at a past record time serves no copy whose
-    source cannot be proved. One statement a table for the namespace's keys."""
+    source cannot be proved. One statement a table for the namespace's keys that fit one
+    bound field."""
     set_query_tag("memory.retire_orphan_shared")
-    keys = sorted(pins)
-    params = {
-        "org": org,
-        "ns": namespace,
-        "keys": keys,
-        "versions": [int(pins[k]) for k in keys],
-    }
     n = 0
-    for table in ("loom.shared", "loom.shared_versions"):
-        n += await _delete_counted(table, _BELOW, params, ch)
+    for part in chunks_multi(sorted(pins.items()), widths=_pin_widths):
+        params = {
+            "org": org,
+            "ns": namespace,
+            "keys": [k for k, _ in part],
+            "versions": [int(v) for _, v in part],
+        }
+        for table in ("loom.shared", "loom.shared_versions"):
+            n += await _delete_counted(table, _BELOW, params, ch)
     return n
 
 
+def _off_head_widths(item: tuple[str, int | None]) -> tuple[int, int, int]:
+    """What a key, with its head's version or None for none, adds to `gone`, `above_keys`
+    and `above_versions`."""
+    memory_key, version = item
+    if version is None:
+        return rendered_width(memory_key), 0, 0
+    return 0, rendered_width(memory_key), rendered_width(version)
+
+
 async def delete_off_heads(
-    org: str,
-    namespace: str,
-    above: Mapping[str, int],
-    below: Mapping[str, int],
-    *,
-    ch: _CHClient,
+    org: str, namespace: str, above: Mapping[str, int], gone: Sequence[str], *, ch: _CHClient
 ) -> int:
     """A restore's delete over one namespace: the loom.shared rows and scope='shared'
-    vectors of each `above` key above its head's version, and of each `below` key (one
-    with no head) at or below the version read. One statement a table, sent only when a
-    count finds a row."""
-    keys = sorted({*above, *below})
+    vectors of each `above` key above its head's version, and every one of each `gone` key,
+    which has no head. A version bound would keep a gone key's repaired vector: the
+    embedding worker writes it one version above the stub it repairs. One statement a table
+    for the keys that fit one bound field each, sent only when a count finds a row."""
+    keys: list[tuple[str, int | None]] = sorted(
+        [*((k, int(v)) for k, v in above.items()), *((k, None) for k in gone)]
+    )
     if not keys:
         return 0
     set_query_tag("memory.shared_follow_heads")
-    above_keys, below_keys = sorted(above), sorted(below)
-    params = {
-        "org": org,
-        "ns": namespace,
-        "keys": keys,
-        "above_keys": above_keys,
-        "above_versions": [int(above[k]) for k in above_keys],
-        "below_keys": below_keys,
-        "below_versions": [int(below[k]) for k in below_keys],
-        "agent": SHARED_AGENT,
-    }
-    n = await _delete_counted("loom.shared", _ABOVE_OR_BELOW, params, ch)
-    vectors = f"scope = 'shared' AND agent = {{agent:String}} AND {_ABOVE_OR_BELOW}"
-    return n + await _delete_counted("loom.memory_embeddings", vectors, params, ch)
+    vectors = f"scope = 'shared' AND agent = {{agent:String}} AND {_OFF_HEADS}"
+    n = 0
+    for part in chunks_multi(keys, widths=_off_head_widths):
+        params = {
+            "org": org,
+            "ns": namespace,
+            "gone": [k for k, v in part if v is None],
+            "above_keys": [k for k, v in part if v is not None],
+            "above_versions": [v for _, v in part if v is not None],
+            "agent": SHARED_AGENT,
+        }
+        n += await _delete_counted("loom.shared", _OFF_HEADS, params, ch)
+        n += await _delete_counted("loom.memory_embeddings", vectors, params, ch)
+    return n
 
 
 # --- The rebuild without a partition key ---
 
-TWIN = "shared_rebuild"
+TWIN = "shared" + table_rebuild.TWIN_SUFFIX
 # Partitions of the old table one rebuild page copies.
-_PAGE_PARTITIONS = 100  # not a setting: an insert of more partitions is refused
+_PAGE_PARTITIONS = 100  # not a setting: it bounds how long one copy statement runs
+
+
+async def _columns(table: str, ch: _CHClient) -> dict[str, tuple[Any, ...]]:
+    """`table_rebuild.columns` read through the async client."""
+    rows = await ch.query_all(table_rebuild.COLUMNS_SQL, params={"t": table})
+    return {
+        str(r["name"]): (
+            r["type"],
+            r["default_kind"],
+            r["default_expression"],
+            r["compression_codec"],
+        )
+        for r in rows
+    }
 
 
 async def partitioned(ch: _CHClient) -> bool:
@@ -596,15 +634,17 @@ async def partitioned(ch: _CHClient) -> bool:
 
 async def unpartition_start(ch: _CHClient) -> None:
     """A twin of loom.shared from its live statement without its `PARTITION BY` line,
-    a leftover twin dropped first."""
+    a leftover twin dropped first; raises unless the twin has loom.shared's columns."""
     from server.core.ch_names import unqualify
-    from server.core.schema.table_rebuild import twin_statement, without_partition_key
 
     set_query_tag("memory.shared_unpartition")
     await ch.execute(f"DROP TABLE IF EXISTS loom.{TWIN} SYNC")
     row = await ch.query_one("SHOW CREATE TABLE loom.shared")
     stmt = unqualify(str(next(iter((row or {}).values()), "")))
-    await ch.execute(twin_statement(without_partition_key(stmt), "shared", TWIN))
+    await ch.execute(
+        table_rebuild.twin_statement(table_rebuild.without_partition_key(stmt), "shared", TWIN)
+    )
+    table_rebuild.require_same("shared", await _columns("shared", ch), await _columns(TWIN, ch))
 
 
 async def unpartition_page(after: str | None, *, ch: _CHClient) -> str | None:
@@ -623,9 +663,9 @@ async def unpartition_page(after: str | None, *, ch: _CHClient) -> str | None:
     ids = [str(r["partition_id"]) for r in rows]
     if not ids:
         return None
+    names = table_rebuild.insertable(await _columns("shared", ch))
     await ch.execute(
-        f"INSERT INTO loom.{TWIN} SELECT * FROM loom.shared "
-        "WHERE _partition_id IN {ids:Array(String)}",
+        table_rebuild.copy_sql("shared", TWIN, names, "_partition_id IN {ids:Array(String)}"),
         params={"ids": ids},
         settings=committed_insert_settings(),
     )

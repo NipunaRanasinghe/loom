@@ -539,9 +539,10 @@ a manager that empties `synchronous_standby_names` when its standby drops, a fai
 lose an acknowledged take with the token it drew, so the next take can draw the same token.
 Two processes then run the workers until the old holder's next renewal finds no row, at most
 2T/3 after its last acknowledged one, and the fenced writes of both terms land. `loom
-reconcile --restored postgres --allow-live` also lets two processes run the workers, for up
-to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
-and the next take draws a token above every earlier one.
+reconcile --restored postgres --allow-live`, which runs only until the first boot has copied
+the shared copies into Postgres, also lets two processes run the workers, for up to T/6 plus
+the drain, but the old holder's fenced writes match nothing: its row is gone, and the next
+take draws a token above every earlier one.
 
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:

@@ -159,13 +159,14 @@ async def shared_follow_heads(ch: Any, restored: Restored, *, page: int = 1000) 
     restore of either store: a head ClickHouse lacks or holds at another version gets a
     ready job built from it, the key's rows and vectors above the head's version deleted
     first (after a Postgres restore, those of commits the restore lost); a projection key
-    with no head has its rows and vectors at or below the version read deleted (a copy an
-    erasure or a demote removed after a ClickHouse restore's point). Versions compare with
-    tombstones counted. Each page is one (org, namespace) and at most `page` keys, and sends
-    at most one DELETE a table. After a ClickHouse restore, loom.shared restored with a
-    partition key is first rebuilt without it. Returns (jobs enqueued, rows deleted). Run
-    only once `shared_heads_follow`; the delivery worker sends the jobs once the
-    deployment starts."""
+    with no head has every row and vector deleted (a copy an erasure or a demote removed
+    after a ClickHouse restore's point). A version-only head the projection holds no row
+    of already matches it. Versions compare with tombstones counted. Each page is one
+    (org, namespace) and at most `page` keys, sends one DELETE a table for the keys that
+    fit one bound field, and enqueues its jobs in one statement. After a ClickHouse
+    restore, loom.shared restored with a partition key is first rebuilt without it.
+    Returns (jobs enqueued, rows deleted). Run only once `shared_heads_follow`; the
+    delivery worker sends the jobs once the deployment starts."""
     if restored == "clickhouse":
         await pg_shared.unpartition(ch)
     enqueued = deleted = 0
@@ -179,11 +180,16 @@ async def shared_follow_heads(ch: Any, restored: Restored, *, page: int = 1000) 
             # other read's next page.
             full = [read[-1][0] for read in (heads, rows) if len(read) == page]
             end = min(full) if full else None
-            held = {k: v for k, v in heads if end is None or k <= end}
+            held = [h for h in heads if end is None or h.memory_key <= end]
             projected = {k: v for k, v in rows if end is None or k <= end}
-            above = {k: v for k, v in held.items() if projected.get(k) != v}
-            below = {k: v for k, v in projected.items() if k not in held}
-            deleted += await pg_shared.delete_off_heads(org, namespace, above, below, ch=ch)
+            above = {
+                h.memory_key: h.version
+                for h in held
+                if projected.get(h.memory_key) != h.version
+                and not (h.version_only and h.memory_key not in projected)
+            }
+            gone = sorted(projected.keys() - {h.memory_key for h in held})
+            deleted += await pg_shared.delete_off_heads(org, namespace, above, gone, ch=ch)
             if above:
                 async with pg.transaction() as conn:
                     keys = [(namespace, k) for k in sorted(above)]
