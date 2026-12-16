@@ -20,7 +20,7 @@ from server.erasure.store.rows import (
     ConversationThreadExportRow,
     MemoryExportRow,
 )
-from server.knowledge.domain import turn_liveness
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.content_keys import key_sql, open_row
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -208,6 +208,20 @@ _CONVERSATION_COLUMNS = (
 )
 
 
+def _from_states(column: str) -> str:
+    """A conversation export column under the Postgres authority, read through
+    `gone_join` and `state_join`."""
+    if column == "tombstoned_at":
+        return turn_liveness.joined_tombstoned_column()
+    if column == "user_id":
+        return f"{turn_saves.user_column()} AS user_id"
+    if column == "is_saved":
+        return f"states.{turn_saves.SAVED} AS is_saved"
+    if column == "saved_at":
+        return f"states.{turn_saves.SAVED_AT} AS saved_at"
+    return column
+
+
 async def export_conversations(
     org: str,
     scope_type: str,
@@ -237,18 +251,22 @@ async def export_conversations(
     shown_sql, shown_params = shown.clause()
     column = "user_id" if scope_type == "user_id" else "namespace"
     source, live, columns = "loom.conversations", turn_liveness.stamp_sql(), _CONVERSATION_COLUMNS
+    in_scope = f"{column} = {{scope:String}}"
     if pg.enabled():
-        # The scope's tombstones in the projection, through a join that spills to disk: a
-        # user's turns are not a key range of it, so a user scope reads the org's.
+        # The scope's tombstones and saved state in the projection, through joins that
+        # spill to disk: a user's turns are not a key range of it, so a user scope reads
+        # the org's. A user's turns are its own and those it claims (`turn_saves`).
         bound = "org = {org:String}" + (
             " AND namespace = {scope:String}" if column == "namespace" else ""
         )
-        source += turn_liveness.gone_join(bound)
+        source += turn_liveness.gone_join(bound) + turn_saves.state_join(bound)
         live = turn_liveness.joined_live_sql()
-        columns = columns.replace("tombstoned_at", turn_liveness.joined_tombstoned_column())
+        columns = ", ".join(_from_states(c.strip()) for c in columns.split(","))
+        if column == "user_id":
+            in_scope = f"{turn_saves.user_column()} = {{scope:String}}"
     tomb_clause = "" if include_tombstoned else f" AND {live}"
     where = (
-        f"org = {{org:String}} AND {column} = {{scope:String}}"
+        f"org = {{org:String}} AND {in_scope}"
         f" AND ts <= {{as_of:DateTime64(3)}}{tomb_clause}{shown_sql}"
     )
     read_settings = turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None

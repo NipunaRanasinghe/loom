@@ -21,6 +21,7 @@ caller never passes a key Postgres cannot store (`pg.unstorable`).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -632,3 +633,82 @@ async def undo_compaction(conn: Any, keys: Collection[FullKey], summary_msg_id: 
         summary_msg_id,
     )
     return int(kept or 0) + int(gone or 0)
+
+
+# --- the first boot's copy of the saved state ---------------------------------------------
+
+_COPY_WALK = ("walk_org", "walk_namespace", "walk_thread")
+
+
+async def lock_copy(conn: Any) -> tuple[str, str, str] | None:
+    """In `conn`'s transaction, the saved-state copy's walk row locked, so the pages of
+    processes booting together queue: the last (org, namespace, thread_id) a page copied,
+    ('', '', '') at the start, or None once the copy has ended."""
+    await conn.execute(
+        "INSERT INTO loom.saved_states_backfill (id) VALUES (true) ON CONFLICT (id) DO NOTHING"
+    )
+    row = await conn.fetchrow(
+        "SELECT copied_through, walk_org, walk_namespace, walk_thread "
+        "FROM loom.saved_states_backfill WHERE id FOR NO KEY UPDATE"
+    )
+    if row["copied_through"] is not None:
+        return None
+    org, namespace, thread_id = (json.loads(row[c]) if row[c] else "" for c in _COPY_WALK)
+    return org, namespace, thread_id
+
+
+async def advance_copy(conn: Any, last: tuple[str, str, str]) -> None:
+    """Save `last`, the page's last thread, as JSON: a key Postgres cannot store as text
+    still saves."""
+    await conn.execute(
+        "UPDATE loom.saved_states_backfill SET walk_org = $1, walk_namespace = $2, "
+        "walk_thread = $3 WHERE id",
+        *(json.dumps(part) for part in last),
+    )
+
+
+async def end_copy(conn: Any) -> None:
+    await conn.execute(
+        "UPDATE loom.saved_states_backfill SET copied_through = now(), walk_org = '', "
+        "walk_namespace = '', walk_thread = '' WHERE id"
+    )
+
+
+async def copy_ended() -> bool:
+    """Whether the saved-state copy has ended; no row is a copy not started."""
+    return bool(
+        await pg.fetchval("SELECT copied_through IS NOT NULL FROM loom.saved_states_backfill")
+    )
+
+
+async def insert_copied(conn: Any, heads: Sequence[Head]) -> int:
+    """Insert the copied heads, each kept where a head of its key exists (a page read again
+    after a stop sends the same state at a later version); returns how many."""
+    if not heads:
+        return 0
+    ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
+    return int(
+        await conn.fetchval(
+            "WITH copied AS (INSERT INTO loom.conversation_states (org, namespace, thread_id, "
+            "agent, msg_id, user_id, is_saved, saved_at, ts, version) SELECT * FROM unnest("
+            "$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+            "$7::bool[], $8::timestamptz[], $9::timestamptz[], $10::bigint[]) "
+            "ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM copied",
+            *[
+                [getattr(h, f) for h in ordered]
+                for f in (
+                    "org",
+                    "namespace",
+                    "thread_id",
+                    "agent",
+                    "msg_id",
+                    "user_id",
+                    "is_saved",
+                    "saved_at",
+                    "ts",
+                    "version",
+                )
+            ],
+        )
+        or 0
+    )

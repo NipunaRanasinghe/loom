@@ -1,10 +1,11 @@
-"""The readers of a conversation turn's tombstone, in both modes.
+"""The readers of a conversation turn's tombstone, saved state and user, in both modes.
 
-ClickHouse-only, every statement that tests `tombstoned_at` on loom.conversations sends
-the text it sent before conversation tombstones became Postgres heads: its SHA-256 is
-pinned. Under the Postgres authority no statement tests the row's stamp alone: the test
-reaches it only through `server.knowledge.domain.turn_liveness`, whose builders add the
-projection's tombstones (docs/architecture/storage-layout.md, "Conversation state"). A
+ClickHouse-only, every statement that tests `tombstoned_at`, `is_saved`, `saved_at` or the
+message's `user_id` on loom.conversations sends the text it sent before those became
+Postgres heads: its SHA-256 is pinned. Under the Postgres authority no statement tests the
+row's own column: it reaches the stamp only through `server.knowledge.domain.turn_liveness`
+and the saved state and user only through `server.knowledge.domain.turn_saves`, whose
+builders read the projection (docs/architecture/storage-layout.md, "Conversation state"). A
 function of a switched module that tests the stamp itself is named in `KEPT_STAMP`. The
 module scan reads the literal text, so a statement that names the table through a variable
 is not seen, e.g. `saved_message_owner`'s `FROM {table}`.
@@ -25,7 +26,8 @@ import pytest
 from server.cli import instance_export
 from server.core import pg
 from server.erasure.store import exports
-from server.knowledge.domain import turn_liveness
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.store import conversation_batches as batches
 from server.knowledge.store import conversations as repo
 from server.knowledge.store import session_lexical, thread_turns
@@ -34,6 +36,7 @@ from tests.unit.session_reach_fakes import everyone
 
 ROOT = Path(__file__).resolve().parents[2]
 REACH = everyone("ns")
+OWN = ReadFilters(scope="own_user", user_id="u", session_id=None)
 AT = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
 
 
@@ -214,6 +217,45 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
         ),
         {"bytes_before_previous": [_SIZED]},
     ),
+    "export_conversations.user": (
+        lambda ch: exports.export_conversations(
+            "o",
+            "user_id",
+            "u",
+            include_tombstoned=True,
+            limit=10,
+            max_bytes=1000,
+            as_of=AT,
+            ch=ch,
+        ),
+        {"bytes_before_previous": [_SIZED]},
+    ),
+    "list_saved_messages": (
+        lambda ch: repo.list_saved_messages(
+            "o",
+            "ns",
+            "a",
+            scope=OWN,
+            user_id="u",
+            listed=100,
+            conversation_id="t",
+            before=(AT, "t", "m"),
+            ch=ch,
+        ),
+        {},
+    ),
+    "saved_message_ids": (
+        lambda ch: repo.saved_message_ids(
+            "o", "ns", "a", "t", ["m"], scope=WHOLE_NAMESPACE, user_id="u", ch=ch
+        ),
+        {},
+    ),
+    "rank_conversations.saved": (
+        lambda ch: session_lexical.rank_conversations(
+            _filter(saved_only=True, scope=OWN), None, window=20, order="recent", ch=ch
+        ),
+        {},
+    ),
 }
 
 
@@ -228,7 +270,9 @@ DIGESTS = {
     "count_thread_msgs": "394c2f7c6a9244a2",
     "embedding_state": "a29fd399524e7e52",
     "export_conversations": "ab4977b1785257af",
+    "export_conversations.user": "f5ee6db4d8c08461",
     "instance_export._left_behind": "30a3070696fc5503",
+    "list_saved_messages": "23a81146a4118e9b",
     "list_thread.agent": "f845ced56e14280f",
     "list_thread.any_agent": "c3d6cafd3b94d168",
     "live_messages": "c71df4850618988f",
@@ -238,8 +282,10 @@ DIGESTS = {
     "message_state": "c7adeb6e64a025df",
     "opening_turns": "babbe8f98daa831f",
     "rank_conversations": "612bf39c54359424",
+    "rank_conversations.saved": "aa19e0406aa62875",
     "recent_threads": "b5c64b11d39794cb",
     "removed_msg_ids": "4d6276bfd985db3d",
+    "saved_message_ids": "daaceb0ae188221c",
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
@@ -372,10 +418,85 @@ async def test_postgres_reads_tombstones_through_the_builders(
     assert any(turn_liveness.STATES in _unmarked(sql) or _OPEN in sql for sql in sent)
 
 
+# --- saved state and the message's user ---------------------------------------------------
+
+# A test of a turn's saved state or of its user against loom.conversations' own columns: an
+# `AS is_saved` naming a column read through `turn_saves` is none, and neither is an
+# unqualified name the SELECT itself defines, which reads that expression.
+_STATE_TEST = re.compile(
+    r"(?<!AS )(?<![.\w])(?P<q>\w+\.)?\b(?P<c>is_saved|saved_at)\b"
+    r"|(?<![.\w])(?P<uq>\w+\.)?\b(?P<u>user_id)\s*(?:=|!=|\bIN\b)"
+)
+
+
+def _tests_a_column(block: str) -> bool:
+    defined = set(re.findall(r"\bAS (\w+)", block))
+    for m in _STATE_TEST.finditer(block):
+        name, qualified = (m["c"], m["q"]) if m["c"] else (m["u"], m["uq"])
+        if qualified or name not in defined:
+            return True
+    return False
+
+
+_STATE_BUILDERS = ("saved_sql", "user_is_sql", "saved_by_sql", "state_join", "user_column")
+# Builders whose Postgres statements keep the rows' own columns by design, with why.
+OWN_COLUMNS = {
+    # The rows' owners decide a save before its claim; the head replaces their saved
+    # state and adds its saver (`conversations._with_head`).
+    "message_state": "the head replaces the rows' saved state",
+    "embedding_state": "conversation_embeddings' own saved state (A8)",
+}
+
+
+@pytest.fixture
+def marked_states(monkeypatch: pytest.MonkeyPatch, marked: None) -> None:
+    for name in _STATE_BUILDERS:
+        built = getattr(turn_saves, name)
+
+        def wrapped(*a: Any, _built: Any = built, **kw: Any) -> str:
+            return f"{_OPEN}{_built(*a, **kw)}{_CLOSE}"
+
+        monkeypatch.setattr(turn_saves, name, wrapped)
+
+
+def state_tests(sql: str) -> list[str]:
+    """The SELECTs of `sql` over loom.conversations that still test a row's saved state or
+    user once the builders' text is taken out."""
+    sql = _unmarked(sql)
+    blocks = [_flat(_level(sql, m.start())) for m in _CONVERSATIONS.finditer(sql)]
+    return [b for b in blocks if _tests_a_column(b)]
+
+
+def test_the_check_finds_a_saved_or_user_test() -> None:
+    assert state_tests("SELECT a FROM loom.conversations WHERE org = 'o' AND is_saved")
+    assert state_tests("SELECT a FROM loom.conversations WHERE user_id = {u:String}")
+    assert not state_tests("SELECT s.x AS is_saved, user_id FROM loom.conversations AS c")
+    defined = "SELECT max(s.t) AS saved_at FROM loom.conversations ORDER BY saved_at"
+    assert not state_tests(defined)
+    assert state_tests(defined.replace("ORDER BY saved_at", "WHERE c.saved_at > 0"))
+    marked = f"SELECT a FROM loom.conversations WHERE {_OPEN}user_id = {{u:String}}{_CLOSE}"
+    assert not state_tests(marked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(set(CALLS) - set(OWN_COLUMNS)))
+async def test_postgres_reads_saved_state_through_the_builders(
+    name: str, monkeypatch: pytest.MonkeyPatch, marked_states: None
+) -> None:
+    sent = await _sent(name, monkeypatch, heads=True)
+    assert [b for sql in sent for b in state_tests(sql)] == []
+
+
+@pytest.mark.parametrize("name", sorted(OWN_COLUMNS))
+def test_each_own_column_builder_is_one(name: str) -> None:
+    assert name in CALLS
+
+
 # --- the modules -------------------------------------------------------------------------
 
-# The columns whose value under the Postgres authority is not the row's own.
-MOVED = ("tombstoned_at",)
+# The columns whose value under the Postgres authority is not the row's own, and the read
+# scope's builders that test `user_id`.
+MOVED = ("tombstoned_at", "is_saved", "saved_at", "user_id", "scope_where", "user_where")
 _TABLE = re.compile(r"loom\.conversations\b(?!_)|[\"']conversations[\"']")
 # Modules that read a moved column of loom.conversations, each switched to the builders (its
 # readers are in CALLS) ...
@@ -391,11 +512,13 @@ SWITCHED = {
 # ... or reading or naming it for another reason.
 ALLOWED = {
     "server/knowledge/domain/turn_liveness.py": "the builders",
+    "server/knowledge/domain/turn_saves.py": "the builders",
     "server/core/schema/mode_views.py": (
         "the SQL view's variant, which joins the projection itself (test_mode_views.py)"
     ),
     "server/knowledge/store/pg_conversation_states.py": "a save's own tombstone check",
     "server/knowledge/app/state_restore.py": "a restore reads both copies of a tombstone",
+    "server/knowledge/app/saved_boot.py": "the boot copy of the rows' saved state",
     "server/core/schema/prechecks.py": (
         "a name-in-use check that may count a namespace whose turns are all compacted: it "
         "refuses a reserved name only, never serves a turn"
@@ -404,7 +527,22 @@ ALLOWED = {
     "server/erasure/store/stamped.py": "the erasure steps match rows by scope",
     "server/erasure/store/steps_pg.py": "the erasure steps match rows by scope",
     "server/insights/app/ops.py": "the operator's SQL over the raw tables",
-    "server/knowledge/app/conversations.py": "conversation_threads' own column",
+    "server/knowledge/app/conversations.py": (
+        "conversation_threads' own column, and the request's user_id"
+    ),
+    "server/erasure/app/handlers.py": "the request's user and scope, no statement",
+    "server/erasure/domain/scopes.py": "a scope's user column, which the steps match",
+    "server/erasure/store/census.py": "the census counts rows by scope",
+    "server/erasure/store/steps_ledgers.py": (
+        "the erasure steps match a row's own user beside the erased keys"
+    ),
+    "server/knowledge/api/models_conversations.py": "wire models",
+    "server/memory/api/models_context.py": "wire models",
+    "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/observability/event_args.py": "event arguments, no statement",
+    "server/settings/catalog.py": "setting comments",
+    "server/transport/lean_results.py": "wire fields",
+    "server/transport/mcp_tools.py": "wire fields",
 }
 
 

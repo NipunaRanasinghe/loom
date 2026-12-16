@@ -958,8 +958,7 @@ async def test_an_undo_of_a_large_import_pages_to_its_end(
     stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each call tombstones a page of heads and reads the next through the projection; a
-    turn saved since the import, which a save still flags on its rows, is never read,
-    counted or removed."""
+    turn saved since the import is never read, counted or tombstoned, and stays."""
     org = unique_org("states")
     meta = json.dumps({"import_batch": BATCH})
     t0 = _now() - timedelta(minutes=10)

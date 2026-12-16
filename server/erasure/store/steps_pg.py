@@ -1413,6 +1413,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "how far the copy of the ClickHouse thread rows has gone: when it ended, or the "
         "walk in progress with the last (org, namespace, thread_id) it copied; no content."
     ),
+    "loom.saved_states_backfill": (
+        "how far the copy of ClickHouse's saved messages has gone: when it ended, or the "
+        "last (org, namespace, thread_id) it copied; no content."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "

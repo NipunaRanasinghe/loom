@@ -23,8 +23,13 @@ from server.core import bm25, pg
 from server.core.ch import caller_shaped
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_where
-from server.knowledge.domain import turn_liveness
+from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    scope_where,
+    session_where,
+)
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.knowledge.store.lexical import text_index_settings
 
@@ -121,6 +126,35 @@ def ms_text(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
+# The projection's rows of the namespaces a search reads.
+_STATES_SCOPE = "org = {org:String} AND namespace IN {nss:Array(String)}"
+
+
+def _user_is(param: str) -> str:
+    """The turns of the user `param` across the searched namespaces, under the Postgres
+    authority: the user's own rows and the keys the user claims."""
+    bound = turn_saves.claimed_bound(_STATES_SCOPE, param)
+    return turn_saves.user_is_sql(param, bound, heads=True)
+
+
+def _scope_and_saved(f: TurnFilter, params: dict[str, Any], *, states: bool) -> list[str]:
+    """The read scope's predicates and the saved-only one; with `states`, the user and
+    the saved state read through the projection."""
+    terms = []
+    if states and f.scope.narrowed:
+        params["scope_uid"] = f.scope.user_id
+        terms.append(_user_is("{scope_uid:String}"))
+        terms.extend(session_where(f.scope, params))
+    else:
+        terms.extend(scope_where(f.scope, params))
+    if f.saved_only:
+        if states:
+            terms.append(turn_saves.saved_sql(turn_saves.saved_bound(_STATES_SCOPE), heads=True))
+        else:
+            terms.append("is_saved")
+    return terms
+
+
 def where(
     f: TurnFilter,
     params: dict[str, Any],
@@ -169,19 +203,24 @@ def where(
         "run_id": f.run_id,
         "user_id": f.user_id,
     }
+    # Under the Postgres authority a turn's user and saved state are its key's latest
+    # version in the projection (`turn_saves`), read by the user's claims or the
+    # namespaces' saves.
+    states = table is CONVERSATIONS and pg.enabled()
     for column, value in equalities.items():
         if value is not None:
-            terms.append(f"{column} = {{eq_{column}:String}}")
             params[f"eq_{column}"] = value
+            if states and column == "user_id":
+                terms.append(_user_is("{eq_user_id:String}"))
+            else:
+                terms.append(f"{column} = {{eq_{column}:String}}")
     if f.exclude_thread is not None:
         terms.append(f"{table.session} != {{not_session:String}}")
         params["not_session"] = f.exclude_thread
     if f.repo is not None:
         terms.append("JSONExtractString(metadata, 'repo') = {repo:String}")
         params["repo"] = f.repo
-    terms.extend(scope_where(f.scope, params))
-    if f.saved_only:
-        terms.append("is_saved")
+    terms.extend(_scope_and_saved(f, params, states=states))
     if f.partition_floor and not count_only:
         terms.append("_partition_id >= {pfloor:String}")
         params["pfloor"] = f.partition_floor

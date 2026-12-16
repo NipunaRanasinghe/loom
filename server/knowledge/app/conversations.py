@@ -26,6 +26,7 @@ from server.core.errors import (
 )
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
+from server.core.pg_lease import PublicationPending
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.erasure.app import handlers as erasure_handlers
@@ -75,7 +76,13 @@ from server.knowledge.api.models_conversations import (
     _SavedMessageHit,
     _SessionTurn,
 )
-from server.knowledge.app import session_search, state_publish, state_tombstones, thread_heads
+from server.knowledge.app import (
+    session_search,
+    state_publish,
+    state_saves,
+    state_tombstones,
+    thread_heads,
+)
 from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
@@ -383,11 +390,20 @@ async def _store_turn_embedding(
         if should_store:
             await _store_embedding(msg_row, embedded)
         if owner is not None:
-            await _mark_saved(
-                _TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id),
-                owner,
-                tables=("loom.conversation_embeddings",),
-            )
+            key = _TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id)
+            await _mark_saved(key, owner, tables=("loom.conversation_embeddings",))
+            if pg.enabled():
+                # The head's ts rises to this row's, so the retention walk keeps it while
+                # the row lives; its publication changes nothing else, and the delivery
+                # pass lands it if this send does not.
+                held = await state_saves.claim(
+                    key.org,
+                    key.namespace,
+                    (key.thread_id, key.agent, key.msg_id),
+                    ts=msg_row.ts or msg_ts,
+                    user_id=owner,
+                )
+                await state_saves.send(held or [])
     return ConversationAppendOutput(
         msg_id=msg_id,
         ts=msg_ts,
@@ -744,16 +760,60 @@ async def _mark_saved(key: _TurnKey, user_id: str, *, tables: tuple[str, ...]) -
 async def handle_conversation_save_message(
     input: ConversationSaveMessageInput,
 ) -> ConversationSaveMessageOutput:
-    """Persist one user's explicit search opt-in without enabling transcript capture."""
+    """Persist one user's explicit search opt-in without enabling transcript capture.
+
+    Under the Postgres authority the message's head takes the save, published before the
+    answer: a publication that has not landed answers PUBLICATION_PENDING once the
+    embedding rows are written, and so does a replay until it lands."""
     from server.knowledge.store import conversations as conversation_repo
 
+    if pg.enabled():
+        state_saves.refuse_unstorable(
+            conversation_id=input.conversation_id,
+            agent=input.agent,
+            message_id=input.message_id,
+            user_id=input.user_id,
+        )
+    pending: list[PublicationPending] = []
     async with conversation_repo.saved_message_write_lock(
         input.org, input.namespace, input.conversation_id
     ):
-        return await _save_message(input)
+        out = await _save_message(input, pending)
+    if pending:
+        raise pending[0]
+    if pg.enabled() and out.indexed:
+        await state_tombstones.replayed(
+            input.org, input.namespace, [(input.conversation_id, input.agent, input.message_id)]
+        )
+    return out
 
 
-async def _save_message(input: ConversationSaveMessageInput) -> ConversationSaveMessageOutput:
+async def _claim(
+    key: _TurnKey, stored: StoredMessage, user_id: str, pending: list[PublicationPending]
+) -> bool:
+    """Save the stored turn for `user_id`: its rows' flags ClickHouse-only, its head under
+    the Postgres authority, published at once and its PublicationPending kept in
+    `pending`. False when the head refused the claim."""
+    if not pg.enabled():
+        await _mark_saved(key, user_id, tables=("loom.conversations",))
+        return True
+    held = await state_saves.claim(
+        key.org,
+        key.namespace,
+        (key.thread_id, key.agent, key.msg_id),
+        ts=stored.ts,
+        user_id=user_id,
+    )
+    if held is None:
+        return False
+    if (failed := await state_saves.send(held)) is not None:
+        pending.append(failed)
+    return True
+
+
+async def _save_message(
+    input: ConversationSaveMessageInput, pending: list[PublicationPending]
+) -> ConversationSaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
 
     key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
@@ -824,7 +884,7 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
         changed = True
 
     if stored.unsaved:
-        await _mark_saved(key, user_id, tables=("loom.conversations",))
+        claimed = await _claim(key, stored, user_id, pending)
         stored = await _stored_turn(key, user_id)
         if stored is None:
             raise RuntimeError("conversation turn vanished while it was flagged saved")
@@ -832,6 +892,10 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
             return _save_refused(input, refusal)
+        if not claimed:
+            # Tombstoned in ClickHouse alone, or taken by an erasure still running: answered
+            # as ClickHouse-only answers a turn another user claimed.
+            return _save_refused(input, "owner_mismatch")
         changed = True
     if emb.current == 0:
         # A save interrupted between its two writes, a failed embed's placeholder, or
@@ -905,8 +969,10 @@ async def _write_saved_turn(
                 role=input.role,
                 content=input.content,
                 user_id=input.user_id,
-                is_saved=True,
-                saved_at=naive_utc_now(),
+                # Under the Postgres authority the head holds the saved state, and the row
+                # what its writer wrote.
+                is_saved=not pg.enabled(),
+                saved_at=None if pg.enabled() else naive_utc_now(),
                 ts=naive_utc_now(),
                 writer=session_owner(),
             ),
@@ -957,14 +1023,31 @@ async def handle_conversation_unsave_message(
     from server.knowledge.store import conversations as conversation_repo
 
     _conversation_read_scope()
+    if pg.enabled():
+        state_saves.refuse_unstorable(
+            conversation_id=input.conversation_id,
+            agent=input.agent,
+            message_id=input.message_id,
+            user_id=input.user_id,
+        )
+    pending: list[PublicationPending] = []
     async with conversation_repo.saved_message_write_lock(
         input.org, input.namespace, input.conversation_id
     ):
-        return await _unsave_message(input)
+        out = await _unsave_message(input, pending)
+    if pending:
+        raise pending[0]
+    if pg.enabled():
+        # A replay reads the head its first run released and the embedding it unsaved: it
+        # answers PUBLICATION_PENDING until that run's publication lands.
+        await state_tombstones.replayed(
+            input.org, input.namespace, [(input.conversation_id, input.agent, input.message_id)]
+        )
+    return out
 
 
 async def _unsave_message(
-    input: ConversationUnsaveMessageInput,
+    input: ConversationUnsaveMessageInput, pending: list[PublicationPending]
 ) -> ConversationUnsaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
 
@@ -1006,6 +1089,16 @@ async def _unsave_message(
                 remove=not recording,
                 when=now,
             )
+    if pg.enabled():
+        held = await state_saves.unsave(
+            key.org,
+            key.namespace,
+            (key.thread_id, key.agent, key.msg_id),
+            user_id=input.user_id,
+            remove=not recording,
+        )
+        if (failed := await state_saves.send(held)) is not None:
+            pending.append(failed)
     return ConversationUnsaveMessageOutput(
         conversation_id=input.conversation_id,
         message_id=input.message_id,
@@ -1693,19 +1786,20 @@ async def handle_conversation_list_saved_messages(
         thread_id, _, msg_id = ids.partition("\x1f")
         before = (ts, thread_id, msg_id)
     with traced("ch.query.conversation_list_saved"):
-        rows = await conversation_repo.list_saved_messages(
-            input.org,
-            input.namespace,
-            input.agent,
-            scope=scope,
-            user_id=input.user_id,
-            # The excerpt the listing shows and a margin past it: a key crossing the
-            # cut reads as high in what is checked.
-            listed=size + LISTED_MARGIN_CHARS,
-            conversation_id=input.conversation_id,
-            before=before,
-            limit=input.limit + 1,  # +1 to detect "more"
-        )
+        async with state_publish.conversation_reads(input.org, [input.namespace]):
+            rows = await conversation_repo.list_saved_messages(
+                input.org,
+                input.namespace,
+                input.agent,
+                scope=scope,
+                user_id=input.user_id,
+                # The excerpt the listing shows and a margin past it: a key crossing the
+                # cut reads as high in what is checked.
+                listed=size + LISTED_MARGIN_CHARS,
+                conversation_id=input.conversation_id,
+                before=before,
+                limit=input.limit + 1,  # +1 to detect "more"
+            )
     page = rows[: input.limit]
     # Listed without the text when it reads as high, as memory.list lists a
     # 'high' row. Checking every text is CPU work; it runs off the event loop.
@@ -1739,15 +1833,16 @@ async def handle_conversation_saved_status(
 
     scope = _conversation_read_scope()
     with traced("ch.query.conversation_saved_status", asked=len(input.message_ids)):
-        saved = await conversation_repo.saved_message_ids(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.conversation_id,
-            input.message_ids,
-            scope=scope,
-            user_id=input.user_id,
-        )
+        async with state_publish.conversation_reads(input.org, [input.namespace]):
+            saved = await conversation_repo.saved_message_ids(
+                input.org,
+                input.namespace,
+                input.agent,
+                input.conversation_id,
+                input.message_ids,
+                scope=scope,
+                user_id=input.user_id,
+            )
     return ConversationSavedStatusOutput(
         saved=[m for m in dict.fromkeys(input.message_ids) if m in saved]
     )
@@ -1975,6 +2070,33 @@ async def _replay_pending(input: ConversationCompactInput, rows: list[dict[str, 
     )
 
 
+async def _as_heads_hold(
+    input: ConversationCompactInput, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Under the Postgres authority, the thread's live turns as their heads hold them now,
+    one Postgres read: the projection may not have a save's or a tombstone's publication
+    yet. A turn whose head is tombstoned is left out; a head's saved flag and saver
+    replace what the projection gave."""
+    from server.knowledge.store import pg_conversation_states as states
+
+    if not pg.enabled():
+        return rows
+
+    def key(r: Mapping[str, Any]) -> tuple[str, str, tuple[str, str, str]]:
+        return input.org, input.namespace, (input.thread_id, input.agent, str(r["msg_id"]))
+
+    heads = await states.read_by_keys([key(r) for r in rows if not pg.unstorable(key(r))])
+    out = []
+    for r in rows:
+        head = heads.get(key(r))
+        if head is None:
+            out.append(r)
+        elif head.tombstoned_at is None:
+            user = head.user_id if head.user_id not in ("-", "") else r["user_id"]
+            out.append({**r, "is_saved": head.is_saved, "user_id": user})
+    return out
+
+
 async def _tombstone_window(
     input: ConversationCompactInput,
     rows: list[dict[str, Any]],
@@ -2027,6 +2149,7 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
         input.org, input.namespace, input.agent, input.thread_id
     )
     await _replay_pending(input, rows)
+    rows = await _as_heads_hold(input, rows)
     # A run that failed after tombstoning its turns leaves their embeddings to a retry,
     # whose window no longer holds those turns: the turns this agent's live summaries
     # name that are not live for it get an embeddings pass first. This pass leaves a
