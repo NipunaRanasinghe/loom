@@ -7,9 +7,9 @@ revoked: every key, reason and name comes back as the revocation module wrote it
 snapshot and readers are the same in both modes. `folded` holds the key lower-cased by
 Python, as the readers that fold a subject lower it, then escaped: Postgres's lower() folds
 ASCII letters alone under the column's C collation. Owed session revocations are rows of
-`loom.oauth_state` (`record_type = 'revocation_owed'`, org ''), read beside them. Each
-write of either takes the next `seq` of `loom.revocation_seq` in its own statement, which
-the delta read follows (`delta`, `full_read`). Every time is the Postgres clock."""
+`loom.oauth_state` (`record_type = 'revocation_owed'`, org ''), read beside them. Each write
+of either takes the next `seq` of `loom.revocation_seq` in its own statement, which the
+delta read follows (`delta`, `full_read`). Every time is the Postgres clock."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def _revocation(r: Any) -> Revocation:
 async def delta(after: int, limit: int) -> tuple[int, list[Revocation]]:
     """The revocation counter and up to `limit` rows of both tables from seq `after` on, in
     seq order and whether or not they lapsed, read at one snapshot: every row at or below
-    the counter had committed."""
+    the counter had committed. With `limit` 0, the counter alone."""
     rows = await pg.fetch(
         f"SELECT c.counter, d.* FROM (SELECT {_COUNTER} AS counter) c "
         "LEFT JOIN LATERAL ("
@@ -131,26 +131,29 @@ async def delta(after: int, limit: int) -> tuple[int, list[Revocation]]:
     return int(rows[0]["counter"]), [_revocation(r) for r in rows if r["source"] is not None]
 
 
-async def counter() -> int:
-    """The seq the last revocation write took; 0 before the first."""
-    return int(await pg.fetchval(f"SELECT {_COUNTER}"))
-
-
-async def full_read(apply: Callable[[Revocation], None]) -> tuple[int, Revocation | None]:
+async def full_read(
+    apply: Callable[[Revocation], None], count: int
+) -> tuple[int, list[Revocation]]:
     """Pass every unexpired revocation and owed revocation to `apply`, then return the
-    counter and the row that holds its seq (None when none does), read at one snapshot."""
+    counter and the rows at the `count` seqs that end at it, in seq order, all read at one
+    snapshot."""
     async with (
         pg.connection() as conn,
         conn.transaction(isolation="repeatable_read", readonly=True),
     ):
         seq = int(await conn.fetchval(f"SELECT {_COUNTER}"))
-        at = None
+        top: list[Any] = []
         if seq:
-            at = await conn.fetchrow(_ROWS.format(tokens="seq = $1", owed="seq = $1"), seq)
+            between = "seq BETWEEN $1 AND $2"
+            top = await conn.fetch(
+                _ROWS.format(tokens=between, owed=between) + " ORDER BY seq",
+                max(seq - count + 1, 1),
+                seq,
+            )
         live = _ROWS.format(tokens=_UNEXPIRED, owed=f"expires_at > {NOW_S}")
         async for r in conn.cursor(live, prefetch=_FETCH):
             apply(_revocation(r))
-    return seq, None if at is None else _revocation(at)
+    return seq, [_revocation(r) for r in top]
 
 
 async def revoked_outright(keys: Sequence[str], owed: str) -> bool:

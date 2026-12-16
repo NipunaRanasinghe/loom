@@ -155,8 +155,8 @@ class _Snapshot:
     """The Postgres mode's revocations, changed one row at a time: each key's version, the
     outright keys with a count of the keys each lower-cased spelling stands for, the
     cutoffs, and each lapsing key's expiry with a heap of them, so a key leaves at its
-    expiry with no read. `seq` is the last revocation seq read into it and `anchor` the row
-    that held it (`_read_delta`)."""
+    expiry with no read. `seq` is the last revocation seq read into it and `kept` the rows
+    its reads returned at the last few seqs, one per key, oldest first (`_read_delta`)."""
 
     def __init__(self) -> None:
         self.versions: dict[str, int] = {}
@@ -167,7 +167,7 @@ class _Snapshot:
         self.lapsing: dict[str, float] = {}
         self.heap: list[tuple[float, str]] = []
         self.seq = 0
-        self.anchor: Revocation | None = None
+        self.kept: list[Revocation] = []
         self.read_at = time.monotonic()
 
     def apply(self, row: Revocation) -> None:
@@ -224,8 +224,10 @@ _queued: list[Revocation] | None = None
 _refreshing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
-# not a setting: the rows a delta read returns at a time, past the one it starts from
+# not a setting: the rows a delta read returns at a time
 _DELTA_PAGE = 10_000
+# not a setting: how many keys' last rows read a snapshot keeps to check the next delta by
+_KEPT = 16
 
 
 def loaded() -> bool:
@@ -426,27 +428,53 @@ def _full_read_due() -> bool:
 
 
 async def _read_delta() -> bool:
-    """Apply the rows of seq `_pg.seq` on, a page at a time; False, applying none, when
-    they cannot be trusted. Each page must start with the row the snapshot holds at that
-    seq, as it was read: after a failover that lost commits the counter falls back, or new
-    writes take the lost seqs and another row holds this one. That row also leaves its seq
-    when its key is written again or swept, which costs this process one full read."""
+    """Apply the rows past seq `_pg.seq`, a page at a time, each page read from the oldest
+    row the snapshot keeps. False when they cannot be trusted, which may show only after
+    some pages were applied; the full read that follows replaces them.
+
+    A failover that lost commits moves the counter back, or new writes take the lost seqs.
+    So each row a page reads up to the snapshot's seq must be the one kept at that seq, and
+    at least one kept row must still be there: it is below every lost seq, so each seq a new
+    write took is read. A kept row leaves its seq when its key is written again, or when the
+    sweep deletes it after it lapsed; one that left otherwise was lost. Without a failover,
+    a refresh reads in full here only when every kept row left between two reads."""
     from server.auth import pg_revocation
 
     snap = _pg
-    if snap.anchor is None:
-        # No row holds the snapshot's seq (none written since the copy, or swept): a moved
+    if not snap.kept:
+        # No row held the snapshot's seq (none written since the copy, or swept): a moved
         # counter cannot be checked.
-        return await pg_revocation.counter() == snap.seq
+        counter, _ = await pg_revocation.delta(snap.seq, 0)
+        return counter == snap.seq
+    gone: set[tuple[str, str]] = set()
     while True:
-        counter, rows = await pg_revocation.delta(snap.seq, _DELTA_PAGE + 1)
-        if counter < snap.seq or not rows or rows[0] != snap.anchor:
+        counter, rows = await pg_revocation.delta(snap.kept[0].seq, _DELTA_PAGE)
+        kept = {row.seq: row for row in snap.kept}
+        old = [row for row in rows if row.seq <= snap.seq]
+        if counter < snap.seq or not old or any(kept.get(row.seq) != row for row in old):
             return False
-        for row in rows[1:]:
+        # A kept row no longer there must have lapsed, or its key be read again past it.
+        now = time.time()
+        gone |= {(r.table, r.key) for r in snap.kept if r not in old and r.expires > now}
+        new = rows[len(old) :]
+        gone -= {(row.table, row.key) for row in new}
+        for row in new:
             snap.apply(row)
-        snap.seq, snap.anchor = rows[-1].seq, rows[-1]
-        if len(rows) <= _DELTA_PAGE:
-            return True
+        if new:
+            snap.seq, snap.kept = new[-1].seq, _last_keys([*snap.kept, *new])
+        if len(rows) < _DELTA_PAGE:
+            return not gone
+
+
+def _last_keys(rows: list[Revocation]) -> list[Revocation]:
+    """The rows of the last `_KEPT` keys of `rows` (in seq order), each key's last: its
+    earlier rows have left their seqs."""
+    last: dict[tuple[str, str], Revocation] = {}
+    for row in reversed(rows):
+        last.setdefault((row.table, row.key), row)
+        if len(last) == _KEPT:
+            break
+    return sorted(last.values(), key=lambda row: row.seq)
 
 
 async def _read_in_full() -> None:
@@ -458,7 +486,7 @@ async def _read_in_full() -> None:
     new = _Snapshot()
     _queued = []  # before the read takes its snapshot: a write it lacks is queued
     try:
-        new.seq, new.anchor = await pg_revocation.full_read(new.apply)
+        new.seq, new.kept = await pg_revocation.full_read(new.apply, _KEPT)
         for row in _queued:
             new.apply(row)
         _install(new)
@@ -842,15 +870,14 @@ async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
 async def list_active(
     subject: str | None = None, *, since: datetime | None = None, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """The unexpired revocations, newest first — the same rows the refresh
-    worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is
-    already paid for at that cadence. It grows with the revoked tokens not yet
-    expired and with every subject an operator or SCIM cut off, whose row never
-    expires. An operator cutoff's row says `kind: cutoff`, SCIM's `kind: scim`, an org
-    admin removal's `kind: org_admin` with its `org`, and each names its subject. With
-    `subject`, only the rows of that subject (its own, an operator cutoff's, SCIM's and
-    its org admin removals in every org); with `since`, only those written since; at most
-    `limit`."""
+    """The unexpired revocations, newest first; under ClickHouse-only the same rows the
+    refresh worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is already
+    paid for at that cadence. It grows with the revoked tokens not yet expired and with
+    every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
+    row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
+    with its `org`, and each names its subject. With `subject`, only the rows of that
+    subject (its own, an operator cutoff's, SCIM's and its org admin removals in every org);
+    with `since`, only those written since; at most `limit`."""
     rows = await _active_rows(subject, since, limit)
     out = []
     for r in rows:

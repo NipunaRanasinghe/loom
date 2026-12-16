@@ -3,9 +3,10 @@ each test in a database of its own (`server/auth/revocation.py` over
 `server/auth/pg_revocation.py`): a writer holds the revocation counter until it commits, so
 seqs commit in order and a rolled-back seq is handed out again; another process's
 revocations, cutoffs and owed revocations reach a process at its next delta; a steady
-refresh is one statement on the two seq indexes that returns only the row it starts from; a
-burst is read in pages; a failover that lost commits makes a full read; and a row the
-upgrade copied (seq 0) is in the snapshot after boot."""
+refresh is one statement on the two seq indexes that returns only the rows the process keeps
+to check it by; a burst is read in pages; a failover that lost commits makes a full read,
+and the newest revocation written again does not; and a row the upgrade copied (seq 0) is in
+the snapshot after boot."""
 
 from __future__ import annotations
 
@@ -28,8 +29,8 @@ pytestmark = pytest.mark.asyncio
 # A revocation that takes the next seq in its writer's transaction, as every write does.
 _TAKE = (
     pg_revocation.NEXT_SEQ + "INSERT INTO loom.revoked_tokens "
-    "(kind, key, expires_at, version, seq) "
-    "VALUES ('subject_or_jti', $1, '2105-12-31', 1, (SELECT seq FROM s)) RETURNING seq"
+    "(kind, key, folded, expires_at, version, seq) "
+    "VALUES ('subject_or_jti', $1, lower($1), '2105-12-31', 1, (SELECT seq FROM s)) RETURNING seq"
 )
 _STATE = ("_revoked_jtis", "_revoked_folded", "_revoked_before", "_cut_off", "_pg", "_loaded")
 
@@ -182,8 +183,9 @@ async def _seed(admin: Any, n: int, *, owed: int = 0, grants: int = 0) -> None:
     await admin.execute(
         "WITH s AS (INSERT INTO loom.revocation_seq AS c (seq) VALUES ($1) "
         "ON CONFLICT (one) DO UPDATE SET seq = c.seq + $1 RETURNING c.seq) "
-        "INSERT INTO loom.revoked_tokens (kind, key, expires_at, version, seq) "
-        "SELECT 'subject_or_jti', 'seeded-' || g, '2105-12-31', 1, (SELECT seq FROM s) - $1 + g "
+        "INSERT INTO loom.revoked_tokens (kind, key, folded, expires_at, version, seq) "
+        "SELECT 'subject_or_jti', 'seeded-' || g, 'seeded-' || g, '2105-12-31', 1, "
+        "(SELECT seq FROM s) - $1 + g "
         "FROM generate_series(1, $1) g",
         n,
     )
@@ -216,9 +218,11 @@ async def test_a_steady_refresh_is_one_statement_on_both_seq_indexes(
     monkeypatch.setattr(pg, "fetch", recorded)
     await revocation.refresh()
     (sql, args), *rest = sent
-    assert rest == [] and args == (20_000, 10_001)
+    first = 20_000 - revocation._KEPT + 1
+    assert rest == [] and args == (first, 10_000)
     rows = await admin.fetch(sql, *args)
-    assert [r["key"] for r in rows] == ["seeded-20000"]  # the row it starts from alone
+    # the rows it keeps alone
+    assert [r["key"] for r in rows] == [f"seeded-{n}" for n in range(first, 20_001)]
     plan = "\n".join(r[0] for r in await admin.fetch("EXPLAIN " + sql, *args))
     assert "Index Scan using revoked_tokens_seq" in plan, plan
     assert "oauth_state_owed_seq" in plan, plan
@@ -253,6 +257,18 @@ async def test_a_failover_that_lost_commits_makes_a_full_read(
     assert reads["full"] == 2
     assert all(revocation.is_revoked(f"new-{n}") for n in range(3))
     assert not revocation.is_revoked("tok-3") and not revocation.is_revoked("tok-4")
+
+
+async def test_the_newest_revocation_written_again_costs_no_full_read(
+    admin: Any, reads: dict[str, int]
+) -> None:
+    await revocation.revoke("first", reason="", revoked_by="cli")
+    await revocation.revoke("tok", reason="", revoked_by="cli")
+    await revocation.refresh()
+    with another_process():
+        await revocation.revoke("tok", reason="again", revoked_by="cli")  # leaves seq 2
+    await revocation.refresh()
+    assert reads["full"] == 1 and revocation._pg.seq == 3 and revocation.is_revoked("tok")
 
 
 async def test_a_copied_row_is_in_the_snapshot_after_boot(

@@ -310,6 +310,7 @@ def _read(key: str, seq: int = 0, **row: Any) -> dict[str, Any]:
 async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
     postgres: _Postgres,
 ) -> None:
+    postgres.answers["LEFT JOIN LATERAL"] = [{"counter": 0, "source": None}]
     postgres.answers["SELECT coalesce((SELECT seq FROM loom.revocation_seq), 0)"] = 0
     postgres.answers["expires_at > clock_timestamp() UNION ALL"] = [
         _read(SCIM_PREFIX + "bob\x00x", version=3),
@@ -318,10 +319,10 @@ async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
     ]
     await revocation.refresh()
     assert revocation.loaded()
-    begin, counter, read, again = (sql for sql, _ in postgres.sent)
-    # The counter and every row at one snapshot, then the counter again for the delta.
+    (begin, _), (counter, _), (read, _), (again, args) = postgres.sent
+    # The counter and every row at one snapshot, then the counter alone for the delta.
     assert begin == "BEGIN {'isolation': 'repeatable_read', 'readonly': True}"
-    assert "loom.revocation_seq" in counter and again == counter
+    assert "loom.revocation_seq" in counter and "LEFT JOIN LATERAL" in again and args == (0, 0)
     assert "UNION ALL" in read and "record_type = 'revocation_owed'" in read
     assert revocation.is_revoked("bob\x00x")  # SCIM's key, its NUL kept
     assert revocation.is_revoked("fam-1")  # an owed revocation
@@ -333,6 +334,7 @@ async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
 async def test_a_failed_refresh_keeps_the_snapshot_until_it_goes_stale(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    postgres.answers["LEFT JOIN LATERAL"] = [{"counter": 0, "source": None}]
     postgres.answers["SELECT coalesce((SELECT seq FROM loom.revocation_seq), 0)"] = 0
     postgres.answers["FROM loom.revoked_tokens"] = [_read("tok-1")]
     await revocation.refresh()
