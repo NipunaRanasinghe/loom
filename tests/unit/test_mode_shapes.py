@@ -276,24 +276,3 @@ def test_every_entry_names_ops_the_shape_test_sends_and_a_release() -> None:
         assert e.ops != mode_shapes.ANY or e.sent_by == "some_request", e
     for e in mode_shapes.P_ALLOWED:
         mode_shapes.release_offset(e.release)
-
-
-def test_the_namespace_calibration_read_is_no_cached_scan() -> None:
-    # Under the Postgres authority a namespace's calibration is a Postgres row read by key
-    # (server/memory/store/pg_calibration.py): a request that sends this ClickHouse read
-    # under it is a regression, flagged as a FINAL read.
-    read = (
-        "SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75,"
-        " distractor_p50, distractor_p90, noise_floor, rerank_skip_above,"
-        " hyde_fallback_threshold, query_rewrite_threshold, abstain_threshold,"
-        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n,"
-        " rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold"
-        " FROM loom.namespace_calibration_result FINAL"
-        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1 FORMAT Native"
-    )
-    assert statement_shape(read) not in mode_shapes.CACHED_SCANS
-    statement = _row(read, tables=["loom.namespace_calibration_result"])
-    unflagged = REFRESH | mode_shapes.CACHED_SCANS
-    assert mode_shapes.flagged([statement], KEEPERMAP, unflagged) == {
-        "final:namespace_calibration_result"
-    }

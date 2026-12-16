@@ -1,9 +1,9 @@
 """The similarity calibrations under the Postgres authority, against Postgres, on a database
 of the test's own (LOOM_PG_DSN): a namespace's row and the cluster's read back field by
-field with no ClickHouse statement, a write of a lower version changes nothing, a search
-reads the namespace's row once per cache miss, and the boot copies insert each row once
-and truncate the ClickHouse tables (server/memory/store/pg_calibration.py,
-server/memory/app/embedder_calibration.py, server/memory/app/calibration_boot.py)."""
+field with no ClickHouse statement, a write of a lower version changes nothing, and the boot
+copies insert each row once, a page run again included
+(server/memory/store/pg_calibration.py, server/memory/app/embedder_calibration.py,
+server/memory/app/calibration_boot.py)."""
 
 from __future__ import annotations
 
@@ -136,22 +136,29 @@ async def test_the_shared_calibration_is_published_and_adopted_through_postgres(
         ec.set_calibration(old)
 
 
-async def test_the_boot_copies_insert_each_row_once_and_truncate_clickhouse(
-    dsn: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    namespace = {
-        **ec.namespace_calibration_row("o", "n", _calibration()),
-        "calibrated_at": AT,
-        "version": 7,
-    }
-    embedder = {
+def _copied_namespace() -> dict[str, Any]:
+    """A namespace row as the boot reads it from ClickHouse."""
+    row = ec.namespace_calibration_row("o", "n", _calibration())
+    return {**row, "calibrated_at": AT, "version": 7}
+
+
+def _copied_embedder(**fields: Any) -> dict[str, Any]:
+    row = {
         "embedder_model": "m@0",
-        "thresholds_json": "a\x00b",
+        "thresholds_json": "{}",
         "calibration_hash": "h",
         "calibrated_by": "replica-1",
         "calibrated_at": AT,
         "version": 7,
     }
+    return {**row, **fields}
+
+
+async def test_the_boot_copies_insert_each_row_once(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    namespace = _copied_namespace()
+    embedder = _copied_embedder(thresholds_json="a\x00b")
     pages = {
         ("loom.namespace_calibration_result", None): (
             [namespace, {**namespace, "namespace": "m"}],
@@ -168,15 +175,8 @@ async def test_the_boot_copies_insert_each_row_once_and_truncate_clickhouse(
         rows, last = pages[(table, after)]
         return [{c: r[c] for c in columns} for r in rows], last
 
-    class ClickHouse:
-        def __init__(self) -> None:
-            self.statements: list[str] = []
-
-        async def execute(self, sql: str, **_: Any) -> None:
-            self.statements.append(sql)
-
     monkeypatch.setattr(boot_copies, "walk", walk)
-    ch = ClickHouse()
+    ch = NoClickHouse()
     steps = {
         calibration_boot.NAMESPACES: calibration_boot.namespaces_step(ch, unfinished([])),
         calibration_boot.EMBEDDERS: calibration_boot.embedders_step(ch, unfinished([])),
@@ -196,11 +196,28 @@ async def test_the_boot_copies_insert_each_row_once_and_truncate_clickhouse(
     }
     (shared,) = await _stored("loom.embedder_calibration")
     assert shared == {**embedder, "thresholds_json": "a�b", "calibrated_at": AT.replace(tzinfo=UTC)}
-    assert ch.statements == [
-        "TRUNCATE TABLE loom.namespace_calibration_result",
-        "TRUNCATE TABLE loom.embedder_calibration",
-    ]
-    # Passed: a second boot copies nothing and truncates nothing.
+    # Passed: a second boot copies nothing.
     for name, step in steps.items():
         assert await mode_steps.run_once(name, step) == 0
-    assert len(ch.statements) == 2
+
+
+async def test_a_page_copied_again_inserts_nothing_and_keeps_the_stored_row(dsn: str) -> None:
+    # A boot stopped after a page's commit and before the pass copies that page again.
+    for table, columns, row, again in (
+        (
+            "loom.namespace_calibration",
+            pg_calibration.NAMESPACE,
+            _copied_namespace(),
+            {**_copied_namespace(), "noise_floor": 0.25, "version": 8},
+        ),
+        (
+            "loom.embedder_calibration",
+            pg_calibration.EMBEDDER,
+            _copied_embedder(),
+            _copied_embedder(thresholds_json='{"noise_floor": 0.25}', version=8),
+        ),
+    ):
+        async with pg.transaction() as conn:
+            assert await pg_calibration.copy(conn, table, columns, [row]) == 1
+            assert await pg_calibration.copy(conn, table, columns, [row, again]) == 0
+        assert await _stored(table) == [{**row, "calibrated_at": AT.replace(tzinfo=UTC)}]

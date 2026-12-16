@@ -897,8 +897,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
    query that sizes it). Before it serves, the first process under the Postgres authority
    also copies each live working-memory block and conflict allowlist pair into Postgres,
-   about five minutes for a million rows, and the similarity calibrations, in seconds;
-   count the blocks and pairs on ClickHouse with
+   about five minutes for a million rows, and the similarity calibrations, in seconds; count
+   the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL`, and with
    the chart raise `probes.startup.failureThreshold` by 30 for each million, as the startup

@@ -1,6 +1,6 @@
 """The similarity calibrations under the Postgres authority: `loom.namespace_calibration`, a
 namespace's thresholds, and `loom.embedder_calibration`, the cluster's, one row per
-embedding space (schemas/pg_migrations/057_calibration.sql). ClickHouse holds none of these
+embedding space (schemas/pg_migrations/060_calibration.sql). ClickHouse holds none of these
 writes.
 
 A write replaces the stored row unless the stored version is higher, the rule of
@@ -85,16 +85,11 @@ UPSERT_EMBEDDER = (
     f"{_unnest(EMBEDDER)} ON CONFLICT (embedder_model) "
     f"DO UPDATE SET {_replaced(EMBEDDER, EMBEDDER_KEY)}"
 )
-COPY_NAMESPACES = (
-    f"INSERT INTO loom.namespace_calibration ({_names(NAMESPACE)}) {_unnest(NAMESPACE)} "
-    "ON CONFLICT DO NOTHING"
-)
-COPY_EMBEDDERS = (
-    f"INSERT INTO loom.embedder_calibration ({_names(EMBEDDER)}) {_unnest(EMBEDDER)} "
-    "ON CONFLICT DO NOTHING"
-)
 READ_NAMESPACE = (
     f"SELECT {_names(NAMESPACE)} FROM loom.namespace_calibration WHERE org = $1 AND namespace = $2"
+)
+READ_NAMESPACE_MODEL = (
+    "SELECT embedder_model FROM loom.namespace_calibration WHERE org = $1 AND namespace = $2"
 )
 READ_EMBEDDER = (
     "SELECT thresholds_json, calibration_hash, calibrated_by, calibrated_at, version "
@@ -113,8 +108,8 @@ def _arrays(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -> li
 def _refuse_unstorable(key: Sequence[str], texts: Sequence[str]) -> None:
     if pg.unstorable_key(key) or pg.unstorable(texts):
         raise ValidationError(
-            "the calibration's namespace or embedder model holds a NUL character or a lone "
-            "surrogate, or is longer than Postgres can index"
+            "the calibration holds a NUL character or a lone surrogate, or a namespace or "
+            "embedder model longer than Postgres can index"
         )
 
 
@@ -130,6 +125,14 @@ async def namespace_row(org: str, namespace: str) -> dict[str, Any] | None:
         return None  # no row holds what Postgres cannot store
     row = await pg.fetchrow(READ_NAMESPACE, org, namespace)
     return dict(row) if row is not None else None
+
+
+async def namespace_model(org: str, namespace: str) -> str | None:
+    """`embedder_model` as the namespace's row stores it, or None without a row."""
+    if pg.unstorable_key([org, namespace]):
+        return None
+    row = await pg.fetchrow(READ_NAMESPACE_MODEL, org, namespace)
+    return str(row["embedder_model"]) if row is not None else None
 
 
 async def upsert_embedder(row: Mapping[str, Any]) -> None:
@@ -148,17 +151,16 @@ async def embedder_row(key: str) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-async def copy_namespaces(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """Insert copied namespace rows, each kept as it is if its namespace is already stored;
-    the rows inserted. Every key and text is storable."""
-    return await _copy(conn, COPY_NAMESPACES, _arrays(rows, NAMESPACE)) if rows else 0
-
-
-async def copy_embedders(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """`copy_namespaces` for the embedding spaces' rows."""
-    return await _copy(conn, COPY_EMBEDDERS, _arrays(rows, EMBEDDER)) if rows else 0
-
-
-async def _copy(conn: Any, sql: str, arrays: list[list[Any]]) -> int:
-    status = await conn.execute(sql, *arrays)
+async def copy(
+    conn: Any, table: str, columns: Mapping[str, str], rows: Sequence[Mapping[str, Any]]
+) -> int:
+    """Insert copied rows into `table`, whose columns are `columns` (`NAMESPACE` or
+    `EMBEDDER`), each kept as it is if its key is already stored; the rows inserted. Every
+    key and text is storable."""
+    if not rows:
+        return 0
+    status = await conn.execute(
+        f"INSERT INTO {table} ({_names(columns)}) {_unnest(columns)} ON CONFLICT DO NOTHING",
+        *_arrays(rows, columns),
+    )
     return int(status.split()[-1])

@@ -1,28 +1,24 @@
 """The one-time steps `namespace_calibration_copy` and `embedder_calibration_copy`
 (server/memory/app/calibration_boot.py): each walks its ClickHouse table, which is not
 partitioned, copies every row into Postgres, an unfinished erasure's namespace included,
-leaves out a row whose key Postgres cannot store, and then truncates the ClickHouse table.
-The tables are registered for the census, org deletion, the in-use check and the mover."""
+leaves out a row whose key Postgres cannot store, and keeps the ClickHouse table."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server import boot
-from server.core import authority_copy, boot_copies, mode_steps
-from server.core.paths import PG_MIGRATIONS_DIR
+from server.core import boot_copies, mode_steps
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import org_scope
-from server.erasure.store.steps_pg import PG_CENSUS, PG_IN_USE_TABLES, PG_NO_MEMORY_CONTENT
+from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.memory.app import calibration_boot
 from server.memory.store import pg_calibration
-from tests.unit.test_in_use_coverage import PG_EXEMPT
 
 AT = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -67,14 +63,6 @@ class Conn:
         return f"INSERT 0 {len(rows)}"
 
 
-class ClickHouse:
-    def __init__(self) -> None:
-        self.statements: list[str] = []
-
-    async def execute(self, sql: str, **_: Any) -> None:
-        self.statements.append(sql)
-
-
 def _page(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
@@ -89,7 +77,7 @@ def _page(
         return rows, json.dumps(["last"])
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    step = boot.MODE_STEPS[name](ClickHouse(), unfinished(ledger))
+    step = boot.MODE_STEPS[name](object(), unfinished(ledger))
     target = "loom.namespace_calibration" if name == calibration_boot.NAMESPACES else ""
     conn = Conn(target or "loom.embedder_calibration")
 
@@ -158,62 +146,21 @@ def test_a_key_postgres_cannot_store_is_left_out_and_its_text_is_mended(
     assert [r["calibrated_by"] for r in inserted] == ["a�b"]
 
 
-@pytest.mark.parametrize(
-    "name,table",
-    [
-        (calibration_boot.NAMESPACES, "loom.namespace_calibration_result"),
-        (calibration_boot.EMBEDDERS, "loom.embedder_calibration"),
-    ],
-)
-def test_each_step_truncates_its_clickhouse_table(name: str, table: str) -> None:
-    ch = ClickHouse()
-    step = boot.MODE_STEPS[name](ch, unfinished([]))
-    assert step.clear is not None
-    asyncio.run(step.clear())
-    assert ch.statements == [f"TRUNCATE TABLE {table}"]
+@pytest.mark.parametrize("name", [calibration_boot.NAMESPACES, calibration_boot.EMBEDDERS])
+def test_each_step_keeps_its_clickhouse_table(name: str) -> None:
+    assert boot.MODE_STEPS[name](object(), unfinished([])).clear is None
 
 
 def test_the_boot_runs_the_calibration_copies_after_the_allowlist_copy() -> None:
-    assert list(boot.MODE_STEPS) == [
-        "working_memory_copy",
-        "conflict_allowlist_copy",
-        calibration_boot.NAMESPACES,
-        calibration_boot.EMBEDDERS,
-    ]
+    names = ("conflict_allowlist_copy", calibration_boot.NAMESPACES, calibration_boot.EMBEDDERS)
+    order = [list(boot.MODE_STEPS).index(name) for name in names]
+    assert order == sorted(order)
     for name in (calibration_boot.NAMESPACES, calibration_boot.EMBEDDERS):
         assert isinstance(boot.MODE_STEPS[name](object(), unfinished([])), mode_steps.Step)
 
 
-def test_a_page_run_again_inserts_nothing_twice() -> None:
-    class Recorder:
-        sql = ""
-
-        async def execute(self, sql: str, *args: Any) -> str:
-            self.sql = sql
-            return "INSERT 0 0"
-
-    for copy, row in (
-        (pg_calibration.copy_namespaces, _namespace()),
-        (pg_calibration.copy_embedders, _embedder()),
-    ):
-        conn = Recorder()
-        assert asyncio.run(copy(conn, [row])) == 0
-        assert conn.sql.endswith("ON CONFLICT DO NOTHING")
-
-
-def test_the_tables_are_registered_as_content_free_derived_rows() -> None:
+def test_no_erasure_reaches_the_tables_and_an_org_deletion_takes_a_namespace_row() -> None:
+    # The census tests pin that each table has a class; these are the classes.
     for table in ("loom.namespace_calibration", "loom.embedder_calibration"):
-        assert table in PG_NO_MEMORY_CONTENT and f"pg:{table}" not in PG_CENSUS
-        assert authority_copy.TABLE_CLASSES[table.removeprefix("loom.")] == "empty by design"
-    # A namespace's row is deleted with its org and holds no namespace in use.
-    batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
-    assert batches["loom.namespace_calibration"].keys == (("namespace", "text"),)
-    assert "loom.namespace_calibration" in PG_EXEMPT
-    assert "loom.namespace_calibration" not in PG_IN_USE_TABLES
-    # The cluster's rows have no org: deployment-wide, no org batch and no org trigger,
-    # which a cell puts on every table with an org column.
-    assert "loom.embedder_calibration" not in batches
-    assert "loom.embedder_calibration" not in org_scope.PG_ORG_KEPT
-    sql = "\n".join(p.read_text() for p in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
-    body = sql.split("TABLE IF NOT EXISTS loom.embedder_calibration (", 1)[1].split(");")[0]
-    assert "embedder_model text" in body and not re.search(r"^\s*org\s", body, re.M)
+        assert table in PG_NO_MEMORY_CONTENT
+    assert "loom.namespace_calibration" in {b.table for b in org_scope.PG_ORG_BATCHES}

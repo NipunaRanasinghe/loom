@@ -587,8 +587,8 @@ MODEL = "stub-embedder-1"
 
 
 class _Postgres:
-    """Postgres behind a recording fake: each statement with its arguments; `row` is what
-    a read returns."""
+    """Postgres behind a recording fake: each statement with its arguments; `row` is what a
+    read returns."""
 
     def __init__(self) -> None:
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
@@ -663,12 +663,13 @@ async def test_under_postgres_the_namespace_read_is_one_statement_per_cache_miss
     assert _gates(first) == _gates(c) and first.distractor_pairs_n == c.distractor_pairs_n
     assert await ec.get_namespace_calibration("o", "n") is first
     assert postgres.statements == [(pg_calibration.READ_NAMESPACE, ("o", "n"))]
-    # The worker's read of the stored key is the same point read.
+    # The worker's read of the stored key reads that column alone.
     assert await ec.get_namespace_calibration_stored_key("o", "n") == ec.shared_key(MODEL)
+    assert postgres.statements[-1] == (pg_calibration.READ_NAMESPACE_MODEL, ("o", "n"))
     # A write drops the cache: the next search reads the row again.
     await ec.persist_namespace_calibration("o", "n", c)
     await ec.get_namespace_calibration("o", "n")
-    assert [s for s, _ in postgres.statements].count(pg_calibration.READ_NAMESPACE) == 3
+    assert [s for s, _ in postgres.statements].count(pg_calibration.READ_NAMESPACE) == 2
 
 
 async def test_under_postgres_a_namespace_without_a_row_falls_through_and_is_cached(
