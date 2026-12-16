@@ -501,6 +501,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "working_memory_copy": _working_memory,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "conflict_allowlist_copy": _conflict_allowlist,
+    # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "namespace_calibration_copy": _namespace_calibrations,
     "embedder_calibration_copy": _embedder_calibrations,
 }
