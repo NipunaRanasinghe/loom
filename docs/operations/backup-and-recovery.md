@@ -568,12 +568,14 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   and their projection together (the `conversation_states` step). After a Postgres
   restore it writes back into the heads each message's newer projection version from the
   point less the margin, deletes a restored head whose message's latest version is a
-  tombstone nobody claimed (the projection is its only copy), and sends every head the
-  projection lacks. After a ClickHouse restore it takes back each compaction whose summary
-  the restore lost, so its turns read live as in ClickHouse-only, tombstones again the
-  turns that hold no tombstone of each kept summary of a compaction from the point less
-  the margin, sends every head again, and runs each removing unsave after the point
-  again, up to the `ts` the release recorded.
+  tombstone nobody claimed (the projection is its only copy) unless the head holds a
+  release, which takes the tombstone, and sends every head the projection lacks. After a
+  ClickHouse restore it takes back each compaction whose summary the restore lost, so its
+  turns read live as in ClickHouse-only. In each namespace where a publication landed
+  since the point less the margin (Postgres `conversation_marks`), for each summary it
+  kept, it tombstones again every turn the summary names that holds no tombstone, since a
+  tombstone can land long after its compaction. Then it sends every head again and runs
+  each removing unsave after the point again, up to the `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

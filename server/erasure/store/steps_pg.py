@@ -51,7 +51,7 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -1013,13 +1013,28 @@ _RECORD_SAVED = """, recorded AS (
     SELECT $1, $4, namespace, thread_id, agent, msg_id FROM gone WHERE $4::uuid IS NOT NULL
     ON CONFLICT DO NOTHING
 )"""
-# A page of the heads a user ($3) released, recorded with each release's `ts`: each
-# deleted, except one a pending tombstone holds, which only loses its release.
-_RELEASED_PAGE = """
+# At most $2 of the heads a user ($3) released, in key order, locked.
+_RELEASED = """
+FROM loom.conversation_states s WHERE s.org = $1 AND s.released_by = $3
+    AND s.released_by <> ''
+ORDER BY s.namespace, s.thread_id, s.agent, s.msg_id LIMIT $2 FOR UPDATE OF s
+"""
+_LOCK_RELEASED = f"SELECT 1 {_RELEASED}"
+# A page of them, which `_LOCK_RELEASED` locked in the statement before, recorded with each
+# release's `ts`: each deleted, except one whose tombstone's publication (a $5 job naming
+# no user, as a tombstone's does) is still ready or running, which only loses its release,
+# with no new version, for that publication's landing to delete it (`delete_landed`).
+_RELEASED_PAGE = f"""
 WITH picked AS (
-    SELECT namespace, thread_id, agent, msg_id, released_ts, tombstoned_at IS NOT NULL AS held
-    FROM loom.conversation_states WHERE org = $1 AND released_by = $3 AND released_by <> ''
-    ORDER BY namespace, thread_id, agent, msg_id LIMIT $2 FOR UPDATE
+    SELECT s.namespace, s.thread_id, s.agent, s.msg_id, s.released_ts,
+        s.tombstoned_at IS NOT NULL AND EXISTS (
+            SELECT 1 FROM loom.jobs j WHERE j.org = $1 AND j.kind = $5
+              AND j.namespace = s.namespace
+              AND (j.payload->>'thread_id') COLLATE "C" = s.thread_id
+              AND j.state IN ('ready', 'running') AND j.payload->'users' = '{{}}'::jsonb
+              AND j.payload->'keys' @> jsonb_build_array(jsonb_build_array(s.agent, s.msg_id))
+        ) AS held
+    {_RELEASED}
 ), recorded AS (
     INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id,
         released_ts)
@@ -1038,8 +1053,33 @@ SELECT count(*) FROM picked
 """
 
 
-def _state_page(pred: str, order: str, *, record: bool = False) -> str:
-    return _DELETE_STATE_PAGE.format(pred=pred, order=order, record=_RECORD_SAVED if record else "")
+# A page of a scope's heads in `conn`'s transaction, given its row limit: returns how many
+# heads it picked.
+_Page = Callable[[Any, int], Awaitable[int]]
+
+
+def _state_page(org: str, pred: str, order: str, *args: Any, record: bool = False) -> _Page:
+    """A page of `_DELETE_STATE_PAGE`, which binds the org, the limit, then `args`."""
+    sql = _DELETE_STATE_PAGE.format(pred=pred, order=order, record=_RECORD_SAVED if record else "")
+
+    async def page(conn: Any, limit: int) -> int:
+        return int(await conn.fetchval(sql, org, limit, *args))
+
+    return page
+
+
+def _released_page(org: str, user_id: str, erasure: UUID | None) -> _Page:
+    """A page of the heads the user released. They are locked first, so the statement that
+    reads their publications takes its snapshot once a completion that locked one has
+    committed: a tombstone whose job that completion ended counts as landed."""
+
+    async def page(conn: Any, limit: int) -> int:
+        await conn.execute(_LOCK_RELEASED, org, limit, user_id)
+        return int(
+            await conn.fetchval(_RELEASED_PAGE, org, limit, user_id, erasure, STATE_PUBLISH_KIND)
+        )
+
+    return page
 
 
 def _erasure_id() -> UUID | None:
@@ -1051,24 +1091,24 @@ def _erasure_id() -> UUID | None:
 
 
 async def _erase_states(
-    org: str, pages: list[tuple[str, tuple[Any, ...]]], *, session: tuple[str, str] | None = None
+    org: str, pages: list[_Page], *, session: tuple[str, str] | None = None
 ) -> int:
-    """The scope's conversation message heads out of Postgres. `pages` are its page
-    statements in order, each with its arguments from $3, each run a transaction of at
-    most `pg_erasure_page_rows` heads at a time until one picks fewer; the last
-    transaction marks the step. A session's thread's publish jobs are then fenced, waited
-    out and deleted; the other scopes leave theirs to `pg_cell_jobs.delete`."""
+    """The scope's conversation message heads out of Postgres. `pages` are its pages in
+    order, each run a transaction of at most `pg_erasure_page_rows` heads at a time until
+    one picks fewer; the last transaction marks the step. A session's thread's publish
+    jobs are then fenced, waited out and deleted; the other scopes leave theirs to
+    `pg_cell_jobs.delete`."""
     limit = settings.pg_erasure_page_rows
     removed = 0
     fenced = None
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated(session_class="long") as conn:
-        for n, (sql, args) in enumerate(pages):
+        for n, page in enumerate(pages):
             last = n == len(pages) - 1 and session is None
             picked = limit
             while picked == limit:
                 async with conn.transaction():
-                    picked = int(await conn.fetchval(sql, org, limit, *args))
+                    picked = await page(conn, limit)
                     if picked < limit and last:
                         await _mark_step(conn, org)
                 removed += picked
@@ -1097,8 +1137,8 @@ async def delete_pg_conversation_states_by_namespace(
     if pg.unstorable(org) or not names:
         return 0
     # One namespace at a time, so each page is a range of the primary key.
-    page = _state_page("namespace = $3", "thread_id, agent, msg_id")
-    return await _erase_states(org, [(page, (ns,)) for ns in names])
+    pages = [_state_page(org, "namespace = $3", "thread_id, agent, msg_id", ns) for ns in names]
+    return await _erase_states(org, pages)
 
 
 async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
@@ -1108,10 +1148,14 @@ async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
         return 0
     erasure = _erasure_id()
     saved = _state_page(
-        "user_id = $3 AND user_id <> '-'", "namespace, thread_id, agent, msg_id", record=True
+        org,
+        "user_id = $3 AND user_id <> '-'",
+        "namespace, thread_id, agent, msg_id",
+        user_id,
+        erasure,
+        record=True,
     )
-    args = (user_id, erasure)
-    return await _erase_states(org, [(saved, args), (_RELEASED_PAGE, args)])
+    return await _erase_states(org, [saved, _released_page(org, user_id, erasure)])
 
 
 async def delete_pg_conversation_states_by_session(
@@ -1121,10 +1165,10 @@ async def delete_pg_conversation_states_by_session(
     publications."""
     if pg.unstorable((org, namespace, session_id)):
         return 0  # no row holds what Postgres cannot store
-    page = _state_page("namespace = $3 AND thread_id = $4", "agent, msg_id")
-    return await _erase_states(
-        org, [(page, (namespace, session_id))], session=(namespace, session_id)
+    page = _state_page(
+        org, "namespace = $3 AND thread_id = $4", "agent, msg_id", namespace, session_id
     )
+    return await _erase_states(org, [page], session=(namespace, session_id))
 
 
 class ErasedMessages(NamedTuple):

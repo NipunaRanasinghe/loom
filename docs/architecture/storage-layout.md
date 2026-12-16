@@ -606,10 +606,12 @@ them; until then no write path writes a head.
   keeps, the release a removing unsave leaves (`released_by`, and `released_ts`, the
   head's `ts` then, which bounds the rows the unsave deleted), or a tombstone with the
   compaction summary it belongs to (`summary_msg_id`, `''` for an undo's). A later claim
-  clears the release. `ts` is the newest `ts` of the message's rows a writer read and
-  only rises; `version` is the commit's clock in microseconds and rises with every write
-  of the head, so the projection's `ReplacingMergeTree(version)` orders the versions as
-  Postgres committed them. A key Postgres cannot store (`pg.unstorable`) has no head.
+  clears the release; a later tombstone keeps it, and the head stays past the tombstone's
+  landing until retention or the releaser's erasure. `ts` is the newest `ts` of the
+  message's rows a writer read and only rises; `version` is the commit's clock in
+  microseconds and rises with every write of the head, so the projection's
+  `ReplacingMergeTree(version)` orders the versions as Postgres committed them. A key
+  Postgres cannot store (`pg.unstorable`) has no head.
 - **The saver.** `claim_saved` claims a head nobody else owns and no tombstone holds,
   then, in the same transaction, checks that no unfinished erasure recorded the key in
   `erased_messages` and reads ClickHouse for a tombstone, a landed one whose head is gone
@@ -623,11 +625,12 @@ them; until then no write path writes a head.
   erasure finds the thread's. A writer that answers once its rows land enqueues the job
   running under a delivery lease and sends it itself (`state_publish.send`); when the send
   fails it answers `PUBLICATION_PENDING` and the delivery pass sends the job. The
-  transaction that ends a job deletes the unclaimed tombstone heads it sent, each still at
-  the version sent (`delete_landed`): the projection keeps those tombstones, so no head
-  is left per compacted turn once its publication landed. A landed publication marks its
-  namespace in `conversation_marks`, and a read in a namespace marked within the
-  read-your-writes window reads sequentially (`state_publish.conversation_reads`).
+  transaction that ends a job deletes the unclaimed tombstone heads it sent that hold no
+  release, each still at the version sent (`delete_landed`): the projection keeps those
+  tombstones, so no head is left per compacted turn once its publication landed. A landed
+  publication marks its namespace in `conversation_marks`, and a read in a namespace
+  marked within the read-your-writes window reads sequentially
+  (`state_publish.conversation_reads`).
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
   `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping
   column as in `sql_v1_conversations`, or an export) on `conversations` is rewritten
@@ -650,11 +653,11 @@ them; until then no write path writes a head.
   scope's heads `LOOM_PG_ERASURE_PAGE_ROWS` a transaction and marks the step only in its
   last transaction. The user scope records each page's keys in `erased_messages` (ids
   only, deleted with the erasure's `erasure_ledger` row): the heads the user saved or
-  claims, then those the user released, with their `released_ts`; a released head a
-  pending tombstone holds has its release cleared instead, and its landing deletes it.
-  Once the session scope's heads are gone, a transaction of its own fences the thread's
-  publish jobs (a completion locks its jobs before its heads, so a page holding heads
-  would deadlock with it), and the step waits out their leases before
+  claims, then those the user released, with their `released_ts`; a released head whose
+  tombstone's publication has not ended has its release cleared instead, and its landing
+  deletes it. Once the session scope's heads are gone, a transaction of its own fences the
+  thread's publish jobs (a completion locks its jobs before its heads, so a page holding
+  heads would deadlock with it), and the step waits out their leases before
   `conversations.tombstone` deletes the thread's projection rows. Under the Postgres
   authority `conversations.tombstone` deletes the scope's projection rows and, in the user
   scope, the `conversations` and `conversation_embeddings` rows of the messages

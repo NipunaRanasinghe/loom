@@ -5,9 +5,9 @@
 -- One head per message key: a message a user saved, the claim a flag-clearing unsave
 -- keeps, the release a removing unsave leaves (`released_by`, with the head's `ts` at the
 -- release as `released_ts`), and, until its publication to ClickHouse's
--- `loom.conversation_states` lands, a tombstone nobody claimed. `ts` is the newest `ts` of
--- the message's rows, `version` the commit's clock in microseconds, rising with every
--- write of the head. A tombstone head nobody claimed is inserted, then deleted once its
+-- `loom.conversation_states` lands, a tombstone nobody claimed or released. `ts` is the
+-- newest `ts` of the message's rows, `version` the commit's clock in microseconds, rising
+-- with every write of the head. Such a tombstone head is inserted, then deleted once its
 -- row lands: the table is vacuumed by a fixed count of dead rows.
 CREATE TABLE IF NOT EXISTS loom.conversation_states (
     org text COLLATE "C" NOT NULL,

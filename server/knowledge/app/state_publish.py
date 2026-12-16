@@ -9,7 +9,8 @@ it now, at its version, while the head still names the job's saver: a key whose 
 later write gave to another user is that write's to send, under its own job, which the
 other user's erasure fences. Once a job's rows land, the namespaces they belong to are
 marked for read-your-writes (`conversation_reads`), and the completion that ends the job
-deletes the unclaimed tombstone heads it sent: the projection keeps those tombstones.
+deletes the unclaimed tombstone heads it sent that hold no release: the projection keeps
+those tombstones.
 """
 
 from __future__ import annotations
@@ -81,7 +82,8 @@ async def publish_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[li
 
 
 def _pick(row: dict[str, Any]) -> states.Sent | None:
-    """An unclaimed tombstone sent, at its version: its head leaves once its job ends."""
+    """An unclaimed tombstone sent, at its version: its head leaves once its job ends,
+    unless it holds a release."""
     if row["tombstoned_at"] is None or row["user_id"] != "-":
         return None
     return (
@@ -99,8 +101,8 @@ async def _sent(rows: list[dict[str, Any]]) -> None:
 
 
 async def _completed(conn: Any, ended: list[jobs.Job], picked: list[states.Sent]) -> None:
-    """Delete the unclaimed tombstone heads the ended jobs sent. A job whose token moved
-    left its keys' heads to whoever holds it now."""
+    """Delete the unclaimed tombstone heads the ended jobs sent, those that hold no
+    release. A job whose token moved left its keys' heads to whoever holds it now."""
     named = {k for job in ended for k in _keys(job)}
     await states.delete_landed(conn, [p for p in picked if (p[0], p[1], p[2:5]) in named])
 

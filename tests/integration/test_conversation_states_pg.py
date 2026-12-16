@@ -5,9 +5,10 @@ a tombstone refuses a save before and after its landing deleted its head, an unf
 erasure that took a key refuses its save, tombstones skip saved and tombstoned messages, a
 release supersedes the saved version, a landing deletes the unclaimed tombstone heads it
 sent and keeps a claimed one, a send that fails leaves its job to the delivery pass, the
-user erasure records what it takes and clears a released head a pending tombstone holds,
-the session erasure fences its jobs once its heads are gone, the retention walk deletes
-what governs nothing, the restores, and a head's size."""
+user erasure records what it takes, deletes a released head whose tombstone landed and
+clears one a pending tombstone holds, the session erasure fences its jobs once its heads
+are gone, the retention walk deletes what governs nothing, the restores, and a head's
+size."""
 
 from __future__ import annotations
 
@@ -76,6 +77,16 @@ async def _compact(
         sent = await states.publish(conn, org, NS, heads, held=held)
     await state_publish.send(sent)
     return heads
+
+
+async def _release(org: str, key: states.Key, user: str) -> states.Head:
+    """A removing unsave by `user`: the head it leaves, sent once committed."""
+    async with pg.transaction() as conn:
+        head = await states.release_saved(conn, org, NS, key, user_id=user)
+        assert head is not None
+        held = await states.publish(conn, org, NS, [head], held=True)
+    await state_publish.send(held)
+    return head
 
 
 async def _head(org: str, key: states.Key) -> states.Head | None:
@@ -272,21 +283,26 @@ async def test_a_user_erasure_takes_what_its_user_saved_and_released(
     stores: str, ch_client: Any
 ) -> None:
     org = unique_org("states")
-    saved, released, held, other = (("t", "a", m) for m in ("saved", "rel", "held", "other"))
-    for key in (saved, released, held):
+    saved, released, held, landed, other = (
+        ("t", "a", m) for m in ("saved", "rel", "held", "landed", "other")
+    )
+    for key in (saved, released, held, landed):
         assert await _save(org, key, "u")
     assert await _save(org, other, "v")
     releases = {}
-    for key in (released, held):
-        async with pg.transaction() as conn:
-            head = await states.release_saved(conn, org, NS, key, user_id="u")
-            assert head is not None
-            await state_publish.send(await states.publish(conn, org, NS, [head], held=True))
-        releases[(NS, *key)] = head.ts
+    for key in (released, held, landed):
+        releases[(NS, *key)] = (await _release(org, key, "u")).ts
     # A compaction tombstones `held` and raises its ts; its publication waits for the
     # delivery pass.
     [tomb] = await _compact(org, [held], held=False)
-    assert tomb.saver == "-" and tomb.ts > tomb.released_ts == releases[(NS, *held)]
+    assert tomb.saver == "-"
+    assert tomb.released_ts is not None
+    assert tomb.released_ts == releases[(NS, *held)]
+    assert tomb.ts > tomb.released_ts
+    # Another's lands on `landed`, whose head keeps its release.
+    await _compact(org, [landed], summary="s2")
+    stays = await _head(org, landed)
+    assert stays is not None and stays.tombstoned_at is not None and stays.released_by == "u"
     erasure = uuid.uuid4()
     await pg.execute(
         "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
@@ -305,6 +321,7 @@ async def test_a_user_erasure_takes_what_its_user_saved_and_released(
         "ORDER BY msg_id",
         org,
     )
+    # `landed`'s tombstone is in the projection, so its head goes; `held`'s is not.
     assert [tuple(r) for r in rows] == [("held", "-", ""), ("other", "v", "")]
     kept = await _head(org, held)
     assert kept is not None and kept.released_ts is None
@@ -314,6 +331,63 @@ async def test_a_user_erasure_takes_what_its_user_saved_and_released(
     await loop.run([state_publish.PUBLISHER], until=loop.budget_end())
     assert await _head(org, held) is None
     assert _served(ch_client, org)["held"] == ("-", False, True)
+
+
+async def test_a_user_erasure_reads_a_publication_a_completion_ended_while_it_waited(
+    stores: str,
+) -> None:
+    """A completion ends its job, then locks the released tombstone head it sent, which
+    `delete_landed` keeps. The erasure's page waits for that lock before it reads the job,
+    so it sees the tombstone landed and deletes the head: had it read the job before the
+    wait, it would only clear the release, and nothing would delete the head."""
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "u")
+    await _release(org, key, "u")
+    [tomb] = await _compact(org, [key], held=False)  # a tombstone and a ready job
+    async with pg.transaction() as completion:
+        await completion.execute(
+            "UPDATE loom.jobs SET state = 'done' WHERE org = $1 AND kind = $2",
+            org,
+            state_publish.KIND,
+        )
+        assert await states.delete_landed(completion, [(org, NS, *key, tomb.version)]) == 0
+        erasing = asyncio.create_task(steps_pg.delete_pg_conversation_states_by_user(org, "u"))
+        pid = await completion.fetchval("SELECT pg_backend_pid()")
+        for _ in range(200):  # until the erasure's page waits on the head
+            if await pg.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+            ):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the erasure does not wait on the head's lock")
+    assert await erasing == 1
+    assert await _head(org, key) is None
+
+
+async def test_a_user_erasure_deletes_a_landed_tombstone_whose_release_was_never_sent(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release's own job, still pending, names its releaser, while the tombstoned head
+    names nobody, so that job will send nothing: it does not keep the head."""
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "u")
+    insert = loop.insert
+
+    async def refused(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ch.LateSendError("late")
+
+    monkeypatch.setattr(loop, "insert", refused)
+    with pytest.raises(pg_lease.PublicationPending):
+        await _release(org, key, "u")
+    monkeypatch.setattr(loop, "insert", insert)
+    await _compact(org, [key])
+    head = await _head(org, key)
+    assert head is not None and head.tombstoned_at is not None and head.released_by == "u"
+    assert await steps_pg.delete_pg_conversation_states_by_user(org, "u") == 1
+    assert await _head(org, key) is None
 
 
 async def test_a_session_erasure_fences_its_jobs_with_no_head_a_completion_waits_on(
@@ -370,12 +444,16 @@ async def test_a_postgres_restore_writes_the_newer_projection_versions_back(
 ) -> None:
     org = unique_org("states")
     _only(monkeypatch, org)
-    saved, gone = ("t", "a", "saved"), ("t", "a", "gone")
+    saved, gone, released = ("t", "a", "saved"), ("t", "a", "gone"), ("t", "a", "rel")
     since = _now()
+    assert await _save(org, released, "u")
+    release = await _release(org, released, "u")
     assert await _save(org, saved, "u")
-    await _compact(org, [gone])
-    # Postgres restored to before both: the save's head lost, the tombstone's head back
-    # as it was, unsaved.
+    await _compact(org, [gone, released])
+    tomb = await _head(org, released)  # the landing kept it
+    assert tomb is not None and tomb.tombstoned_at is not None
+    # Postgres restored to before the save and the compaction: the save's head lost, the
+    # tombstone's head back as it was, unsaved, and the released head back untombstoned.
     head = await _head(org, saved)
     assert head is not None
     await pg.execute("DELETE FROM loom.conversation_states WHERE org = $1", org)
@@ -385,13 +463,31 @@ async def test_a_postgres_restore_writes_the_newer_projection_versions_back(
         org,
         NS,
     )
+    await pg.execute(
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        "released_by, released_ts, ts, version) VALUES ($1, $2, 't', 'a', 'rel', 'u', $3, $3, $4)",
+        org,
+        NS,
+        release.ts,
+        release.version,
+    )
     done = await state_restore.reconcile(ch.get_client(), "postgres", since - timedelta(minutes=2))
-    assert done.written >= 1 and done.deleted >= 1
+    assert done.written >= 2 and done.deleted >= 1
     restored = await _head(org, saved)
     assert restored is not None
     assert (restored.user_id, restored.is_saved, restored.version) == ("u", True, head.version)
     assert await _head(org, gone) is None
     assert _served(ch_client, org)["gone"] == ("-", False, True)
+    # The released head takes the tombstone and keeps its release, as the landing left it.
+    back = await _head(org, released)
+    assert back is not None and back.tombstoned_at is not None
+    assert (back.user_id, back.is_saved, back.summary_msg_id, back.version) == (
+        "-",
+        False,
+        tomb.summary_msg_id,
+        tomb.version,
+    )
+    assert (back.released_by, back.released_ts) == ("u", release.ts)
 
 
 async def test_a_saved_head_with_uuid_sized_keys_takes_at_most_700_bytes(stores: str) -> None:
@@ -413,7 +509,9 @@ async def test_a_saved_head_with_uuid_sized_keys_takes_at_most_700_bytes(stores:
     assert size / n <= 700, size / n
 
 
-def _turn(ch_client: Any, org: str, msg_id: str, *, role: str = "user", **kw: Any) -> None:
+def _turn(
+    ch_client: Any, org: str, msg_id: str, *, role: str = "user", ns: str = NS, **kw: Any
+) -> None:
     row = {"metadata": "{}", "user_id": "-", "ts": datetime.now(UTC).replace(tzinfo=None), **kw}
     ch_client.command(
         "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, "
@@ -422,7 +520,7 @@ def _turn(ch_client: Any, org: str, msg_id: str, *, role: str = "user", **kw: An
         "{ts:DateTime64(3, 'UTC')})",
         parameters={
             "org": org,
-            "ns": NS,
+            "ns": ns,
             "mid": msg_id,
             "role": role,
             "uid": row["user_id"],
@@ -462,61 +560,89 @@ async def test_a_clickhouse_restore_tombstones_again_the_turns_of_a_summary_it_k
     _only(monkeypatch, org)
     for msg_id in ("m1", "m2", "m3"):
         _turn(ch_client, org, msg_id)
-    assert await _save(org, ("t", "a", "m2"), "u")  # compaction skips a saved turn
+    _turn(ch_client, org, "q1", ns="quiet")
+    # Compaction skips a saved turn; the save's landing marks the namespace.
+    assert await _save(org, ("t", "a", "m2"), "u")
     since = _now() - timedelta(minutes=2)
-    compacted_at = _now().replace(tzinfo=None).isoformat()
     _turn(
-        ch_client,
-        org,
-        "compact-kept",
-        role="system",
-        metadata=f'{{"compacted_from": ["m1", "m2"], "compacted_at": "{compacted_at}"}}',
+        ch_client, org, "compact-kept", role="system", metadata='{"compacted_from": ["m1", "m2"]}'
     )
-    # A compaction from before the point landed its tombstones before it: not read.
+    # A compaction long before the point whose tombstone, retried, landed after it: the
+    # restore lost the tombstone, and the namespace's mark is from after the point.
     _turn(
         ch_client,
         org,
-        "compact-old",
+        "compact-late",
         role="system",
         metadata='{"compacted_from": ["m3"], "compacted_at": "2020-01-01T00:00:00"}',
     )
+    # Nothing landed in `quiet` since the point: its summaries are not read.
+    _turn(
+        ch_client,
+        org,
+        "compact-quiet",
+        role="system",
+        ns="quiet",
+        metadata='{"compacted_from": ["q1"]}',
+    )
+    await pg.execute(
+        "INSERT INTO loom.conversation_marks (org, namespace, written_at) "
+        "VALUES ($1, 'quiet', now() - interval '1 day')",
+        org,
+    )
+    monkeypatch.setattr(settings, "pg_publish_insert_rows", 1)  # a page a namespace and a turn
     done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
-    assert done.tombstoned == 1
+    assert done.tombstoned == 2
     served = _served(ch_client, org)
-    assert served["m1"] == ("-", False, True) and served["m2"] == ("u", True, False)
-    assert "m3" not in served
+    assert served["m1"] == ("-", False, True) and served["m3"] == ("-", False, True)
+    assert served["m2"] == ("u", True, False)
+    assert "q1" not in served
     assert await _head(org, ("t", "a", "m1")) is None  # landed, so deleted
     again = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
     assert again.tombstoned == 0
 
 
+@pytest.mark.parametrize("tombstone", ["undo", "summary-lost", "summary-kept"])
 async def test_a_clickhouse_restore_runs_a_removing_unsave_after_the_point_again(
-    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch, tombstone: str
 ) -> None:
+    """The release outlasts a later tombstone: an undo's still pending, a landed
+    compaction's whose summary the restore lost (taken back, the head kept), and a landed
+    compaction's whose summary it kept."""
     org = unique_org("states")
     _only(monkeypatch, org)
     since = _now() - timedelta(minutes=2)
     key = ("t", "a", "m1")
     assert await _save(org, key, "u")
-    async with pg.transaction() as conn:
-        head = await states.release_saved(conn, org, NS, key, user_id="u")
-        assert head is not None
-        await state_publish.send(await states.publish(conn, org, NS, [head], held=True))
+    head = await _release(org, key, "u")
     later = head.ts + timedelta(seconds=2)
     # The restored turn predates the unsave; turns other writers appended later stay.
     _turn(ch_client, org, "m1", ts=to_naive_utc(head.ts - timedelta(seconds=1)))
     _turn(ch_client, org, "m1", user_id="w", ts=to_naive_utc(head.ts + timedelta(seconds=1)))
     _turn(ch_client, org, "m1", ts=to_naive_utc(later))
-    # An undo tombstones the later turn, raising the head's ts past the release's; its
-    # publication is still pending.
+    summary = "" if tombstone == "undo" else f"compact-{tombstone}"
+    if tombstone == "summary-kept":
+        _turn(ch_client, org, summary, role="system", metadata='{"compacted_from": ["m1"]}')
+    # The tombstone of the later turn raises the head's ts past the release's; an undo's
+    # publication is still pending, a compaction's lands.
     async with pg.transaction() as conn:
-        [tomb] = await states.upsert_tombstones(conn, org, NS, [(*key, later)], at=_now())
-        await states.publish(conn, org, NS, [tomb], held=False)
+        [tomb] = await states.upsert_tombstones(
+            conn, org, NS, [(*key, later)], at=_now(), summary_msg_id=summary
+        )
+        held = await states.publish(conn, org, NS, [tomb], held=tombstone != "undo")
+    await state_publish.send(held)
     assert tomb.ts == later and tomb.released_ts == head.ts
+    stays = await _head(org, key)
+    assert stays is not None and stays.released_by == "u"
     done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
     assert done.released == 1
+    assert done.undone == (1 if tombstone == "summary-lost" else 0)
     left = ch_client.query(
-        "SELECT user_id, ts FROM loom.conversations WHERE org = {org:String} ORDER BY ts",
+        "SELECT user_id FROM loom.conversations WHERE org = {org:String} AND msg_id = 'm1' "
+        "ORDER BY ts",
         parameters={"org": org},
     ).result_rows
     assert [r[0] for r in left] == ["w", "-"]
+    after = await _head(org, key)
+    assert after is not None and (after.released_by, after.released_ts) == ("u", head.ts)
+    assert (after.tombstoned_at is None) == (tombstone == "summary-lost")

@@ -5,8 +5,10 @@ msg_id), published to ClickHouse's `loom.conversation_states`
 "Conversation state").
 
 A head holds a message a user saved, the claim a flag-clearing unsave keeps, the release a
-removing unsave leaves (`released_by`), or a tombstone. A tombstone nobody claimed leaves
-Postgres once its projection row has landed (`delete_landed`), and the projection keeps it.
+removing unsave leaves (`released_by`), or a tombstone. A tombstone nobody claimed or
+released leaves Postgres once its projection row has landed (`delete_landed`), and the
+projection keeps it; a release outlasts a later tombstone until retention or its
+releaser's erasure takes the head.
 `ts` is the newest `ts` of the message's rows that a writer read, and only rises; `version`
 is the commit's clock in microseconds and rises with every write of a head, so the
 projection's ReplacingMergeTree(version) orders the versions as Postgres committed them.
@@ -94,10 +96,13 @@ WHERE {_KEY} AND s.is_saved AND s.user_id = $6
 RETURNING {_COLUMNS}
 """
 # The unclaimed tombstone heads of the pairs a completed publication sent, each still at
-# the version sent, locked in key order and deleted.
+# the version sent, locked in key order; those that hold no release are deleted. A released
+# head is locked too: an erasure page of its releaser that holds it is waited for, and the
+# release it cleared is read from the locked row.
 _DELETE_LANDED = """
 WITH picked AS (
-    SELECT s.org, s.namespace, s.thread_id, s.agent, s.msg_id FROM loom.conversation_states s
+    SELECT s.org, s.namespace, s.thread_id, s.agent, s.msg_id, s.released_by
+    FROM loom.conversation_states s
     JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
         AS p(org, namespace, thread_id, agent, msg_id, version)
       ON s.org = p.org AND s.namespace = p.namespace AND s.thread_id = p.thread_id
@@ -106,8 +111,8 @@ WITH picked AS (
     ORDER BY 1, 2, 3, 4, 5 FOR UPDATE OF s
 ), gone AS (
     DELETE FROM loom.conversation_states s USING picked p
-    WHERE s.org = p.org AND s.namespace = p.namespace AND s.thread_id = p.thread_id
-      AND s.agent = p.agent AND s.msg_id = p.msg_id
+    WHERE p.released_by = '' AND s.org = p.org AND s.namespace = p.namespace
+      AND s.thread_id = p.thread_id AND s.agent = p.agent AND s.msg_id = p.msg_id
     RETURNING 1
 )
 SELECT count(*) FROM gone
@@ -333,7 +338,9 @@ async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:
     """In the transaction that completes the publications that sent them, delete the
     unclaimed tombstone heads of `sent`, each still at the version sent, in statements of
     at most `pg_publish_insert_rows`: their projection rows have landed and keep the
-    tombstones. A head a later write moved stays. Returns how many."""
+    tombstones. A head a later write moved stays, and so does a released one: its release
+    is what its releaser's erasure and a ClickHouse restore's re-run of the unsave read.
+    Returns how many."""
     ordered = sorted(set(sent))
     page = settings.pg_publish_insert_rows
     deleted = 0
@@ -494,6 +501,21 @@ async def page(after: FullKey | None, limit: int) -> list[Head]:
     return [_head(r) for r in rows]
 
 
+async def marked_since(
+    since: datetime, after: tuple[str, str], limit: int
+) -> list[tuple[str, str]]:
+    """Up to `limit` namespaces, each (org, namespace), past `after` in key order whose
+    mark is at or after `since`: a publication landed in each since then."""
+    rows = await pg.fetch(
+        "SELECT org, namespace FROM loom.conversation_marks WHERE (org, namespace) > ($1, $2) "
+        "AND written_at >= $3 ORDER BY org, namespace LIMIT $4",
+        *after,
+        since,
+        limit,
+    )
+    return [(r["org"], r["namespace"]) for r in rows]
+
+
 async def compacted_since(since: datetime) -> list[Head]:
     """The heads a compaction tombstoned at or after `since`: one scan, run once by a
     restore."""
@@ -523,10 +545,15 @@ _WRITTEN_BACK = (
 )
 
 
+# A version written back that a head's release outlasts: an unclaimed tombstone.
+_KEEPS_RELEASE = "EXCLUDED.tombstoned_at IS NOT NULL AND EXCLUDED.user_id = '-'"
+
+
 async def write_back(conn: Any, heads: Sequence[Head]) -> int:
     """Write each of `heads`, versions the projection holds, where the head is older or
     missing; returns how many changed. The projection carries no release, so a head
-    written back holds none."""
+    written back holds none, except a released head that takes an unclaimed tombstone: it
+    keeps its release, as a landing leaves it."""
     ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
     if not ordered:
         return 0
@@ -540,7 +567,9 @@ async def write_back(conn: Any, heads: Sequence[Head]) -> int:
             "ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET "
             "user_id = EXCLUDED.user_id, is_saved = EXCLUDED.is_saved, "
             "saved_at = EXCLUDED.saved_at, tombstoned_at = EXCLUDED.tombstoned_at, "
-            "summary_msg_id = EXCLUDED.summary_msg_id, released_by = '', released_ts = NULL, "
+            "summary_msg_id = EXCLUDED.summary_msg_id, "
+            f"released_by = CASE WHEN {_KEEPS_RELEASE} THEN s.released_by ELSE '' END, "
+            f"released_ts = CASE WHEN {_KEEPS_RELEASE} THEN s.released_ts END, "
             "ts = EXCLUDED.ts, version = EXCLUDED.version WHERE s.version < EXCLUDED.version "
             "RETURNING 1) SELECT count(*) FROM written",
             *[[getattr(h, f) for h in ordered] for f in _WRITTEN_BACK],
@@ -569,7 +598,8 @@ async def delete_keys(conn: Any, keys: Collection[FullKey]) -> int:
 
 async def undo_compaction(conn: Any, keys: Collection[FullKey], summary_msg_id: str) -> int:
     """Take back the tombstones of the compaction `summary_msg_id` on `keys`: a claimed
-    head keeps its claim at a new version, an unclaimed one goes. Returns how many."""
+    or released head keeps its claim or release at a new version, any other goes.
+    Returns how many."""
     ordered = sorted(set(keys))
     if not ordered:
         return 0
@@ -586,13 +616,15 @@ async def undo_compaction(conn: Any, keys: Collection[FullKey], summary_msg_id: 
     kept = await conn.fetchval(
         f"WITH kept AS (UPDATE loom.conversation_states s SET tombstoned_at = NULL, "
         f"summary_msg_id = '', version = {_NEXT} FROM {keys_sql} "
-        f"WHERE {match} AND s.user_id <> '-' RETURNING 1) SELECT count(*) FROM kept",
+        f"WHERE {match} AND (s.user_id <> '-' OR s.released_by <> '') RETURNING 1) "
+        "SELECT count(*) FROM kept",
         *columns,
         summary_msg_id,
     )
     gone = await conn.fetchval(
         f"WITH gone AS (DELETE FROM loom.conversation_states s USING {keys_sql} "
-        f"WHERE {match} AND s.user_id = '-' RETURNING 1) SELECT count(*) FROM gone",
+        f"WHERE {match} AND s.user_id = '-' AND s.released_by = '' RETURNING 1) "
+        "SELECT count(*) FROM gone",
         *columns,
         summary_msg_id,
     )

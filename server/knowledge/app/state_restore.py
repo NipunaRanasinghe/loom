@@ -6,16 +6,23 @@ or tombstone, is at or after `since`: the point less the reconcile's margin.
 After a Postgres restore the projection holds what the restored heads lost. Each key's
 latest projection version from `since` goes back into its head when newer, except an
 unclaimed tombstone, whose only copy is the projection: the restored head of such a key
-goes. Then every head the projection lacks is sent, and the unclaimed tombstone heads go
-as a landed publication's do.
+goes, unless it holds a release, which takes the tombstone. Then every head the
+projection lacks is sent, and the unclaimed tombstone heads go as a landed publication's
+do.
 
 After a ClickHouse restore the summaries, the turns and the projection rewound apart from
 the heads. In order: a compaction whose summary the restore lost is taken back (its
-projection tombstones deleted, its claimed heads untombstoned, its unclaimed heads
-deleted), so its turns are live again as in ClickHouse-only; a summary ClickHouse holds
-of a compaction after the point gets its tombstones again on every turn it names that
-holds none; every head is sent again, and a release after the point removes the turn's
-unsaved rows again, up to the release's `ts`, as the removing unsave did.
+projection tombstones deleted, its claimed and released heads untombstoned, the others
+deleted), so its turns are live again as in ClickHouse-only; in each namespace a
+publication landed in from `since`, every summary ClickHouse holds gets its tombstones
+again on every turn it names that holds none; every head is sent again, and a release
+after the point removes the turn's unsaved rows again, up to the release's `ts`, as the
+removing unsave did.
+
+A landing deletes a tombstone's head only after it marked the namespace in
+`loom.conversation_marks`, which a ClickHouse restore leaves. A send that keeps failing
+retries for as long as it takes, so a tombstone can land long after its compaction: the
+namespaces marked from `since` bound the summaries read, not when the compaction ran.
 """
 
 from __future__ import annotations
@@ -43,12 +50,8 @@ _FIELDS = (
 )
 _KEY_TYPE = "Tuple(String, String, String, String)"
 
-# The orgs a restore goes through: those with a projection row or a summary.
-_ORGS = """
-SELECT org FROM loom.conversation_states GROUP BY org
-UNION DISTINCT
-SELECT org FROM loom.conversations PREWHERE role = 'system' GROUP BY org
-"""
+# The orgs a restore goes through: those with a projection row.
+_ORGS = "SELECT org FROM loom.conversation_states GROUP BY org"
 # Each of an org's keys' latest projection version from `since`, a page past `after` in
 # key order.
 _LATEST = f"""
@@ -81,14 +84,17 @@ WHERE (org, namespace, thread_id, agent, msg_id, summary_msg_id)
   AND tombstoned_at IS NOT NULL
 SETTINGS lightweight_deletes_sync = 2
 """
-# The org's summaries of compactions from `since`.
-_SUMMARIES = """
-SELECT namespace, thread_id, agent, msg_id,
-       JSONExtract(metadata, 'compacted_from', 'Array(String)') AS replaced
-FROM loom.conversations PREWHERE role = 'system'
-WHERE org = {org:String} AND notEmpty(replaced)
-  AND parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'compacted_at'), 6, 'UTC')
-      >= {since:DateTime64(6, 'UTC')}
+# Each turn the namespace's summaries name, with the least summary msg_id naming it, a page
+# past `after` in key order.
+_SUMMARIZED = """
+SELECT thread_id, agent, turn, msg_id AS summary FROM loom.conversations
+ARRAY JOIN JSONExtract(metadata, 'compacted_from', 'Array(String)') AS turn
+PREWHERE role = 'system'
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND (thread_id, agent, turn) > {after:Tuple(String, String, String)}
+ORDER BY thread_id, agent, turn, summary
+LIMIT 1 BY thread_id, agent, turn
+LIMIT {limit:UInt32}
 """
 # The turns of `keys` ClickHouse holds unstamped, with their newest ts.
 _TURNS = """
@@ -174,6 +180,10 @@ def _unclaimed_tombstone(head: states.Head) -> bool:
     return head.tombstoned_at is not None and head.user_id == "-"
 
 
+def _released(head: states.Head | None) -> bool:
+    return head is not None and head.released_by != ""
+
+
 async def reconcile(
     ch: Any, restored: Literal["postgres", "clickhouse"], since: datetime
 ) -> Reconciled:
@@ -191,7 +201,7 @@ async def reconcile(
         compacted[head.org].append(head)
     for org in sorted({*await _orgs(ch), *compacted}):
         await _undo_lost_compactions(ch, org, compacted[org], since, out)
-        await _tombstone_held_summaries(ch, org, since, out)
+    await _tombstone_held_summaries(ch, since, out)
     await _send(ch, out, missing_only=False, released_since=since_us)
     return out
 
@@ -215,13 +225,16 @@ async def _write_back(ch: Any, org: str, since_us: int, out: Reconciled) -> None
         if not latest:
             return
         heads = await states.read_by_keys([(h.org, h.namespace, h.key) for h in latest])
-        # The projection is an unclaimed tombstone's only copy: its restored head goes.
-        gone = [
-            _full(h)
-            for h in latest
-            if _unclaimed_tombstone(h) and (h.org, h.namespace, h.key) in heads
-        ]
-        newer = [h for h in latest if not _unclaimed_tombstone(h) and not pg.unstorable(_full(h))]
+        # The projection is an unclaimed tombstone's only copy: its restored head goes,
+        # unless it holds a release, which takes the tombstone as a landing leaves it.
+        gone, newer = [], []
+        for h in latest:
+            restored = heads.get((h.org, h.namespace, h.key))
+            if _unclaimed_tombstone(h) and not _released(restored):
+                if restored is not None:
+                    gone.append(_full(h))
+            elif not pg.unstorable(_full(h)):
+                newer.append(h)
         async with pg.transaction() as conn:
             out.deleted += await states.delete_keys(conn, gone)
             out.written += await states.write_back(conn, newer)
@@ -253,8 +266,8 @@ async def _send(
     ch: Any, out: Reconciled, *, missing_only: bool, released_since: int | None = None
 ) -> None:
     """Send every head, or each one at a version the projection lacks, then delete the
-    unclaimed tombstone heads, which the projection now holds. A release from
-    `released_since` removes its turn's unsaved rows again."""
+    unclaimed tombstone heads that hold no release, which the projection now holds. A
+    release from `released_since` removes its turn's unsaved rows again."""
     batch = settings.pg_publish_insert_rows
     after: states.FullKey | None = None
     while heads := await states.page(after, batch):
@@ -265,6 +278,9 @@ async def _send(
         await pg_publish_jobs.insert(
             state_publish.PROJECTION, [state_publish.head_row(h) for h in send]
         )
+        # As every sender marks: a later ClickHouse restore reads the summaries of the
+        # namespaces whose tombstones landed after its point.
+        await states.mark({(h.org, h.namespace) for h in send})
         out.sent += len(send)
         async with pg.transaction() as conn:
             landed = [_sent(h) for h in heads if _unclaimed_tombstone(h)]
@@ -272,14 +288,14 @@ async def _send(
         if released_since is not None:
             for head in heads:
                 if head.released_ts is not None and head.version >= released_since:
-                    await _remove_released(ch, head, head.released_ts)
+                    await _remove_released(ch, head)
                     out.released += 1
         after = _full(heads[-1])
 
 
-async def _remove_released(ch: Any, head: states.Head, released_ts: datetime) -> None:
-    """Run a removing unsave again: the turn's rows nobody else owns, up to the release's
-    `ts`, and its vector."""
+async def _remove_released(ch: Any, head: states.Head) -> None:
+    """Run a head's removing unsave again: the turn's rows nobody else owns, up to the
+    release's `ts`, and its vector."""
     await ch.execute(
         _REMOVE_RELEASED,
         params={
@@ -289,7 +305,7 @@ async def _remove_released(ch: Any, head: states.Head, released_ts: datetime) ->
             "tid": head.thread_id,
             "mid": head.msg_id,
             "uid": head.released_by,
-            "ts": to_naive_utc(released_ts),
+            "ts": to_naive_utc(head.released_ts),
         },
     )
     await conversation_store.tombstone_embeddings(
@@ -341,19 +357,34 @@ async def _undo_lost_compactions(
     out.undone += len(undone)
 
 
-async def _tombstone_held_summaries(ch: Any, org: str, since: datetime, out: Reconciled) -> None:
-    """Tombstone again, under its summary, each turn a summary of the org from `since`
-    names that holds no tombstone: one read of the org's summaries."""
-    with sequential_reads():
-        rows = await ch.query_all(_SUMMARIES, params={"org": org, "since": to_naive_utc(since)})
-    # (namespace) -> {(thread_id, agent, msg_id): summary_msg_id}
-    named: dict[str, dict[tuple[str, str, str], str]] = defaultdict(dict)
-    for r in rows:
-        for msg_id in r["replaced"]:
-            key = (str(r["thread_id"]), str(r["agent"]), str(msg_id))
-            named[str(r["namespace"])].setdefault(key, str(r["msg_id"]))
-    for ns, summary_of in sorted(named.items()):
-        out.tombstoned += await _tombstone_turns(ch, org, ns, summary_of)
+async def _tombstone_held_summaries(ch: Any, since: datetime, out: Reconciled) -> None:
+    """Tombstone again, under its summary, each turn that holds no tombstone and that a
+    summary names in a namespace marked from `since` (less the second a mark may skip),
+    a page of namespaces and of turns at a time."""
+    batch = settings.pg_publish_insert_rows
+    after = ("", "")
+    while marked := await states.marked_since(since - timedelta(seconds=1), after, batch):
+        for org, ns in marked:
+            out.tombstoned += await _tombstone_namespace(ch, org, ns, batch)
+        after = marked[-1]
+
+
+async def _tombstone_namespace(ch: Any, org: str, ns: str, batch: int) -> int:
+    """Tombstone again the turns the namespace's summaries name, `batch` turns a page;
+    returns how many heads changed."""
+    changed = 0
+    after = ("", "", "")
+    while True:
+        params = {"org": org, "ns": ns, "after": after, "limit": batch}
+        with sequential_reads():
+            rows = await ch.query_all(_SUMMARIZED, params=params)
+        summary_of = {
+            (str(r["thread_id"]), str(r["agent"]), str(r["turn"])): str(r["summary"]) for r in rows
+        }
+        changed += await _tombstone_turns(ch, org, ns, summary_of)
+        if len(rows) < batch:
+            return changed
+        after = (str(rows[-1]["thread_id"]), str(rows[-1]["agent"]), str(rows[-1]["turn"]))
 
 
 async def _tombstone_turns(

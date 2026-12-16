@@ -29,12 +29,16 @@ rows its publications sent; a tombstone in it counts as the message's.
   (`no_ch_check`); a landing delete by key alone, which takes a newer tombstone head that
   retention and a later compaction left before its row landed (`no_version_guard`).
 - A released head (`release_saved`) that a later compaction tombstoned, against its
-  releaser's erasure: the erasure clears `released_by` on a head a pending tombstone holds
-  and deletes the others, and fences the jobs naming its user. Guarantees: TOMBSTONE_LOST,
-  and no head names the user once the erasure ends (NAMES_ERASED). Variants: the head
-  deleted under its pending tombstone (`delete_held_release`); a released head's job
-  naming the releaser once a tombstone holds it, which the erasure fences
-  (`release_names_saver`).
+  releaser's erasure: the landing keeps a released head, and the erasure deletes it,
+  except that it clears `released_by` on a head whose tombstone's publication has not
+  ended, and fences the jobs naming its user. Guarantees: TOMBSTONE_LOST; no head names
+  the user once the erasure ends (NAMES_ERASED); no landing takes a release the erasure
+  has not (RELEASE_LOST); no unclaimed tombstone head outlives its landing (STRANDED).
+  Variants: the head deleted under its pending tombstone (`delete_held_release`); a
+  released head's job naming the releaser once a tombstone holds it, which the erasure
+  fences (`release_names_saver`); a landing that deletes a released head
+  (`landing_takes_release`); the release cleared on a landed tombstone too
+  (`clear_landed_release`).
 - The session erasure: it deletes the thread's heads, fences the thread's jobs, waits out
   their leases, then deletes the thread's projection rows. An inline publication read
   the head before the step and sends while its lease holds. Guarantee: nothing lands after
@@ -58,6 +62,8 @@ CLAIM_AFTER_PAGE = "a claim committed after a user erasure's page recorded the k
 SAVED_AND_TOMBSTONED = "the message ended both saved and tombstoned"
 TOMBSTONE_LOST = "a compaction's tombstone never reached the projection"
 NAMES_ERASED = "a head names the erased user once the erasure ended"
+RELEASE_LOST = "a landing deleted a release its user's erasure had not taken"
+STRANDED = "an unclaimed tombstone head outlived its landed publication"
 LANDED_AFTER_ERASURE = "a row landed after the session erasure's ClickHouse delete"
 LEFT_BEHIND = "a projection row of the gone message outlived two retention rounds"
 
@@ -67,6 +73,8 @@ BROKEN = {
     "no_version_guard": TOMBSTONE_LOST,
     "delete_held_release": TOMBSTONE_LOST,
     "release_names_saver": TOMBSTONE_LOST,
+    "landing_takes_release": RELEASE_LOST,
+    "clear_landed_release": STRANDED,
     "no_lease_wait": LANDED_AFTER_ERASURE,
     "probe_heads_only": LEFT_BEHIND,
 }
@@ -274,6 +282,7 @@ class Release(NamedTuple):
 def _release_steps(s: Release, variant: str | None) -> list[tuple[Release, str | None]]:
     out: list[tuple[Release, str | None]] = []
     h = s.head
+    head: Head | None
     if s.tomb == "idle":
         if h is not None and not h.saved and not h.tomb:
             head = h._replace(tomb=True, version=s.clock + 1)
@@ -286,12 +295,16 @@ def _release_steps(s: Release, variant: str | None) -> list[tuple[Release, str |
         rows, sent = s.rows, False
         if not s.fenced and h is not None and _saver(h, variant) == s.job:
             rows, sent = rows | {_row(h)}, h.user == NOBODY
-        head = None if sent and h is not None and h.tomb else h
-        out.append((s._replace(rows=rows, head=head, tomb="done"), None))
+        head, bad = h, None
+        if sent and h is not None and h.tomb:
+            if not h.released or variant == "landing_takes_release":
+                head, bad = None, RELEASE_LOST if h.released else None
+        out.append((s._replace(rows=rows, head=head, tomb="done"), bad))
     if s.erasure == "idle":
         head = h
         if h is not None and h.released == U:
-            if h.tomb and variant != "delete_held_release":
+            pending = s.tomb == "written" or variant == "clear_landed_release"
+            if h.tomb and pending and variant != "delete_held_release":
                 head = h._replace(released="")
             else:
                 head = None
@@ -305,10 +318,13 @@ def _release_steps(s: Release, variant: str | None) -> list[tuple[Release, str |
 
 
 def _release_end(s: Release) -> str | None:
-    if s.head is not None and U in (s.head.user, s.head.released):
+    h = s.head
+    if h is not None and U in (h.user, h.released):
         return NAMES_ERASED
     if s.wrote and not any(r.tomb for r in s.rows):
         return TOMBSTONE_LOST
+    if h is not None and h.tomb and h.user == NOBODY and not h.released and s.tomb == "done":
+        return STRANDED
     return None
 
 
