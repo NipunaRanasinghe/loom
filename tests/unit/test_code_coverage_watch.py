@@ -552,40 +552,39 @@ async def test_under_postgres_a_pass_that_fails_reads_its_page_again(
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_a_pass_cut_by_its_deadline_goes_on_from_the_cut(
+async def test_under_postgres_a_pass_cut_by_its_deadline_goes_on_past_the_cut(
     fake: Fake,
     pg_fake: PgWatches,
     history: tuple[str, list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A page too slow for one pass: each pass checks one watch before its deadline
-    cancels it, and the next pass starts at the watch it was cut on, so every watch of
-    the page is reached though none is covered."""
+    """A watch whose check outlasts every pass's deadline: the pass cut on it moves
+    past it, so the next pass reaches the watch after it, and the lap after that checks
+    the slow watch again."""
     _, shas = history
+    first, slow, last = sorted(shas)
     for sha in shas:
         await pg_fake.watch(ORG, NS, sha, INBOX, "")
     checked: list[str] = []
-    budget = 0
 
-    async def slow(cfg: Any, sha: str, state: Any) -> dict[str, Any]:
-        nonlocal budget
-        if not budget:
-            await asyncio.Event().wait()  # outlasts the pass's deadline
-        budget -= 1
+    async def check(cfg: Any, sha: str, state: Any) -> dict[str, Any]:
         checked.append(sha)
+        if sha == slow:
+            await asyncio.Event().wait()  # outlasts the pass's deadline
         return {"ready": False}
 
-    monkeypatch.setattr(svc, "coverage_for", slow)
-    for _ in shas[:-1]:
-        budget = 1
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.5):  # how the supervisor cuts a pass
-                await svc.notify_once()
-    budget = 1
+    monkeypatch.setattr(svc, "coverage_for", check)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):  # how the supervisor cuts a pass
+            await svc.notify_once()
     async with asyncio.timeout(5):
-        last = await svc.notify_once()
+        after = await svc.notify_once()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await svc.notify_once()
 
-    assert last.pending == 1 and checked == sorted(shas)
+    assert after.pending == 1
+    assert checked == [first, slow, last, first, slow]
 
 
 @pytest.mark.asyncio

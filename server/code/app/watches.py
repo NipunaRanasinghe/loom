@@ -82,7 +82,7 @@ class NotifyResult:
     expired: int = 0
 
 
-# Under the Postgres authority, the key of the last watch the notify walk handled: the
+# Under the Postgres authority, the key of the last watch the notify walk reached: the
 # next pass reads past it. None starts the walk from the first key.
 _walked_to: tuple[str, str, str, str] | None = None
 
@@ -208,8 +208,9 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     read per namespace; the covered ones are delivered. Under the Postgres
     authority the pass first deletes the watches past their time
     (`pg_coverage_watches.expire`) and reads up to `limit` watches from the key the
-    last pass handled, starting again from the first after a short page. The walk
-    moves with each watch handled, so a pass cut by its deadline is not read again."""
+    last pass reached, starting again from the first after a short page. The walk
+    moves past each watch before checking it, so a pass cut by its deadline goes on
+    after the watch it was cut on, which the next lap checks again."""
     from server.code.domain.index.repos import derived_once, repo_for_namespace
     from server.code.store.index import CodeRepo
 
@@ -246,6 +247,10 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                 continue
             state = states.get((org, ns)) or {}
             for w in rows:
+                # Past the watch before its check, so one slower than the pass's deadline
+                # does not hold back the watches after it; a delivery is safe to repeat.
+                if walking:
+                    _walked_to = pg_repo.key_of(w)
                 try:
                     coverage = await coverage_for(cfg, w.commit_sha, state)
                     if coverage.get("ready"):
@@ -254,10 +259,6 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                         emitted += int(posted)
                 except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
                     log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
-                # The page is in key order, so a pass cut at its deadline goes on
-                # from here next time.
-                if walking:
-                    _walked_to = pg_repo.key_of(w)
     # Past the full page's last key, or after a short page back to the first.
     _walked_to = walked_to
     return NotifyResult(
