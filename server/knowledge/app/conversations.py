@@ -1037,9 +1037,12 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
     key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
     turn = (key.thread_id, key.agent, key.msg_id)
     now = naive_utc_now()
-    if pg.enabled() and states.headless(key.org, key.namespace, turn, input.user_id):
+    headless = pg.enabled() and states.headless(key.org, key.namespace, turn, input.user_id)
+    saved = None
+    if headless:
         # No head: the boot copy put the save in the projection alone.
-        owner = await state_saves.headless_saver(key.org, key.namespace, turn)
+        saved = await state_saves.headless_saved(key.org, key.namespace, turn)
+        owner = None if saved is None else saved.user_id
     else:
         with traced("ch.query.conversation_saved_owner"):
             owner = await conversation_repo.saved_message_owner(
@@ -1077,7 +1080,11 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
                 remove=not recording,
                 when=now,
             )
-    if pg.enabled():
+    if headless:
+        # With no saved version the owner came from the embeddings, which the loop unsaved.
+        if saved is not None:
+            await state_saves.unsave_headless(saved, remove=not recording)
+    elif pg.enabled():
         held = await state_saves.unsave(
             key.org, key.namespace, turn, user_id=input.user_id, remove=not recording
         )

@@ -421,33 +421,46 @@ async def test_postgres_reads_tombstones_through_the_builders(
 # --- saved state and the message's user ---------------------------------------------------
 
 # A read of a turn's saved state or of its user from loom.conversations' own columns: a
-# selected, grouped or tested `is_saved`, `saved_at` or `user_id`. An `AS user_id` naming a
-# column read through `turn_saves` is none, and neither is an unqualified name the SELECT
-# itself defines, outside the expression that defines it: ClickHouse reads the column there,
-# as in `argMax(user_id, ts) AS user_id`.
-_STATE_COLUMN = re.compile(r"(?<![.\w])(?P<q>\w+\.)?\b(?P<c>is_saved|saved_at|user_id)\b")
-# A select-list item that defines a name, and the tokens that split the list.
+# selected, grouped or tested `is_saved`, `saved_at` or `user_id`, or a `*` whose EXCEPT and
+# REPLACE lists leave one of them to the row. An `AS user_id` naming a column read through
+# `turn_saves` is none, and neither is an unqualified name the SELECT itself defines,
+# outside the expression that defines it: ClickHouse reads the column there, as in
+# `argMax(user_id, ts) AS user_id` or `* REPLACE (if(x, 'a', user_id) AS user_id)`.
+_STATE = ("is_saved", "saved_at", "user_id")
+_STATE_COLUMN = re.compile(rf"(?<![.\w])(?P<q>\w+\.)?\b(?P<c>{'|'.join(_STATE)})\b")
+# A list item that defines a name, and the tokens that split a list.
 _DEFINES = re.compile(r"(?s)(?P<expr>.*)\bAS (?P<name>\w+)\s*")
 _LIST_TOKENS = re.compile(r"[(),]|\bFROM\b")
+# A `*` or `alias.*` item, and each EXCEPT or REPLACE list after it.
+_STAR = re.compile(r"(?s)\s*(?:\w+\.)?\*(?P<rest>.*)")
+_TRANSFORM = re.compile(r"\s*(?P<kind>EXCEPT|REPLACE)\s*\(")
+
+
+def _split(text: str, pos: int) -> tuple[list[str], int]:
+    """The items of the list at `pos` of `text`, split at its top-level commas, and where
+    the list ends: at a top-level FROM, at the `)` that closes it, or at the end of `text`."""
+    depth, item, items = 0, pos, []
+    for m in _LIST_TOKENS.finditer(text, pos):
+        if m[0] == "(":
+            depth += 1
+        elif m[0] == ")" and depth:
+            depth -= 1
+        elif not depth:
+            items.append(text[item : m.start()])
+            if m[0] != ",":
+                return items, m.start()
+            item = m.end()
+    items.append(text[item:])
+    return items, len(text)
 
 
 def _select_list(select: str) -> tuple[str, list[str], str]:
-    """The text before the SELECT, the items of its list split at its top-level commas, and
-    the text from its FROM on."""
+    """The text before the SELECT, the items of its list, and the text from its FROM on."""
     start = re.search(r"\bSELECT\b", select)
     if start is None:
         return select, [], ""
-    depth, item, items = 0, start.end(), []
-    for m in _LIST_TOKENS.finditer(select, start.end()):
-        if m[0] in "()":
-            depth += 1 if m[0] == "(" else -1
-        elif depth == 0:
-            items.append(select[item : m.start()])
-            item = m.end()
-            if m[0] == "FROM":
-                return select[: start.start()], items, select[m.start() :]
-    items.append(select[item:])
-    return select[: start.start()], items, ""
+    items, end = _split(select, start.end())
+    return select[: start.start()], items, select[end:]
 
 
 def _columns(text: str) -> list[re.Match[str]]:
@@ -455,14 +468,37 @@ def _columns(text: str) -> list[re.Match[str]]:
     return [m for m in _STATE_COLUMN.finditer(text) if not text[: m.start()].endswith("AS ")]
 
 
+def _definitions(item: str) -> tuple[list[tuple[str, str]], set[str]]:
+    """The (expression, name) pairs of a select-list item, the name '' for an expression
+    that defines none, and the state columns of the row the item takes whole: those a `*`
+    takes that its EXCEPT and REPLACE lists do not name."""
+    star = _STAR.fullmatch(item)
+    if star is None:
+        aliased = _DEFINES.fullmatch(item)
+        return [(aliased["expr"], aliased["name"]) if aliased else (item, "")], set()
+    pairs, taken, rest, pos = [], set(_STATE), star["rest"], 0
+    while transform := _TRANSFORM.match(rest, pos):
+        entries, end = _split(rest, transform.end())
+        for entry in entries:
+            if transform["kind"] == "EXCEPT":
+                taken.discard(entry.strip())
+            elif aliased := _DEFINES.fullmatch(entry):
+                pairs.append((aliased["expr"], aliased["name"]))
+                taken.discard(aliased["name"])
+        pos = end + 1
+    return pairs, taken
+
+
 def _reads_a_column(select: str) -> bool:
     head, items, tail = _select_list(select)
     defined = set(re.findall(r"\bAS (\w+)", select))
     for item in items:
-        aliased = _DEFINES.fullmatch(item)
-        expr, name = (aliased["expr"], aliased["name"]) if aliased else (item, "")
-        if any(m["q"] or m["c"] == name or m["c"] not in defined for m in _columns(expr)):
+        pairs, taken = _definitions(item)
+        if taken:
             return True
+        for expr, name in pairs:
+            if any(m["q"] or m["c"] == name or m["c"] not in defined for m in _columns(expr)):
+                return True
     return any(m["q"] or m["c"] not in defined for m in _columns(f"{head}\n{tail}"))
 
 
@@ -475,12 +511,17 @@ OWN_COLUMNS = {
     "embedding_state": "conversation_embeddings' own saved state (A8)",
 }
 # Builders whose page is read as ClickHouse-only reads it, under an outer read that replaces
-# each row's `user_id` with the message's (`turn_saves.user_column`): only the selected
-# `user_id` of their statements over loom.conversations is the row's.
+# each row's `user_id` with the message's (`turn_saves.user_column`): the selected `user_id`
+# of the SELECTs it takes its rows from is the row's.
 REPLACED_USER = ("list_thread.agent", "list_thread.any_agent")
 _REPLACES_USER = re.compile(
     rf"SELECT c\.\* REPLACE \({_OPEN}[^{_CLOSE}]*{_CLOSE} AS user_id\) FROM \("
 )
+# That outer read once the builders' text is taken out, a SELECT, and a FROM that reads a
+# subquery.
+_REPLACED = re.compile(r"SELECT c\.\* REPLACE \( AS user_id\) FROM \(")
+_SELECT_AT = re.compile(r"\s*SELECT\b")
+_FROM_SUBQUERY = re.compile(r"FROM\s*\(")
 
 
 @pytest.fixture
@@ -496,18 +537,30 @@ def marked_states(monkeypatch: pytest.MonkeyPatch, marked: None) -> None:
 
 def state_tests(sql: str, *, replaced_user: bool = False) -> list[str]:
     """The SELECTs of `sql` over loom.conversations that still read a row's saved state or
-    user once the builders' text is taken out; `replaced_user` leaves out a `user_id` of
-    their select lists, which an outer read replaces."""
-    selects = [s for s in _selects(_unmarked(sql)) if _CONVERSATIONS.search(s)]
+    user once the builders' text is taken out; `replaced_user` leaves out the selected
+    `user_id` of the SELECTs whose rows the outer read that replaces it takes."""
+    text = _unmarked(sql)
     if replaced_user:
-        selects = [_without_listed_user(s) for s in selects]
-    return [s for s in selects if _reads_a_column(s)]
+        text = _without_replaced_user(text)
+    return [s for s in _selects(text) if _CONVERSATIONS.search(s) and _reads_a_column(s)]
 
 
-def _without_listed_user(select: str) -> str:
-    head, items, tail = _select_list(select)
-    kept = [item for item in items if item.strip() != "user_id"]
-    return f"{head}SELECT {','.join(kept)} {tail}"
+def _without_replaced_user(sql: str) -> str:
+    """`sql` without the selected `user_id` of the SELECT the outer read wraps, and of each
+    SELECT that one reads FROM in turn."""
+    wrapper = _REPLACED.search(sql)
+    if wrapper is None:
+        return sql
+    pos = wrapper.end()
+    while select := _SELECT_AT.match(sql, pos):
+        items, end = _split(sql, select.end())
+        kept = ",".join(item for item in items if item.strip() != "user_id")
+        sql = f"{sql[: select.end()]}{kept} {sql[end:]}"
+        nested = _FROM_SUBQUERY.match(sql, select.end() + len(kept) + 1)
+        if nested is None:
+            return sql
+        pos = nested.end()
+    return sql
 
 
 def test_the_check_finds_a_saved_or_user_read() -> None:
@@ -532,14 +585,31 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     ):
         assert state_tests(f"SELECT {own} FROM loom.conversations GROUP BY k")
     assert state_tests("SELECT k, any(is_saved) AS is_saved FROM loom.conversations GROUP BY k")
+    # A `*` takes each state column its EXCEPT and REPLACE lists leave to the row, and a
+    # REPLACE item reads the column inside its own expression.
+    for star in ("*", "c.*", "* EXCEPT (is_saved)", "* REPLACE (s.u AS user_id)"):
+        assert state_tests(f"SELECT {star} FROM loom.conversations AS c")
+    assert state_tests("SELECT * REPLACE (if(x, 'a', user_id) AS user_id) FROM loom.conversations")
+    kept = "SELECT * EXCEPT (is_saved, saved_at) REPLACE ({} AS user_id) FROM loom.conversations"
+    assert not state_tests(kept.format("s.u"))
+    assert state_tests(kept.format("if(x, 'a', user_id)"))
+    assert not state_tests("SELECT count(*) FROM loom.conversations WHERE org = 'o'")
 
 
-def test_a_replaced_user_is_only_the_selected_one() -> None:
+def test_a_replaced_user_is_only_the_one_the_outer_read_takes() -> None:
     page = "SELECT msg_id, user_id, ts FROM loom.conversations WHERE org = 'o'"
-    assert state_tests(page) and not state_tests(page, replaced_user=True)
+    outer = f"SELECT c.* REPLACE ({_OPEN}u{_CLOSE} AS user_id) FROM ({{}}) AS c ORDER BY ts"
+    assert state_tests(outer.format(page))
+    assert not state_tests(outer.format(page), replaced_user=True)
+    # A SELECT the outer read takes its rows from through another one.
+    through = f"SELECT msg_id, user_id, ts FROM ({page}) WHERE ts > 0"
+    assert not state_tests(outer.format(through), replaced_user=True)
     for read in ("AND user_id = {u:String}", "AND is_saved"):
-        assert state_tests(f"{page} {read}", replaced_user=True)
-    assert state_tests(page.replace("user_id", "c.user_id"), replaced_user=True)
+        assert state_tests(outer.format(f"{page} {read}"), replaced_user=True)
+    assert state_tests(outer.format(page.replace("user_id", "c.user_id")), replaced_user=True)
+    sibling = f"{page} AND agent IN (SELECT user_id FROM loom.conversations WHERE org = 'o')"
+    assert state_tests(outer.format(sibling), replaced_user=True)
+    assert state_tests(page, replaced_user=True)
 
 
 @pytest.mark.asyncio

@@ -15,8 +15,8 @@ writes while the copy runs, and a stop before the commit leaves no head: the pag
 again and sent again, which the projection keeps at a later version. A message whose head
 Postgres cannot store (`pg_conversation_states.headless`: a NUL in its key or its saver, or
 a key too long for the indexes) gets its projection row and no head, and its saver's unsave
-writes the next version there (`state_saves.unsave`). The messages in the scope of an
-erasure not completed are left out, so the saga, when it resumes, meets none the copy
+writes the next version there (`state_saves.unsave_headless`). The messages in the scope of
+an erasure not completed are left out, so the saga, when it resumes, meets none the copy
 brought back. The rows are not cleared: they are the messages.
 
 A boot copies only as many saved rows as fit its share of the startup budget

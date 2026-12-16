@@ -261,38 +261,6 @@ async def test_an_unsave_replay_answers_pending_until_its_publication_lands(
     assert out.found is False
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "data",
-    [
-        {"message_id": "m\x00"},
-        {"user_id": "u\x00"},
-        {"conversation_id": SHORTER, "message_id": SHORTER, "user_id": LONG},
-    ],
-    ids=["nul-key", "nul-saver", "too-long"],
-)
-async def test_an_unsave_of_a_key_with_no_head_reads_its_saver_from_the_projection(
-    monkeypatch, heads, data
-) -> None:
-    """The boot copy put the save in the projection alone: the unsave reads its saver there,
-    not from a head, and then writes as every unsave does."""
-    calls = _stub_unsave(monkeypatch, owner=None, recording=False)
-    unsave = type(_unsave_input())(**{**_unsave_input().model_dump(), **data})
-    asked = []
-
-    async def headless_saver(org, namespace, key):
-        asked.append(key)
-        return unsave.user_id
-
-    monkeypatch.setattr(state_saves, "headless_saver", headless_saver)
-
-    out = await app.handle_conversation_unsave_message(unsave)
-
-    key = (unsave.conversation_id, unsave.agent, unsave.message_id)
-    assert out.found is True and asked == [key]
-    assert len(calls) == 2 and heads.unsaves == [("o", "n", key, unsave.user_id, True)]
-
-
 def _saved_headless(**fields: Any) -> Head:
     return Head(
         org="o",
@@ -312,11 +280,83 @@ def _saved_headless(**fields: Any) -> Head:
     )._replace(**fields)
 
 
-class _Projection:
-    """state_saves' headless unsave with the projection's latest version `latest`: the rows
-    it inserted and the namespaces it marked. Postgres is never opened."""
+class _Headless:
+    """The handler's headless unsave with the projection's saved version `saved`: the keys
+    it read and the versions it unsaved."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, latest: Head | None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, saved: Head | None) -> None:
+        self.read: list[pg_conversation_states.Key] = []
+        self.unsaved: list[tuple[Head, bool]] = []
+
+        async def headless_saved(org, namespace, key):
+            self.read.append(key)
+            return saved
+
+        async def unsave_headless(version, *, remove):
+            self.unsaved.append((version, remove))
+
+        monkeypatch.setattr(state_saves, "headless_saved", headless_saved)
+        monkeypatch.setattr(state_saves, "unsave_headless", unsave_headless)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"message_id": "m\x00"},
+        {"user_id": "u\x00"},
+        {"conversation_id": SHORTER, "message_id": SHORTER, "user_id": LONG},
+    ],
+    ids=["nul-key", "nul-saver", "too-long"],
+)
+async def test_an_unsave_of_a_key_with_no_head_reads_its_saver_from_the_projection(
+    monkeypatch, heads, data
+) -> None:
+    """The boot copy put the save in the projection alone: the unsave reads the saved
+    version there once, not a head, and after the rows unsaves that version."""
+    calls = _stub_unsave(monkeypatch, owner=None, recording=False)
+    unsave = type(_unsave_input())(**{**_unsave_input().model_dump(), **data})
+    saved = _saved_headless(user_id=unsave.user_id)
+    headless = _Headless(monkeypatch, saved)
+
+    out = await app.handle_conversation_unsave_message(unsave)
+
+    key = (unsave.conversation_id, unsave.agent, unsave.message_id)
+    assert out.found is True and headless.read == [key]
+    assert len(calls) == 2 and headless.unsaved == [(saved, True)]
+    assert heads.unsaves == [] and heads.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embedding_owner", [None, "u-1"])
+@pytest.mark.parametrize(
+    "saved", [None, _saved_headless(user_id="u-2")], ids=["unsaved", "another-users"]
+)
+async def test_an_unsave_of_a_key_with_no_head_and_no_saved_version_of_its_own_writes_none(
+    monkeypatch, heads, saved, embedding_owner
+) -> None:
+    """Another user's saved version answers not found and stays; with no saved version
+    (none, or a tombstone) the user may own only the embedding's save, and the projection
+    gets no live version after it."""
+    calls = _stub_unsave(monkeypatch, owner=embedding_owner, recording=False)
+    unsave = type(_unsave_input())(**{**_unsave_input().model_dump(), "message_id": "m\x00"})
+    headless = _Headless(monkeypatch, saved)
+
+    out = await app.handle_conversation_unsave_message(unsave)
+
+    found = saved is None and embedding_owner == "u-1"
+    assert out.found is found and len(calls) == (2 if found else 0)
+    assert headless.unsaved == [] and heads.unsaves == []
+
+
+class _Projection:
+    """state_saves' headless reads and writes with the projection's latest version `latest`
+    and the Postgres clock `clock`: the rows it inserted and the namespaces it marked.
+    Postgres is never opened."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, latest: Head | None, clock: int = 9
+    ) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.marked: list[set[tuple[str, str]]] = []
 
@@ -324,7 +364,7 @@ class _Projection:
             return latest
 
         async def clock_us(conn=None):
-            return 9
+            return clock
 
         async def insert(table, rows):
             self.inserted.append((table, rows))
@@ -344,54 +384,40 @@ class _Projection:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remove", [False, True], ids=["clearing", "removing"])
+@pytest.mark.parametrize(("clock", "version"), [(9, 9), (3, 6)], ids=["clock", "clock-behind"])
 async def test_an_unsave_of_a_key_with_no_head_writes_its_version_into_the_projection(
-    monkeypatch, remove
+    monkeypatch, remove, clock, version
 ) -> None:
-    """The saved version unsaved at a later version, in the same partition (`ts`), keeping the
-    claim or, removing, naming nobody, as a published head of either reads."""
+    """The saved version unsaved past the version it supersedes, even when the Postgres
+    clock reads behind it, in the same partition (`ts`), keeping the claim or, removing,
+    naming nobody, as a published head of either reads."""
     saved = _saved_headless()
-    projection = _Projection(monkeypatch, saved)
+    projection = _Projection(monkeypatch, saved, clock)
 
-    held = await state_saves.unsave("o", "n", saved.key, user_id="u-1", remove=remove)
+    await state_saves.unsave_headless(saved, remove=remove)
 
-    assert held == []
     [(table, [row])] = projection.inserted
     assert table == state_publish.PROJECTION
     unsaved = saved._replace(
-        user_id="-" if remove else "u-1", is_saved=False, saved_at=None, version=9
+        user_id="-" if remove else "u-1", is_saved=False, saved_at=None, version=version
     )
     assert row == state_publish.head_row(unsaved)
     assert projection.marked == [{("o", "n")}]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "latest",
-    [None, _saved_headless(user_id="u-2"), _saved_headless(is_saved=False, tombstoned_at=AT)],
-    ids=["none", "another-users", "tombstoned"],
-)
-async def test_an_unsave_of_a_key_with_no_head_the_user_has_not_saved_writes_nothing(
-    monkeypatch, latest
+async def test_the_saved_version_of_a_key_with_no_head_is_its_latest_saved_one(
+    monkeypatch,
 ) -> None:
-    """A tombstone is never followed by a live version, and another user's save stays."""
-    projection = _Projection(monkeypatch, latest)
-
-    held = await state_saves.unsave(
-        "o", "n", ("c-1", "client", "m\x00"), user_id="u-1", remove=True
-    )
-
-    assert held == [] and projection.inserted == [] and projection.marked == []
-
-
-@pytest.mark.asyncio
-async def test_the_saver_of_a_key_with_no_head_is_its_latest_saved_version(monkeypatch) -> None:
-    for latest, saver in [
-        (_saved_headless(), "u-1"),
+    saved = _saved_headless()
+    for latest, found in [
+        (saved, saved),
         (_saved_headless(is_saved=False), None),
+        (_saved_headless(is_saved=False, tombstoned_at=AT), None),
         (None, None),
     ]:
         _Projection(monkeypatch, latest)
-        assert await state_saves.headless_saver("o", "n", ("c-1", "client", "m\x00")) == saver
+        assert await state_saves.headless_saved("o", "n", ("c-1", "client", "m\x00")) == found
 
 
 def test_a_key_or_saver_postgres_cannot_store_has_no_head() -> None:
