@@ -51,6 +51,8 @@ class _Store:
         table = "oauth_state" if owed else "revoked_tokens"
         old = self.rows.get((table, key))
         version = 0 if owed else max(time.time_ns(), old.version + 1 if old else 0)
+        if not owed:  # an expiry already past is stored as the write's time
+            expires = max(expires, time.time())
         row = Revocation(table, key, cutoff, expires, version, self.counter)
         self.rows[(table, key)] = row
         self.written.append(row)
@@ -342,8 +344,9 @@ async def test_the_newest_row_leaving_its_seq_costs_no_caught_up_process_a_full_
     assert store.full_reads == 2  # each process's boot
 
 
+@pytest.mark.parametrize("lapse", [60, -11 * 86_400], ids=["soon", "past-the-retention"])
 async def test_a_lost_revocation_that_lapsed_since_makes_a_full_read(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, lapse: int
 ) -> None:
     clock = ManualClock(t=time.time())
     monkeypatch.setattr(revocation.time, "time", clock.time)
@@ -351,7 +354,8 @@ async def test_a_lost_revocation_that_lapsed_since_makes_a_full_read(
     for n in range(revocation._KEPT):
         store.write(f"tok-{n}")
     await revocation.refresh()
-    shorter = store.write("tok", expires=clock.t + 60)
+    # Lifted soon, or at once by an expiry given further back than the sweep keeps a row.
+    shorter = store.write("tok", expires=clock.t + lapse)
     await revocation.refresh()
     store.lose_after(shorter.seq - 1)  # a failover: tok holds its 30-day revocation again
     clock.advance(61)  # the lost one lapsed, so the snapshot drops tok

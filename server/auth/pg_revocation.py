@@ -182,11 +182,14 @@ async def write(
     issued_before: datetime | None,
 ) -> dict[str, Any]:
     """Write the revocation of `key` in place, its version past the stored one on the
-    Postgres clock and its seq the next one: the row as stored."""
+    Postgres clock and its seq the next one: the row as stored. An expiry already past is
+    stored as the write's time, so the sweep keeps each row `KEPT_DAYS` past its write and
+    a delta can tell it swept from lost (`swept`)."""
     kind, stored = split(key)
     row = await pg.fetchrow(
         f"{NEXT_SEQ}INSERT INTO loom.revoked_tokens AS r ({_COLUMNS}, folded, seq) "
-        "VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, "
+        "VALUES ($1, $2, clock_timestamp(), GREATEST($3::timestamptz, clock_timestamp()), "
+        "$4, $5, $6, "
         "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint, $7, (SELECT seq FROM s)) "
         "ON CONFLICT (kind, key) DO UPDATE SET revoked_at = EXCLUDED.revoked_at, "
         "expires_at = EXCLUDED.expires_at, reason = EXCLUDED.reason, "
@@ -313,10 +316,8 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 # -- the retention sweep (`server.auth.pg_retention_sweep`) --------------------------------
 
-# Days a revocation is kept past its expiry, as ClickHouse's TTL keeps the row; one that
-# never lapses holds the latest expiry and is never due. A revocation delta counts a kept
-# row as swept only once they have passed (`swept`).
-# not a setting: ClickHouse's TTL on loom.revoked_tokens keeps the rows as long
+# Days the sweep keeps a revocation past its expiry; `swept` relies on the same value.
+# not a setting: ClickHouse's TTL on loom.revoked_tokens keeps its rows as long
 KEPT_DAYS = 10
 _DUE = (
     f"expires_at < now() - interval '{KEPT_DAYS} days' "
@@ -328,8 +329,8 @@ def swept(row: Revocation, now: float) -> bool:
     """Whether a retention sweep can have deleted `row` by `now` (unix seconds): a
     revocation `KEPT_DAYS` past its expiry, an owed revocation once past it
     (`pg_oauth_store.expire`)."""
-    kept = KEPT_DAYS * 86_400 if row.table == "revoked_tokens" else 0
-    return row.expires + kept < now
+    retention = KEPT_DAYS * 86_400 if row.table == "revoked_tokens" else 0
+    return row.expires + retention < now
 
 
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:

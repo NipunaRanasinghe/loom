@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -257,6 +257,34 @@ async def test_a_failover_that_lost_commits_makes_a_full_read(
     assert reads["full"] == 2
     assert all(revocation.is_revoked(f"new-{n}") for n in range(3))
     assert not revocation.is_revoked("tok-3") and not revocation.is_revoked("tok-4")
+
+
+async def test_a_lost_revocation_lifted_by_a_past_expiry_makes_a_full_read(
+    admin: Any, reads: dict[str, int]
+) -> None:
+    await revocation.revoke("tok", expires_at=datetime.now(UTC) + timedelta(days=30))
+    for n in range(revocation._KEPT):  # tok below the rows the process keeps
+        await revocation.revoke(f"tok-{n}")
+    await revocation.refresh()
+    held = await admin.fetchrow(
+        "SELECT expires_at, version, seq FROM loom.revoked_tokens WHERE key = 'tok'"
+    )
+    # An expiry further back than the sweep keeps a row is stored as the write's time.
+    lifted = await revocation.revoke("tok", expires_at=datetime.now(UTC) - timedelta(days=11))
+    assert lifted["expires_at"] > datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    await revocation.refresh()
+    assert not revocation.is_revoked("tok")
+    # The new primary lacks the lift, and the writes since leave its seq.
+    await admin.execute(
+        "UPDATE loom.revoked_tokens SET expires_at = $1, version = $2, seq = $3 WHERE key = 'tok'",
+        *held,
+    )
+    await admin.execute("UPDATE loom.revocation_seq SET seq = seq - 1")
+    with another_process():
+        await revocation.revoke("bob")
+        await revocation.revoke("bob")
+    await revocation.refresh()
+    assert reads["full"] == 2 and revocation.is_revoked("tok")
 
 
 async def test_the_newest_revocation_written_again_costs_no_full_read(

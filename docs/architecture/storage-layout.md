@@ -1503,7 +1503,8 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 A sweep deletes a `revoked_tokens` row ten days past its stored `expires_at`, as the
 ClickHouse TTL does today; a token without `exp`, an operator cutoff and every SCIM
 revocation are stored with the latest expiry the table holds (`revocation_expiry` in
-`server/auth/revocation.py`), so they never lapse. `namespace_grants` keys by
+`server/auth/revocation.py`), so they never lapse, and an expiry already past is stored as
+the write's time (`write` in `server/auth/pg_revocation.py`). `namespace_grants` keys by
 `(org, namespace, subject)`, with an index on `(lower(subject), org)` for a principal's
 reach across orgs, which SCIM deprovisioning reads case-folded (`_orgs_beyond` in
 `server/auth/scim.py`); the sign-up check reads it within one org (`refuse_empowered`

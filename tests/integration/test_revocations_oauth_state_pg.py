@@ -462,9 +462,15 @@ async def test_registration_is_bounded_per_address_then_deployment_wide(
 async def test_the_sweeps_keep_each_row_its_time(admin: Any) -> None:
     u = uuid.uuid4().hex[:8]
     store = oauth_store.ClickHouseStore()
-    old = datetime.now(UTC) - timedelta(days=11)
-    await revocation.revoke(f"old-{u}", expires_at=old)
-    await revocation.revoke(f"recent-{u}", expires_at=datetime.now(UTC) - timedelta(days=9))
+    # A write stores an expiry already past as its own time, so the rows are aged here.
+    for key, days in ((f"old-{u}", 11), (f"recent-{u}", 9)):
+        await revocation.revoke(key)
+        await admin.execute(
+            "UPDATE loom.revoked_tokens SET expires_at = now() - make_interval(days => $2) "
+            "WHERE key = $1",
+            key,
+            days,
+        )
     await store.save_client(f"unused-{u}", ["http://127.0.0.1/cb"], "x")
     await store.save_client(f"used-{u}", ["http://127.0.0.1/cb"], "x")
     await store.save_client(f"used-old-{u}", ["http://127.0.0.1/cb"], "x")
