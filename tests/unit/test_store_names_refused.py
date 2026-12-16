@@ -199,8 +199,8 @@ async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_stores(
 async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """ClickHouse alone reads alice's grants on each request, the Postgres mode from her
-    grant map: neither lists the store."""
+    """A ClickHouse-only deployment reads alice's grants on each request, the Postgres mode
+    from her grant map: neither lists the store."""
     from server.core import grant_cache, pg
 
     async def _granted(org: str, subjects: Any) -> set[str]:

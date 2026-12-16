@@ -267,8 +267,8 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(
     """Platform authority reaches another org's `team`; the claim's `team` is a namespace
     of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
     takes it as the caller's. A grant held there under the admin's name counts, as it
-    does at the gate: read on each request by ClickHouse alone, from the grant map of
-    the org asked for under Postgres."""
+    does at the gate: read on each request by a ClickHouse-only deployment, from the
+    grant map of the org asked for under Postgres."""
     import server.core.grant_cache as grant_cache
     from server.auth import context
     from server.core import pg

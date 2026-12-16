@@ -503,10 +503,10 @@ async def _cell_violation(token: AuthInfo) -> str:
 
 
 async def _resolve_violation(token: AuthInfo) -> str:
-    """What `resolve_my_namespaces` (the search fan-out) lists that the gate
-    refuses, or, for a flat token, leaves out of its claims and live grants. ClickHouse
-    alone reads the grants on each request and the Postgres mode takes them from the
-    grant maps: both list the same, and the Postgres mode sends no grant read."""
+    """What `resolve_my_namespaces` (the search fan-out) lists that the gate refuses, or,
+    for a flat token, leaves out of its claims and live grants. A ClickHouse-only deployment
+    reads the grants on each request and the Postgres mode takes them from the grant maps:
+    both list the same, and the Postgres mode sends no grant read."""
     from server.auth import context
     from server.core import pg
 
@@ -523,7 +523,7 @@ async def _resolve_violation(token: AuthInfo) -> str:
             return f"the Postgres mode read grants of {GRANT_READS}"
     listed, mapped = lists
     if mapped != listed:
-        return f"resolve lists {mapped} under Postgres, {listed} under ClickHouse alone"
+        return f"resolve lists {mapped} under Postgres, {listed} under ClickHouse-only"
     refused = [ns for ns in listed if not await _admits(token, Role.VIEWER, ns)]
     if refused:
         return f"resolve lists {refused}, which the gate refuses"

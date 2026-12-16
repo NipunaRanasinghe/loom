@@ -110,7 +110,8 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     * **Flat / wildcard token** (no `ns_roles`): union of the JWT
       `namespaces` claim and active `loom.namespace_grants` rows (grants
       widen), returned sorted. Under Postgres the grants come from the
-      cached grant maps the gate decides on; ClickHouse alone reads them.
+      cached grant maps the gate decides on; a ClickHouse-only deployment
+      reads them on each request.
 
     A delegated token (a `creator` claim) is neither: its claim narrowed to
     the creator's live grants (`_delegated_namespaces`).
@@ -123,8 +124,7 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     """
     from server.auth import sharing
     from server.auth.authz import CachedGate, may_act_in_org
-    from server.auth.service_accounts import inheriting_creator
-    from server.core import grant_cache, pg
+    from server.core import pg
 
     auth = current_auth()
 
@@ -137,7 +137,7 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     gate: CachedGate | None = None
     if auth is not None:
-        # One gate for the request, so each grant map is read at most once.
+        # One gate for the request: its checks reuse the maps the resolver reads through it.
         gate = CachedGate(auth, org)
         # Delegated token: its claim, cut down to the creator's live grants.
         if auth.creator:
@@ -156,40 +156,26 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if not resolved_subject:
         resolved_subject = subject
 
+    # Collections come from their own resolver (grants of every principal of the request,
+    # inherited down the tree), already decided by the gate's rule; none with auth off.
     grant_namespaces: set[str] = set()
-    shared: list[str] | None = None
-    if resolved_subject and pg.enabled():
-        # The grants come from the cached grant maps the gate decides on, which cover
-        # every spelling of the person. Collections are resolved first: their batch reads
-        # the subject's map beside the other principals', so a cold map is one wait.
-        creator = await inheriting_creator(org, resolved_subject)
-        holders = [resolved_subject, *([creator] if creator else [])]
-        if gate is None:
-            maps = await asyncio.gather(*(grant_cache.grant_map(org, s) for s in holders))
-        else:
-            shared = await sharing.readable(auth, org)
-            maps = await asyncio.gather(*(gate.grants(s) for s in holders))
-        grant_namespaces = _granted_from(maps)
-    elif resolved_subject:
-        from server.auth.aliases import subject_aliases
-
-        # Grants under the person's other spelling count too, and a service
-        # account reads through its creator's live grants when its row says
-        # it inherits (the gate's rule, server/auth/service_accounts.py).
-        subjects = await subject_aliases(org, resolved_subject)
-        creator = await inheriting_creator(org, resolved_subject)
-        if creator is not None:
-            subjects = [*subjects, *await subject_aliases(org, creator)]
-        grant_namespaces = await _granted_namespaces(org, subjects)
+    if pg.enabled():
+        # Collections first: their batch reads the subject's map beside the other
+        # principals', so a cold map is one wait.
+        shared = await sharing.readable(auth, org)
+        if resolved_subject:
+            grant_namespaces = await _mapped_grants(org, resolved_subject, gate)
+    else:
+        # ClickHouse-only keeps its grant read per request by design: a grant made or
+        # revoked in another process shows at the next request, not at a cache drop.
+        if resolved_subject:
+            grant_namespaces = await _read_grants(org, resolved_subject)
+        shared = await sharing.readable(auth, org)
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
         # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
         return sorted(ns for ns in candidates if not is_reserved_name(ns))
-    # Collections come from their own resolver (grants of every principal of
-    # the request, inherited down the tree), already decided by the gate's rule.
-    if shared is None:
-        shared = await sharing.readable(auth, org)
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
     return [*await _gate_readable(auth, org, others, gate), *shared]
 
@@ -215,6 +201,37 @@ async def _gate_readable(
 
     gate = gate or CachedGate(auth, org)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+
+
+async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set[str]:
+    """Namespaces where `subject`, or the creator it inherits from, holds a live grant, from
+    their grant maps, which cover every spelling of the person. The maps are read side by
+    side through `gate`, whose checks then reuse them, or directly with auth off."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+
+    creator = await inheriting_creator(org, subject)
+    holders = [subject, *([creator] if creator else [])]
+    if gate is None:
+        maps = await asyncio.gather(*(grant_cache.grant_map(org, s) for s in holders))
+    else:
+        maps = await asyncio.gather(*(gate.grants(s) for s in holders))
+    return _granted_from(maps)
+
+
+async def _read_grants(org: str, subject: str) -> set[str]:
+    """Namespaces where `subject` holds a live grant, read from ClickHouse. Grants under the
+    person's other spelling count too, and a service account reads through its creator's
+    live grants when its row says it inherits (the gate's rule,
+    server/auth/service_accounts.py)."""
+    from server.auth.aliases import subject_aliases
+    from server.auth.service_accounts import inheriting_creator
+
+    subjects = await subject_aliases(org, subject)
+    creator = await inheriting_creator(org, subject)
+    if creator is not None:
+        subjects = [*subjects, *await subject_aliases(org, creator)]
+    return await _granted_namespaces(org, subjects)
 
 
 def _granted_from(maps: Iterable[GrantMap]) -> set[str]:

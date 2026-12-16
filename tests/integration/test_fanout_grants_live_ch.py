@@ -2,7 +2,7 @@
 real ClickHouse: the namespaces the map ranks above 0 (`context._granted_from`) equal
 `context._granted_namespaces` over `aliases.subject_aliases`, the creator's joined in
 for an inheriting service account. Under the Postgres authority the search fan-out takes
-the first, and ClickHouse alone the second.
+the first, and a ClickHouse-only deployment the second.
 
 A defect these fail on: a map that admits a spelling the aliases leave out (an
 unverified or deactivated account's email, a released alias), or leaves out one they
