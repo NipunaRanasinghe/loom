@@ -175,7 +175,21 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
-    *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
+    # The grant map a search over the caller's namespaces takes their grants from, sent by
+    # the request that finds the map cold: its grant rows, and the account rows that tie
+    # the person's spellings.
+    *_allowed(
+        ("knowledge.search",),
+        _seq("core.grant_cache._read", "namespace_grants"),
+        _GRANTS,
+        sent_by="some_request",
+    ),
+    *_allowed(
+        ("knowledge.search",),
+        _seq("core.grant_cache._read", "namespaces", "sso_links"),
+        _SETTINGS,
+        sent_by="some_request",
+    ),
     # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),
@@ -205,15 +219,13 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
-    # Reads a process caches: namespace kinds, retention stamps, capture consent and a
-    # caller's aliases.
+    # Reads a process caches: namespace kinds, retention stamps and capture consent.
     *_allowed(
         ANY,
         [
             *_seq("identity.app.namespace_kinds._read", "namespaces"),
             *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
             "final:namespaces",
-            "final:sso_links",
         ],
         _SETTINGS,
         sent_by="some_request",

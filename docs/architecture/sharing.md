@@ -383,6 +383,14 @@ entry read at the last watermark it saw. The 10 s grant-cache TTL stays as a bac
 for a watermark row that was never written, and for grant changes made by a build that
 predates the table during a rolling upgrade.
 
+Under the Postgres authority, a search over the caller's namespaces takes the namespaces
+its grants add from the cached grant maps the gate decides on; ClickHouse alone reads
+them on each request. A grant revoked or made in another process therefore changes that
+list when this process drops the map, not at the next request. A revoke does so for every
+flat or delegated token. A new grant does so only where the gate admits the namespace
+without that grant, since elsewhere the gate decides the new grant on the same map. With
+auth off, which runs no gate, both do.
+
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.

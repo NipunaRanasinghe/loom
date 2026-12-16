@@ -146,11 +146,21 @@ async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_mirrors(
     assert not_reserved_sql() in (await resolve_org_scope("o")).where
 
 
+@pytest.mark.parametrize("postgres", [False, True])
 async def test_the_namespaces_listed_with_auth_off_leave_out_a_mirror(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
+    """ClickHouse alone reads alice's grants on each request, the Postgres mode from her
+    grant map: neither lists the mirror."""
+    from server.core import grant_cache, pg
+
     async def _granted(org: str, subjects: Any) -> set[str]:
+        assert not postgres, "the Postgres mode reads no grant of its own"
         return {"team", MIRROR}
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {"team": 1, MIRROR: 1} if (org, subject) == ("o", "alice") else {}
+        return grant_cache.GrantMap(ranks=ranks)
 
     async def _aliases(org: str, subject: str) -> list[str]:
         return [subject]
@@ -161,6 +171,8 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_mirror(
     monkeypatch.setattr(auth_context, "_granted_namespaces", _granted)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
     monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _no_creator)
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     assert await auth_context.resolve_my_namespaces("o", "alice") == ["team"]
 
 

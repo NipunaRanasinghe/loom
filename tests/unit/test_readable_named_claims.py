@@ -260,15 +260,25 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
     assert set(calls) == {"sa:inherits"}
 
 
-def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) -> None:
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_platform_admins_claims_name_no_namespace_of_another_org(
+    monkeypatch, postgres: bool
+) -> None:
     """Platform authority reaches another org's `team`; the claim's `team` is a namespace
     of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
     takes it as the caller's. A grant held there under the admin's name counts, as it
-    does at the gate."""
+    does at the gate: read on each request by ClickHouse alone, from the grant map of
+    the org asked for under Postgres."""
+    import server.core.grant_cache as grant_cache
     from server.auth import context
+    from server.core import pg
 
     async def _granted(org: str, subjects: list[str]) -> set[str]:
+        assert not postgres, "the Postgres mode reads no grant of its own"
         return {"docs"} if org == ORG else set()
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"docs": 1} if (org, subject) == (ORG, "alice") else {})
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]
@@ -279,6 +289,10 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) 
     assert asyncio.run(_gate_reads(admin, "team"))
     assert asyncio.run(readable_named_claims(admin, ORG)) == []
     assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
+    # The fixture's map holds alice's grants in every org; this one, only in ORG.
+    grant_cache.clear()
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     with acting_as(admin):
         assert asyncio.run(context.resolve_my_namespaces(ORG)) == ["docs"]
 
