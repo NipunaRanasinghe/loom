@@ -261,6 +261,13 @@ async def still_open() -> list[dict[str, Any]]:
     return await _rows("completed_at IS NULL AND abandoned_at IS NULL")
 
 
+async def uncompleted() -> list[dict[str, Any]]:
+    """The erasures not completed, abandoned ones included: the scopes a one-time copy of
+    the first Postgres-mode boot leaves out, so a saga resumed after it meets no row the
+    copy brought back."""
+    return await _rows("completed_at IS NULL")
+
+
 async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: int) -> list[Any]:
     """Up to `limit` of the org's unfinished erasures, on the caller's transaction, whose
     scope is not a user's or a session's (neither deletes a collection-owned row) and may

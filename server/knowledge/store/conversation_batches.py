@@ -21,7 +21,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch_params import fitting
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain import turn_liveness
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.conversations import TITLE_REFUSED
 from server.knowledge.store.conversations import (
     TITLED_ROW,
@@ -47,11 +47,13 @@ def _live() -> str:
 
 def _batch_where() -> str:
     """The caller's live, unsaved turns of one batch: the reads and the mutation share it,
-    so a turn saved or tombstoned after the read stays as it is."""
+    so a turn saved or tombstoned after the read stays as it is. Under the Postgres
+    authority a turn is saved by its latest version in the projection (`turn_saves`)."""
+    saved = turn_saves.saved_sql(_BATCH_THREADS, heads=pg.enabled())
     return f"""
     org = {{org:String}} AND namespace = {{ns:String}}
     AND writer IN {{writers:Array(String)}}
-    AND {_live()} AND NOT is_saved
+    AND {_live()} AND NOT {saved}
     AND JSONExtractString(metadata, 'import_batch') = {{batch:String}}
 """
 

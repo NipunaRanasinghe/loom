@@ -924,6 +924,27 @@ class _Heads:
         self.saved, self.pending, self.replay = saved, pending, False
         self.tombstoned: list[dict[str, Any]] = []
         self.probed: list[list[tuple[str, str, str]]] = []
+        # The Postgres heads of the thread's turns, by msg_id.
+        self.heads: dict[str, Any] = {}
+
+    def head(self, msg_id: str, *, user_id: str = "-", saved: bool = False, gone: bool = False):
+        from server.knowledge.store.pg_conversation_states import Head
+
+        self.heads[msg_id] = Head(
+            org="o",
+            namespace="n",
+            thread_id="t",
+            agent="a",
+            msg_id=msg_id,
+            user_id=user_id,
+            is_saved=saved,
+            saved_at=T0 if saved else None,
+            tombstoned_at=T0 if gone else None,
+            summary_msg_id="",
+            released_by="",
+            ts=T0,
+            version=1,
+        )
 
 
 @pytest.fixture
@@ -931,6 +952,7 @@ def heads(monkeypatch) -> _Heads:
     from server.core import pg
     from server.core.pg_lease import PublicationPending
     from server.knowledge.app import state_tombstones
+    from server.knowledge.store import pg_conversation_states
 
     state = _Heads()
 
@@ -946,9 +968,13 @@ def heads(monkeypatch) -> _Heads:
         if state.replay:
             raise PublicationPending
 
+    async def read_by_keys(keys, *, conn=None):
+        return {k: state.heads[k[2][2]] for k in keys if k[2][2] in state.heads}
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
     monkeypatch.setattr(state_tombstones, "replayed", replayed)
+    monkeypatch.setattr(pg_conversation_states, "read_by_keys", read_by_keys)
     return state
 
 
@@ -1022,3 +1048,36 @@ def test_a_late_compaction_publication_answers_pending_after_its_writes(monkeypa
         _compact()
     assert len(fake.inserted) == 1 and len(heads.tombstoned) == 1
     assert _embedding_passes(fake) == [["m0", "m1", "m2", "m3"]] * 2
+
+
+def test_a_turn_whose_head_is_saved_is_no_candidate(monkeypatch, heads):
+    """A save whose publication has not landed yet (the projection reads the turn as
+    unsaved) keeps its turn out of the summary, compacted_from and the count; so does a
+    tombstone head still on its way."""
+    heads.head("m1", user_id="bob", saved=True)
+    heads.head("m2", gone=True)
+    fake = _compact_under_postgres(monkeypatch, [_turn(i) for i in range(7)])
+
+    out = _compact()
+
+    [call] = heads.tombstoned
+    assert [r[2] for r in call["rows"]] == ["m0", "m3", "m4"]
+    assert out.messages_summarized == 3
+    [summary] = fake.inserted
+    assert json.loads(summary["metadata"])["compacted_from"] == ["m0", "m3", "m4"]
+    assert "turn 1" not in summary["content"] and "turn 2" not in summary["content"]
+
+
+def test_a_summary_of_a_turn_claimed_and_cleared_carries_its_saver(monkeypatch, heads):
+    """A '-' turn U claimed and then flag-cleared is U's: the summary that restates it is
+    written under U, so U's erasure takes it with the turn."""
+    rows = [{**_turn(i), "user_id": "-"} for i in range(5)]
+    for i in range(3):
+        heads.head(f"m{i}", user_id="bob")
+    fake = _compact_under_postgres(monkeypatch, rows)
+
+    out = _compact()
+
+    assert out.compacted is True
+    [summary] = fake.inserted
+    assert summary["user_id"] == "bob"

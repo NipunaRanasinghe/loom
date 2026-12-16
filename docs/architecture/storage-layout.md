@@ -600,8 +600,9 @@ facts are heads in Postgres `conversation_states`, one per
 `(org, namespace, thread_id, agent, msg_id)`
 (`server/knowledge/store/pg_conversation_states.py`), published to ClickHouse's
 `conversation_states` projection. Compaction and `conversation.undo_import` write
-tombstone heads; save and unsave still mark the `conversations` rows until wave 3 moves
-them, and write version rows of the `conversation_embeddings` rows.
+tombstone heads; save and unsave write saved heads and version rows of the
+`conversation_embeddings` rows. A row a write appends to `conversations` carries
+`is_saved = false`, no `saved_at` and its writer's `user_id`.
 
 - **A head.** It holds a saved message and its saver, the claim a flag-clearing unsave
   keeps, the release a removing unsave leaves (`released_by`, and `released_ts`, the
@@ -634,39 +635,64 @@ them, and write version rows of the `conversation_embeddings` rows.
   (`state_publish.conversation_reads`).
 - **Tombstones.** A compaction and an undo page tombstone their turns in one transaction
   (`server/knowledge/app/state_tombstones.py`): each head at the newest `ts` of the
-  message's rows the writer read, with the compaction's summary, skipping a saved head
-  and, under the threads' saved-message lock, a turn whose rows a save flagged. They
-  count only the keys the upsert changed, send the publication themselves and answer
+  message's rows the writer read, with the compaction's summary, skipping a saved head:
+  the caller holds the threads' saved-message lock, under which a save claims its head.
+  They count only the keys the upsert changed, send the publication themselves and answer
   `PUBLICATION_PENDING` once their other writes are done when it has not landed. A key
   Postgres cannot store gets its projection row in a waited insert before the transaction
   commits. A replay finds its keys' publication job unfinished (`publication_pending`) and
-  answers `PUBLICATION_PENDING` too, so a compaction never summarizes turns twice. Until
-  wave 3 moves the save onto the heads, a save reads the message's head under the lock
-  before the projection, so a tombstone whose publication has not landed refuses it as
-  `deleted`.
+  answers `PUBLICATION_PENDING` too, so a compaction never summarizes turns twice.
+- **Saved state.** A save claims the message's head (`claim_saved`) once its rows pass
+  their own check (live, and `user_id` nobody's or the saver's); a flag-clearing unsave
+  clears the head (`clear_saved`); a removing unsave deletes the rows the claim covered,
+  those whose `user_id` is nobody's or the saver's, by lightweight `DELETE`, then
+  releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). Each holds
+  `saved_message_write_lock` and publishes as the tombstones do. The point reads of one
+  key's saved state (`saved_message_owner`, `message_state`) read its head, so a save's
+  replay decides from it. An append that finds its key saved claims the head for its own
+  row, which raises the head's `ts`. Compaction reads the heads of the turns it read
+  before it writes and leaves out a saved or tombstoned one, so a save whose publication
+  is pending holds too, and gives a candidate its head's saver.
+  - **The copy.** The first boot under the Postgres authority copies the saved state the
+    rows hold into heads (`server/knowledge/app/saved_boot.py`): a walk in
+    `(org, namespace, thread_id)` order, each page cut at a thread boundary and committed
+    in one transaction that locks the `saved_states_backfill` row, sends the page's
+    projection rows and inserts its heads at the same version. Every booting process
+    walks to the end before it serves. A key Postgres cannot store gets its projection
+    row alone, and the messages in the scope of an erasure not completed are left out.
+    The rows are not cleared.
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
-  `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping
-  column as in `sql_v1_conversations`, or an export) on `conversations` is rewritten
-  onto the projection, found by grep, its user filters matching either user (among them
-  the session search statements in `server/knowledge/store/session_lexical.py`, the erasure exports in `server/erasure/store/exports.py`, the
-  thread check of `server/memory/app/evidence_reads.py`, the thread heads' live-turn and
-  opening-turn reads in `server/knowledge/store/thread_turns.py`, the user-scope census
-  predicate and the `conversations.tombstone` user step). A live read leaves out the
-  projection's tombstones of exactly the keys its own bound names (a key, a thread, a page
-  of threads or sessions) through `server/knowledge/domain/turn_liveness.py`, and
-  ClickHouse-only reads the stamp alone. A session search ranks once and checks its
-  candidates by key in slices (`rank_live_conversations`): its `20 x window` candidates
-  fill the window while at most 95% of them are compacted, and past that it ranks again.
-  The thread list ranks candidate threads by their unstamped rows, reads their live turns in
-  the window, and widens the candidates until the page's last thread sorts before every
-  thread left out; ClickHouse-only's second statement then reads the page's threads whole
-  for the counts and last turns the caller asks for. The exports and the term-statistics
-  rebuild join the tombstones with a `LEFT JOIN` that spills to disk (`grace_hash`).
+  `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping column
+  as in `sql_v1_conversations`, or an export) on `conversations` is rewritten onto the
+  projection, found by grep, its user filters matching either user (among them the session
+  search statements in `server/knowledge/store/session_lexical.py`, the erasure exports in
+  `server/erasure/store/exports.py`, the thread check of
+  `server/memory/app/evidence_reads.py`, the thread heads' live-turn and opening-turn
+  reads in `server/knowledge/store/thread_turns.py`, the user-scope census predicate and
+  the `conversations.tombstone` user step). A live read leaves out the projection's
+  tombstones of exactly the keys its own bound names (a key, a thread, a page of threads
+  or sessions) through `server/knowledge/domain/turn_liveness.py`, and ClickHouse-only
+  reads the stamp alone. The saved state and the message's user come from
+  `server/knowledge/domain/turn_saves.py`: the projection row's `user_id` when it names
+  one, else the row's, and the key's latest version for both. A read bounded by a thread
+  or a key joins that bound's versions; a namespace-wide user or saved read (the saved
+  list, session search's user and saved-only terms) reads the user's claims or the
+  namespace's saves through the projection's indexes and confirms each key on its latest
+  version. ClickHouse-only reads the row's `is_saved`, `saved_at` and `user_id`. A session
+  search ranks once and checks its candidates by key in slices
+  (`rank_live_conversations`): its `20 x window` candidates fill the window while at most
+  95% of them are compacted, and past that it ranks again. The thread list ranks candidate
+  threads by their unstamped rows, reads their live turns in the window, and widens the
+  candidates until the page's last thread sorts before every thread left out;
+  ClickHouse-only's second statement then reads the page's threads whole for the counts and
+  last turns the caller asks for. The exports and the term-statistics rebuild join the
+  tombstones with a `LEFT JOIN` that spills to disk (`grace_hash`).
   `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text,
-  renders it under Postgres and fails on a function of a reader's module that tests
+  renders it under Postgres and fails on a statement over `conversations` that names a
+  moved column outside the builders, and on a function of a reader's module that tests
   `tombstoned_at` on `conversations` outside the builders, but for the ClickHouse-only
   branches and saved-message readers it names. It reads the literal text, so a statement
-  that names the table through a variable, as `saved_message_owner` does, is not seen.
+  that names the table through a variable is not seen.
 - **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
   `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
   projection's versions per key under the same grants, a key any version tombstones left
@@ -744,18 +770,17 @@ them, and write version rows of the `conversation_embeddings` rows.
     `LOOM_RETENTION_CONVERSATIONS_DAYS`) whose thread holds no live turn is deleted by the
     knowledge retention sweep (`server/knowledge/app/thread_retention.py`), with a removal
     version for a projected one, as messages leave by their own retention.
-- **No mutations.** Under the Postgres authority compaction and undo send no
-  `ALTER … UPDATE` of `conversations`, and save and unsave none of
-  `conversation_embeddings`, whose rows take version rows. Wave 3 leaves no statement
-  there that changes a `conversations` row's state columns (`tombstoned_at`, `is_saved`,
-  `saved_at`, `user_id`) by `ALTER … UPDATE`: tombstones and saved state are heads. The
+- **No mutations.** Under the Postgres authority no statement changes a `conversations`
+  row's state columns (`tombstoned_at`, `is_saved`, `saved_at`, `user_id`) by
+  `ALTER … UPDATE`: tombstones and saved state are heads. Save and unsave send none of
+  `conversation_embeddings` either, whose rows take version rows. The
   retention stamps are no state: the retention backfill and the restamp worker rewrite
   the stamp columns of `conversations` by range, as of every stamped table. The
   `conversations` `UPDATE` entries of `_EXPECTED_MUTATIONS`
-  (`tests/unit/test_clickhouse_mutation_inventory.py`) stay for ClickHouse-only;
-  `tombstone_scoped` (whose `conversation_threads` statement stays), `mark_message_saved`
-  and `unsave_message` name their table through a variable the inventory does not match,
-  so the wave finds them by grep.
+  (`tests/unit/test_clickhouse_mutation_inventory.py`) stay for ClickHouse-only.
+  `tests/unit/test_conversation_saved_heads.py` lists every function that sends an
+  `UPDATE` whose table is a conversation table or a variable, with why the Postgres
+  authority sends no state column through it, and names the stamp writers as exempt.
 
 ### Write marks
 
@@ -1644,6 +1669,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `task_inboxes`, `task_poster_policies`                                                                                                                                                                                                                              | `(org, inbox)`, `(org, inbox, poster, kind)`                                                                                                                                                                                                        | SoR                                                                                                                                                                                                                                  | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `erased_messages`                                                                                                                                                                                                                                                   | `(org, erasure_id, namespace, thread_id, agent, msg_id)`, with an index by message                                                                                                                                                                  | SoR                                                                                                                                                                                                                                  | evidence, no content: the message keys a user erasure took, with a release's `ts`, which `conversations.tombstone` and its replays read; deleted with its `erasure_ledger` row                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `conversation_marks`                                                                                                                                                                                                                                                | `(org, namespace)`                                                                                                                                                                                                                                  | Derived                                                                                                                                                                                                                              | no content: when a conversation state publication last landed in the namespace, for read-your-writes; an org's deletion deletes its rows                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `saved_states_backfill`                                                                                                                                                                                                                                             | one row: when the boot's copy of the saved state the ClickHouse messages hold ended, or the walk in progress and the last thread it copied                                                                                                          | Coord                                                                                                                                                                                                                                | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `erasure_ledger`                                                                                                                                                                                                                                                    | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                | SoR                                                                                                                                                                                                                                  | evidence, no content; Postgres's erasure record, which `loom reconcile` runs again after a ClickHouse restore, swept after `erasure_ledger_days` once completed, an unfinished one after 90 days                                                                                                                                                                                                                                                                                                                                                                                |
 | `record_schemas`, `namespace_visits`, `extraction_policies`, `namespace_policies`, `namespace_types`, `namespace_ontology`, `profile_schemas`, `user_state`, `webhooks`, `knowledge_sources`, `knowledge_mirrors`, `code_repos`, `code_repo_groups`, `qa_sources`   | led by `org`, as the ClickHouse key                                                                                                                                                                                                                 | SoR                                                                                                                                                                                                                                  | no memory content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `knowledge_uploads`                                                                                                                                                                                                                                                 | led by `org`, as the ClickHouse key                                                                                                                                                                                                                 | SoR                                                                                                                                                                                                                                  | a `pg:` census row owned by the Postgres step split off `documents.tombstone` ([restores](#restores))                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |

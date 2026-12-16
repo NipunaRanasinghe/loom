@@ -18,7 +18,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain import turn_liveness
+from server.knowledge.domain import turn_liveness, turn_saves
 
 # The rebuild's twin, named as server/core/schema/table_rebuild.py names its twins.
 TWIN_SUFFIX = "_rebuild"
@@ -63,7 +63,8 @@ async def has_live_turn(
     live = turn_liveness.live_sql(_THREAD, heads=pg.enabled())
     by_user = ""
     if user_id != "-":
-        by_user = "AND user_id = {user:String}"
+        # A turn's user is its saver, if it has one (`turn_saves`).
+        by_user = "AND " + turn_saves.user_is_sql("{user:String}", _THREAD, heads=pg.enabled())
         params["user"] = user_id
     with sequential_reads():
         rows = await ch.query_all(
@@ -82,12 +83,27 @@ async def opening_turns(
     org: str, namespace: str, thread_id: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The first live user/assistant turns of a thread (any agent), oldest first, each with
-    the user who wrote it."""
+    the user it belongs to: its saver, if it has one (`turn_saves`), else its writer's."""
     ch = ch or _default_client()
-    live = turn_liveness.live_sql(
-        "org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
-        heads=pg.enabled(),
-    )
+    bound = "org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
+    params = {"o": org, "ns": namespace, "tid": thread_id, "lim": limit}
+    if pg.enabled():
+        with sequential_reads():
+            return await ch.query_all(
+                f"""
+                SELECT c.role AS role, c.content AS content,
+                       {turn_saves.user_column("c")} AS user_id
+                FROM loom.conversations AS c{turn_saves.state_join(bound)}
+                WHERE c.org = {{o:String}} AND c.namespace = {{ns:String}}
+                  AND c.thread_id = {{tid:String}}
+                  AND {turn_liveness.live_sql(bound, heads=True, alias="c")}
+                  AND c.role IN ('user', 'assistant')
+                ORDER BY c.ts ASC, c.msg_id ASC
+                LIMIT {{lim:UInt32}}
+                """,
+                params=params,
+            )
+    live = turn_liveness.live_sql(bound, heads=False)
     with sequential_reads():
         return await ch.query_all(
             f"""
@@ -97,7 +113,7 @@ async def opening_turns(
             ORDER BY ts ASC, msg_id ASC
             LIMIT {{lim:UInt32}}
             """,
-            params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
+            params=params,
         )
 
 

@@ -153,6 +153,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.suite_sends": "written by no build; tokens and deadlines, no content",
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",

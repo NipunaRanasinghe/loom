@@ -51,6 +51,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "suite_sends": "empty by design",
     "conversation_threads": "empty by design",
     "threads_backfill": "empty by design",
+    "saved_states_backfill": "empty by design",
     "conversation_states": "empty by design",
     "erased_messages": "empty by design",
     "conversation_marks": "empty by design",

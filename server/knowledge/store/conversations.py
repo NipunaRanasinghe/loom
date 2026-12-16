@@ -7,7 +7,6 @@ or page through recent threads.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import math
@@ -23,12 +22,12 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
 from server.identity.domain.read_scope import ReadFilters, scope_where
-from server.knowledge.domain import turn_liveness
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
@@ -38,7 +37,7 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
-from server.knowledge.store import pg_threads, thread_turns
+from server.knowledge.store import pg_conversation_states, pg_threads, thread_turns
 from server.settings import settings
 
 # The projection's rows a statement over one message, one thread or a list of threads reads
@@ -339,7 +338,7 @@ async def message_state(
         )
     if not row or not int(row["n"]):
         return None
-    return StoredMessage(
+    stored = StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
         user_id=str(row.get("last_user_id") or "-"),
@@ -350,6 +349,40 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
+    )
+    if not pg.enabled():
+        return stored
+    return _with_head(stored, await _head(org, namespace, (thread_id, agent, msg_id)), user_id)
+
+
+async def _head(
+    org: str, namespace: str, key: tuple[str, str, str]
+) -> pg_conversation_states.Head | None:
+    """The message's head; None for a key Postgres cannot store, which has none."""
+    if pg.unstorable((org, namespace, *key)):
+        return None
+    return (await pg_conversation_states.read_by_keys([(org, namespace, key)])).get(
+        (org, namespace, key)
+    )
+
+
+def _with_head(
+    stored: StoredMessage, head: pg_conversation_states.Head | None, user_id: str
+) -> StoredMessage:
+    """Under the Postgres authority a message's saved state is its head's, exact at its
+    commit, whatever the rows' flags say: its saver is one of the owners and the message's
+    user, and its rows are saved for `user_id` only when the head is saved by that user."""
+    saver = head.user_id if head is not None and head.user_id not in ("-", "") else ""
+    saved = head is not None and head.is_saved
+    return stored.model_copy(
+        update={
+            "user_id": saver or stored.user_id,
+            "saved_at": to_naive_utc(head.saved_at) if saved and head is not None else None,
+            "owners": tuple(sorted({*stored.owners, saver} - {""})),
+            "tombstoned": stored.tombstoned
+            or (head is not None and head.tombstoned_at is not None),
+            "unsaved": 0 if saved and saver == user_id else 1,
+        }
     )
 
 
@@ -479,6 +512,10 @@ async def saved_message_owner(
     while the append was embedding marked the rows it could see, not this one."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    if table == "loom.conversations" and pg.enabled():
+        # The head, exact at its commit: its publication may not have landed yet.
+        head = await _head(org, namespace, (thread_id, agent, msg_id))
+        return head.user_id if head is not None and head.is_saved else None
     ch = ch or _default_client()
     final = " FINAL" if table == "loom.conversation_embeddings" else ""
     with own_write_reads():
@@ -543,9 +580,12 @@ async def mark_message_saved(
     claiming one unowned turn the first takes it and the second matches nothing. Under
     the Postgres authority an embedding row takes a version row instead, an insert of
     what a sequential read selects, so only `saved_message_write_lock`, which the
-    callers hold, keeps two saves apart."""
+    callers hold, keeps two saves apart; a turn's rows are refused, since its head takes
+    the save (`state_saves.claim`)."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    if table == "loom.conversations" and pg.enabled():
+        raise ValueError("under the Postgres authority a save claims the message's head")
     ch = ch or _default_client()
     params = {
         "org": org,
@@ -672,6 +712,22 @@ async def unsave_message(
         with sequential_reads():
             await ch.execute(_embedding_versions(replace, where), params)
         return
+    if table == "loom.conversations" and pg.enabled():
+        # The head takes the unsave (`state_saves`); a removing one deletes the rows the
+        # claim covered, which keep the user their writer wrote.
+        if remove:
+            await ch.execute(
+                """
+                DELETE FROM loom.conversations
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND agent = {agent:String} AND thread_id = {tid:String}
+                  AND msg_id = {mid:String} AND tombstoned_at IS NULL
+                  AND user_id IN ('-', '', {uid:String})
+                SETTINGS lightweight_deletes_sync = 2
+                """,
+                params=params,
+            )
+        return
     deleting = remove and table == "loom.conversations"
     tombstone = ", tombstoned_at = {when:DateTime}" if removing_embedding else ""
     statement = (
@@ -711,8 +767,24 @@ async def list_saved_messages(
     (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts."""
+    `listed` characters, what the listing checks and cuts.
+
+    Under the Postgres authority the saved keys and their `saved_at` are the user's
+    claims in the projection, each confirmed on its latest version."""
     ch = ch or _default_client()
+    if pg.enabled():
+        return await _list_saved_from_states(
+            org,
+            namespace,
+            agent,
+            scope=scope,
+            user_id=user_id,
+            listed=listed,
+            conversation_id=conversation_id,
+            before=before,
+            limit=limit,
+            ch=ch,
+        )
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -758,6 +830,76 @@ async def list_saved_messages(
     )
 
 
+_NAMESPACE_STATES = "org = {org:String} AND namespace = {ns:String}"
+
+
+def _saver_scope(scope: ReadFilters, params: dict[str, Any]) -> list[str]:
+    """`scope_where` over messages the user `{uid}` saved, under the Postgres authority:
+    each one's user is its saver, so an own_user token reads them only as that user."""
+    if not scope.narrowed:
+        return []
+    params["scope_uid"] = scope.user_id
+    return ["{uid:String} = {scope_uid:String}"]
+
+
+async def _list_saved_from_states(
+    org: str,
+    namespace: str,
+    agent: str,
+    *,
+    scope: ReadFilters,
+    user_id: str,
+    listed: int,
+    conversation_id: str | None,
+    before: tuple[datetime, str, str] | None,
+    limit: int,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    bound = turn_saves.claimed_bound(_NAMESPACE_STATES, "{uid:String}")
+    where = [
+        "c.org = {org:String}",
+        "c.namespace = {ns:String}",
+        # A saved key's latest version holds no tombstone: a tombstone is terminal.
+        turn_liveness.stamp_sql("c"),
+        turn_saves.saved_by_sql("{uid:String}", bound, alias="c"),
+    ]
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uid": user_id,
+        "lim": int(limit),
+        "listed": int(listed),
+    }
+    if agent not in ("*", "-"):
+        where.append("c.agent = {agent:String}")
+        params["agent"] = agent
+    if conversation_id:
+        where.append("c.thread_id = {tid:String}")
+        params["tid"] = conversation_id
+    where.extend(_saver_scope(scope, params))
+    having = ""
+    if before is not None:
+        having = (
+            "HAVING (saved_at, thread_id, msg_id) < "
+            "({b_ts:DateTime64(3)}, {b_tid:String}, {b_mid:String})"
+        )
+        params.update(b_ts=before[0], b_tid=before[1], b_mid=before[2])
+    return await ch.query_all(
+        f"""
+        SELECT c.thread_id AS thread_id, c.msg_id AS msg_id, any(c.role) AS role,
+               argMax(substringUTF8(c.content, 1, {{listed:UInt32}}), c.ts) AS content,
+               max(states.{turn_saves.SAVED_AT}) AS saved_at
+        FROM loom.conversations AS c{turn_saves.state_join(bound)}
+        WHERE {" AND ".join(where)}
+        GROUP BY thread_id, msg_id
+        {having}
+        ORDER BY saved_at DESC, thread_id DESC, msg_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
 async def saved_message_ids(
     org: str,
     namespace: str,
@@ -771,6 +913,10 @@ async def saved_message_ids(
 ) -> set[str]:
     """The ids among `msg_ids` of one thread that `user_id` has live saved rows for."""
     ch = ch or _default_client()
+    if pg.enabled():
+        return await _saved_ids_from_states(
+            org, namespace, agent, thread_id, msg_ids, scope=scope, user_id=user_id, ch=ch
+        )
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -801,32 +947,42 @@ async def saved_message_ids(
     return {str(r["msg_id"]) for r in rows}
 
 
-async def saved_turns(
+async def _saved_ids_from_states(
     org: str,
     namespace: str,
-    keys: Collection[tuple[str, str, str]],
+    agent: str,
+    thread_id: str,
+    msg_ids: list[str],
     *,
-    ch: _CHClient | None = None,
-) -> set[tuple[str, str, str]]:
-    """Those of `keys`, each (thread_id, agent, msg_id), with a row a save flagged. Read
-    sequentially, so under the saved-message lock it sees every save that finished."""
-    if not keys:
-        return set()
-    ch = ch or _default_client()
-    found: set[tuple[str, str, str]] = set()
-    with sequential_reads():
-        for part in chunks(sorted(keys)):
-            rows = await ch.query_all(
-                """
-                SELECT DISTINCT thread_id, agent, msg_id FROM loom.conversations
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND (thread_id, agent, msg_id) IN {keys:Array(Tuple(String, String, String))}
-                  AND is_saved
-                """,
-                params={"org": org, "ns": namespace, "keys": part},
-            )
-            found.update((str(r["thread_id"]), str(r["agent"]), str(r["msg_id"])) for r in rows)
-    return found
+    scope: ReadFilters,
+    user_id: str,
+    ch: _CHClient,
+) -> set[str]:
+    bound = _THREAD_BOUND + " AND msg_id IN {mids:Array(String)}"
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "thread_id = {tid:String}",
+        "msg_id IN {mids:Array(String)}",
+        turn_liveness.stamp_sql(),
+        turn_saves.saved_by_sql("{uid:String}", bound),
+    ]
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tid": thread_id,
+        "mids": list(msg_ids),
+        "uid": user_id,
+    }
+    if agent not in ("*", "-"):
+        where.append("agent = {agent:String}")
+        params["agent"] = agent
+    where.extend(_saver_scope(scope, params))
+    rows = await ch.query_all(
+        f"SELECT DISTINCT msg_id FROM loom.conversations WHERE {' AND '.join(where)}",
+        params=params,
+    )
+    return {str(r["msg_id"]) for r in rows}
 
 
 async def namespace_logging_enabled(
@@ -1128,16 +1284,24 @@ async def list_thread(
             ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC, agent ASC
             LIMIT 1 BY {TURN}
         )"""
-    rows = await ch.query_all(
-        f"""
+    order_by = f"ts {direction}, msg_id {direction}, cityHash64(content) {direction}"
+    sql = f"""
         SELECT {columns}
         FROM {source}
         {"WHERE " + " AND ".join(page_where) if page_where else ""}
-        ORDER BY ts {direction}, msg_id {direction}, cityHash64(content) {direction}
+        ORDER BY {order_by}
         LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
+        """
+    if pg.enabled():
+        # Each message shows its saver as its user, as a save's rewrite shows it
+        # ClickHouse-only (`turn_saves`).
+        picked = ", ".join(
+            f"{turn_saves.user_column('c')} AS user_id" if c == "user_id" else f"c.{c} AS {c}"
+            for c in (part.strip() for part in columns.split(","))
+        )
+        joined = turn_saves.state_join(_THREAD_BOUND)
+        sql = f"SELECT {picked} FROM ({sql}) AS c{joined} ORDER BY {order_by}"
+    rows = await ch.query_all(sql, params=params)
     return [_hydrate(r) for r in rows]
 
 
@@ -1490,10 +1654,30 @@ async def live_messages(
     Under the Postgres authority the read is sequential: a compaction that missed an
     earlier one's tombstones on a lagging replica would restate those turns again."""
     ch = ch or _default_client()
-    live = _live(_THREAD_BOUND + " AND agent = {agent:String}")
-    with sequential_reads() if pg.enabled() else contextlib.nullcontext():
-        return await ch.query_all(
-            f"""
+    params = {"org": org, "ns": namespace, "agent": agent, "tid": thread_id}
+    bound = _THREAD_BOUND + " AND agent = {agent:String}"
+    if pg.enabled():
+        # Each turn's saved state and user are its key's latest version (`turn_saves`).
+        with sequential_reads():
+            return await ch.query_all(
+                f"""
+            SELECT c.msg_id AS msg_id, c.role AS role, c.content AS content, c.ts AS ts,
+                   c.metadata AS metadata, {turn_saves.user_column("c")} AS user_id,
+                   c.run_id AS run_id, states.{turn_saves.SAVED} AS is_saved,
+                   c.writer AS writer
+            FROM loom.conversations AS c{turn_saves.state_join(bound)}
+            WHERE c.org = {{org:String}} AND c.namespace = {{ns:String}}
+              AND c.agent = {{agent:String}} AND c.thread_id = {{tid:String}}
+              AND {_live(bound, "c")}
+            ORDER BY ts ASC,
+              NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
+              msg_id ASC
+            """,
+                params=params,
+            )
+    live = _live(bound)
+    return await ch.query_all(
+        f"""
         SELECT msg_id, role, content, ts, metadata, user_id, run_id, is_saved, writer
         FROM loom.conversations
         WHERE org = {{org:String}}
@@ -1505,8 +1689,8 @@ async def live_messages(
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
         """,
-            params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id},
-        )
+        params=params,
+    )
 
 
 async def removed_msg_ids(
@@ -1647,7 +1831,24 @@ _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this len
 
 def _peer_turns() -> str:
     """Live copies of the thread's turns that search indexes (user and assistant turns,
-    and compaction summaries); `full` is the text append embeds."""
+    and compaction summaries); `full` is the text append embeds. Under the Postgres
+    authority a copy's saved state and user are its key's latest version
+    (`turn_saves`), which a hand-off writes onto the embedding."""
+    if pg.enabled():
+        return f"""
+    SELECT c.msg_id AS msg_id, c.agent AS agent, c.role AS role, c.run_id AS run_id,
+      {turn_saves.user_column("c")} AS user_id, states.{turn_saves.SAVED} AS is_saved,
+      states.{turn_saves.SAVED_AT} AS saved_at, c.writer AS writer, c.ts AS ts,
+      substringUTF8(c.content, 1, {{embedded:UInt32}}) AS full
+    FROM loom.conversations AS c{turn_saves.state_join(_THREAD_BOUND)}
+    WHERE c.org = {{org:String}} AND c.namespace = {{ns:String}}
+      AND c.thread_id = {{tid:String}}
+      AND (c.agent != {{agent:String}} OR ({{preserve_saved:Bool}} AND states.{turn_saves.SAVED}))
+      AND {_live(_THREAD_BOUND, "c")}
+      AND (c.role IN ('user', 'assistant')
+           OR (c.role = 'system'
+               AND notEmpty(JSONExtractArrayRaw(c.metadata, 'compacted_from'))))
+"""
     return f"""
     SELECT msg_id, agent, role, run_id, user_id, is_saved, saved_at, writer, ts,
       substringUTF8(content, 1, {{embedded:UInt32}}) AS full
@@ -1898,3 +2099,51 @@ async def opening_turns(
         """,
         params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
     )
+
+
+# The rows ClickHouse-only saved: what the first Postgres-mode boot copies into heads.
+_SAVED_ROWS = (
+    "is_saved AND tombstoned_at IS NULL AND (org, namespace, thread_id) > "
+    "({after_org:String}, {after_ns:String}, {after_tid:String})"
+)
+
+
+async def saved_page(
+    after: tuple[str, str, str], rows: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], tuple[str, str, str] | None]:
+    """The saved messages of the threads past `after` in the table's key order, about
+    `rows` saved rows' worth, cut at a thread's end so no message spans two pages: one row
+    per message key with its saver (the latest row's `user_id`), its first `saved_at`
+    (`first_saved`) and its newest `ts` (`last_ts`). Also the page's last thread, None
+    when the page is the table's last."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "after_org": after[0],
+        "after_ns": after[1],
+        "after_tid": after[2],
+        "skip": max(rows - 1, 0),
+    }
+    with sequential_reads():
+        cut = await ch.query_one(
+            f"SELECT org, namespace, thread_id FROM loom.conversations WHERE {_SAVED_ROWS} "
+            "ORDER BY org, namespace, thread_id LIMIT 1 OFFSET {skip:UInt64}",
+            params=params,
+        )
+        last = None if cut is None else (cut["org"], cut["namespace"], cut["thread_id"])
+        upto = ""
+        if last is not None:
+            upto = (
+                " AND (org, namespace, thread_id) <= "
+                "({last_org:String}, {last_ns:String}, {last_tid:String})"
+            )
+            params.update(last_org=last[0], last_ns=last[1], last_tid=last[2])
+        found = await ch.query_all(
+            "SELECT org, namespace, thread_id, agent, msg_id, argMax(user_id, ts) AS user_id, "
+            "coalesce(min(saved_at), max(ts)) AS first_saved, max(ts) AS last_ts "
+            "FROM loom.conversations "
+            f"WHERE {_SAVED_ROWS}{upto} "
+            "GROUP BY org, namespace, thread_id, agent, msg_id "
+            "ORDER BY org, namespace, thread_id, agent, msg_id",
+            params=params,
+        )
+    return found, last

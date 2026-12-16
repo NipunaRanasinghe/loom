@@ -38,9 +38,9 @@ longer writes or has dropped. One short stop takes the place of those release bo
 rule below that names a step for a later release stays as written: for this one upgrade the
 full stop covers it. So does a copy the new build's first boot under the Postgres authority
 runs before it serves, of rows the old build kept in ClickHouse alone: the regression suites
-(rule 252) and the conversation threads (`server/knowledge/app/threads_boot.py`, or
-`loom knowledge copy-threads` past 1,000,000 rows), each read and written in Postgres from
-then.
+(rule 252), the conversation threads (`server/knowledge/app/threads_boot.py`, or
+`loom knowledge copy-threads` past 1,000,000 rows) and the messages' saved state
+(`server/knowledge/app/saved_boot.py`), each read and written in Postgres from then.
 
 ## The rules
 
