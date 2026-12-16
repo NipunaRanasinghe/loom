@@ -351,7 +351,7 @@ queues. Requirements, as the module meets them:
 - **Transactional outbox.** A job a commit causes (a delete's follow-up) is inserted in that
   commit: `enqueue` takes the commit's connection. A webhook event is not: a Postgres write
   commits in a group its announcement does not open, so `announce` enqueues its events in
-  one statement after the write, as the outbox row is inserted today, and an announcement
+  one transaction after the write, as the outbox row is inserted today, and an announcement
   lost between the two is today's degradation.
 - **Jobs of given ids.** A kind whose work has its own id (an event id, a queue id, a
   failure id) enqueues with `job_id`: a repeat inserts nothing and answers the same id.

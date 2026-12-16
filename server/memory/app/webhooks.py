@@ -22,7 +22,7 @@ describes: the row is in, so an outbox insert that fails is logged and noted
 as a degradation, and that event is not sent.
 
 Under the Postgres authority each (event, webhook) is a job of kind `webhook` at
-its event id (`server/memory/store/pg_webhook_jobs.py`), enqueued in one statement
+its event id (`server/memory/store/pg_webhook_jobs.py`), enqueued in one transaction
 after the write as the outbox row is inserted, and webhook.deliveries reads the
 jobs; neither outbox table is read or written.
 """
@@ -196,7 +196,7 @@ async def announce(
     request_id: str | None = None,
 ) -> bool:
     """Leave one outbox row per (event, change) and webhook that takes the event,
-    in one insert (under the Postgres authority one job each, in one statement);
+    in one insert (under the Postgres authority one job each, in one transaction);
     True when a webhook took any change (outbox rows were built),
     whether or not their insert landed. A change is a mapping with the memory's org,
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory

@@ -3,13 +3,14 @@ server/memory/workers/webhook_deliver.py, server/memory/store/pg_webhook_jobs.py
 database of the test's own (LOOM_PG_DSN), the registry reads and the key history read
 answered in memory and the receivers by a mock transport: an announcement is one job per
 event and webhook at its event id; a pass POSTs a claimed event and ends its job with its
-counted attempts, retries after a backoff and gives up at the limit; waits, a check error
-and a budget cut spend no counted attempt; a pass keeps to its per-webhook and per-pass
-limits, one POST at a time per webhook; a head event an erasure takes while it waits is
-not sent; removed, unsecured and late events are given up; webhook.deliveries reads the
-jobs; a namespace's erasure leaves its `memory.erased` events; and the first boot copies
-the events not delivered, whose read runs against the ClickHouse of the run
-(LOOM_CH_HOST)."""
+counted attempts, retries after a backoff and gives up at the limit; waits, a check error,
+a failed end and a budget cut spend no counted attempt, and a failed end stops no other
+webhook's POST; a pass keeps to its per-webhook and per-pass limits, one POST at a time
+per webhook; a head event an erasure takes while it waits is not sent; removed, unsecured
+and late events are given up; webhook.deliveries reads the jobs; a namespace's erasure
+leaves its `memory.erased` events; and the first boot copies the events not delivered,
+reads none again after a stop past its clear, and its read runs against the ClickHouse of
+the run (LOOM_CH_HOST)."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import mode_steps, pg
+from server.core import jobs, mode_steps, pg
 from server.core import webhooks as signed
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -302,6 +303,59 @@ async def test_a_check_error_keeps_the_lease_and_spends_no_counted_attempt(
     assert job["summary"]["delivery"]["attempts"] == 1 and job["attempts"] == 2
 
 
+async def test_a_failed_end_keeps_the_lease_and_stops_no_other_webhooks_post(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry.add("wh1")
+    registry.add("wh2")
+    await _announce("k1")
+    complete = jobs.complete
+
+    async def reset(job: jobs.Job, **kw: Any) -> None:
+        if job.payload["webhook_id"] == "wh1":
+            raise ConnectionResetError("the connection was reset")
+        await complete(job, **kw)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/wh2"):
+            await asyncio.sleep(0.2)  # in flight when wh1's end fails
+        return httpx.Response(204)
+
+    monkeypatch.setattr(jobs, "complete", reset)
+    assert (await _pass(handler)).delivered == 1
+    state = {r["fair_key"]: (r["state"], r["summary"]) for r in await _jobs()}
+    assert state == {
+        "wh1": ("running", {}),
+        "wh2": ("done", {"delivery": {"attempts": 1, "last_status": 204}}),
+    }
+
+
+async def test_a_budget_cut_keeps_the_lease_and_spends_no_counted_attempt(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry.add("wh1")
+    await _announce("k1")
+    budget = worker._post_budget_seconds
+    monkeypatch.setattr(worker, "_post_budget_seconds", lambda: 2.0)
+    sent: list[str] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["webhook-id"])
+        await asyncio.sleep(60)  # the budget's end cancels it
+        return httpx.Response(204)
+
+    assert (await _pass(slow)).total == 0
+    (job,) = await _jobs()
+    assert (len(sent), job["state"], job["summary"]) == (1, "running", {})
+
+    monkeypatch.setattr(worker, "_post_budget_seconds", budget)
+    assert (await _pass(_ok)).total == 0  # its lease holds it
+    await pg.execute("UPDATE loom.jobs SET lease_until = now() - interval '1 second'")
+    assert (await _pass(_ok)).delivered == 1
+    (job,) = await _jobs()
+    assert job["summary"]["delivery"]["attempts"] == 1 and job["attempts"] == 2
+
+
 async def test_a_cooling_webhook_waits_without_a_counted_attempt(
     registry: Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -502,6 +556,17 @@ def _outbox(n: int, status: str, base: datetime, **kw: Any) -> dict[str, Any]:
     }
 
 
+def _read_from(rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy's outbox read answered from `rows`, read when it is called."""
+
+    async def carried(ch: Any, after: Any, limit: int, *, since: datetime) -> list[dict[str, Any]]:
+        keys = [tuple(store.carried_key(r)) for r in rows]
+        start = 0 if after is None else keys.index(tuple(after)) + 1
+        return rows[start : start + limit]
+
+    monkeypatch.setattr(store, "carried_events", carried)
+
+
 async def test_the_first_boot_copies_the_events_not_delivered_once(
     registry: Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -517,22 +582,17 @@ async def test_the_first_boot_copies_the_events_not_delivered_once(
     ]
     clears: list[bool] = []
 
-    async def carried(ch: Any, after: Any, limit: int, *, since: datetime) -> list[dict[str, Any]]:
-        keys = [store.carried_key(r) for r in rows]
-        start = 0 if after is None else keys.index(after) + 1
-        return rows[start : start + limit]
-
     async def clear(ch: Any) -> None:
         clears.append(True)
 
-    monkeypatch.setattr(store, "carried_events", carried)
+    _read_from(rows, monkeypatch)
     monkeypatch.setattr(store, "clear_outbox", clear)
     monkeypatch.setattr(webhook_boot, "_PAGE", 4)
     step = webhook_boot.mode_step(None, Unfinished(users=frozenset({(ORG, "erased")})))
     name = "queue_carried:memory_webhook_outbox"
 
-    copied = await mode_steps.run_once(name, step.page, step.clear)
-    again = await mode_steps.run_once(name, step.page, step.clear)
+    copied = await mode_steps.run_once(name, step)
+    again = await mode_steps.run_once(name, step)
 
     assert (copied, again, clears) == (4, 0, [True])
     by_n = {r["id"].int: r for r in await _jobs()}
@@ -551,6 +611,33 @@ async def test_the_first_boot_copies_the_events_not_delivered_once(
     await _pass(lambda r: seen.append(r) or httpx.Response(204))
     assert seen[0].headers["webhook-id"] == f"{1:032x}"
     assert json.loads(seen[0].content)["event_id"] == f"{1:032x}"
+
+
+async def test_a_boot_stopped_after_its_clear_copies_no_event_again(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = naive_utc_now().replace(microsecond=0) - timedelta(hours=1)
+    rows = [_outbox(1, "delivered", base), _outbox(2, "dead", base), _outbox(3, "pending", base)]
+
+    async def stopped(ch: Any) -> None:
+        # The attempts' delete lands before the outbox's, then the boot stops.
+        for row in rows:
+            row.update(status="", attempts=0, last_status=0, last_error="", next_attempt_at=None)
+        raise ConnectionResetError("the boot stopped")
+
+    async def cleared(ch: Any) -> None:
+        rows.clear()
+
+    _read_from(rows, monkeypatch)
+    monkeypatch.setattr(store, "clear_outbox", stopped)
+    step = webhook_boot.mode_step(None, Unfinished())
+    name = "queue_carried:memory_webhook_outbox"
+    with pytest.raises(ConnectionResetError):
+        await mode_steps.run_once(name, step)
+    monkeypatch.setattr(store, "clear_outbox", cleared)
+
+    assert await mode_steps.run_once(name, step) == 0
+    assert {r["id"].int: r["state"] for r in await _jobs()} == {2: "failed", 3: "ready"}
 
 
 async def test_the_copy_reads_the_outbox_with_each_events_newest_attempt() -> None:
@@ -590,9 +677,15 @@ async def test_the_copy_reads_the_outbox_with_each_events_newest_attempt() -> No
         past = await store.carried_events(ch, store.carried_key(read[1]), 5, since=since)
         assert [r["event_id"] for r in past if r["org"] == org] == [f"{3:032x}"]
     finally:
-        for table in (store.OUTBOX, store.ATTEMPTS):
-            await ch.execute(
-                f"DELETE FROM {table} WHERE event_id IN {{ids:Array(String)}}",
-                params={"ids": [f"{n:032x}" for n in (1, 2, 3)]},
-            )
+        ids = [f"{n:032x}" for n in (1, 2, 3)]
+        await ch.execute(
+            f"DELETE FROM {store.OUTBOX} "
+            "WHERE org = {org:String} AND event_id IN {ids:Array(String)}",
+            params={"org": org, "ids": ids},
+        )
+        # The attempts table has no org column.
+        await ch.execute(
+            f"DELETE FROM {store.ATTEMPTS} WHERE event_id IN {{ids:Array(String)}}",
+            params={"ids": ids},
+        )
         await ch.disconnect()

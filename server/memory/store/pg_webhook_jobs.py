@@ -52,10 +52,7 @@ _OLDER = " AND j.created_at < now() - make_interval(secs => $4)"
 
 # webhook.deliveries: the namespace's events on `jobs_by_namespace_kind`, and the org's
 # `memory.erased` events (namespace '') that name it, newest first, each side its own page.
-_SHOWN = (
-    "j.id, j.fair_key, j.state, j.last_error, j.summary, j.payload, j.user_id, j.created_at, "
-    "j.lease_until"
-)
+_SHOWN = "j.id, j.state, j.last_error, j.summary, j.payload, j.user_id, j.created_at, j.lease_until"
 _DELIVERIES = """
 SELECT * FROM (
     (SELECT {shown} FROM loom.jobs j
@@ -161,13 +158,11 @@ def event_row(job: jobs.Job) -> dict[str, Any]:
     }
 
 
-def carried_job(row: Mapping[str, Any]) -> jobs.Carried | None:
-    """An outbox row and its newest attempt (`status` "" when it has none) as the first
-    boot's copy carries it, at its event's time: pending due at its next attempt, leased or
-    untried due now, dead failed with its reason; None for a delivered one."""
-    status = str(row.get("status") or "")
-    if status == "delivered":
-        return None
+def carried_job(row: Mapping[str, Any]) -> jobs.Carried:
+    """An outbox row not delivered and its newest attempt (`status` "" when it has none) as
+    the first boot's copy carries it, at its event's time: pending due at its next attempt,
+    leased or untried due now, dead failed with its reason."""
+    status = str(row["status"])
     job = new_job(row, summary=delivery_summary(int(row["attempts"]), int(row["last_status"])))
     created = as_aware_utc(row["occurred_at"])
     error = str(row["last_error"])

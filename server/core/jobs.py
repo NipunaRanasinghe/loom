@@ -143,7 +143,7 @@ UPDATE loom.jobs j SET state = 'running', token = j.token + 1, attempts = j.atte
     lease_until = clock_timestamp() + make_interval(secs => $6), updated_at = clock_timestamp()
 FROM picked WHERE j.org = picked.org AND j.id = picked.id
 RETURNING j.org, j.id, j.namespace, j.agent, j.user_id, j.session_id, j.payload, j.summary,
-    j.attempts, j.token
+    j.attempts, j.token, j.created_at
 """
 _INSERT = """
 WITH job AS (
@@ -235,6 +235,7 @@ SELECT 1 FROM saved
 """
 _COMPLETE = (
     "UPDATE loom.jobs j SET state = 'done', lease_until = clock_timestamp(), "
+    "summary = coalesce($4::jsonb, j.summary), "
     "finished_at = clock_timestamp(), updated_at = clock_timestamp() "
     f"WHERE {_HELD} RETURNING 1"
 )
@@ -244,10 +245,12 @@ _RETRY = (
     "UPDATE loom.jobs j SET state = 'ready', last_error = $4, "
     "fenced_until = LEAST(j.lease_until, clock_timestamp()), "
     "lease_until = clock_timestamp() + make_interval(secs => $5), "
+    "summary = coalesce($6::jsonb, j.summary), "
     f"updated_at = clock_timestamp() WHERE {_HELD} RETURNING 1"
 )
 _FAIL = (
     "UPDATE loom.jobs j SET state = 'failed', last_error = $4, lease_until = clock_timestamp(), "
+    "summary = coalesce($5::jsonb, j.summary), "
     f"finished_at = clock_timestamp(), updated_at = clock_timestamp() WHERE {_HELD} RETURNING 1"
 )
 # A cancel: a ready job ends now, and a running one keeps its lease, since its run may still
@@ -517,6 +520,8 @@ class Job:
     user_id: str = "-"
     session_id: str = "-"
     summary: dict[str, Any] = dataclasses.field(default_factory=dict)
+    # When it was enqueued, or its source's enqueue time for a copied row.
+    created_at: datetime | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -855,6 +860,7 @@ def _taken(rows: Sequence[Any], kind: str, deadline: float) -> list[Job]:
             user_id=r["user_id"],
             session_id=r["session_id"],
             summary=r["summary"],
+            created_at=r["created_at"],
         )
         for r in rows
     ]
@@ -1046,6 +1052,10 @@ async def _keep(held: Held, lease_s: float, body: asyncio.Task[Any] | None) -> N
         body.cancel()
 
 
+def _summary(summary: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    return None if summary is None else encoded(summary)
+
+
 async def save(
     job: Job,
     payload: Mapping[str, Any],
@@ -1061,7 +1071,7 @@ async def save(
             f"job {job.id}: a user or namespace its payload names holds a NUL character or a "
             "lone surrogate, which Postgres cannot store"
         )
-    stored = None if summary is None else encoded(summary)
+    stored = _summary(summary)
     args = (
         job.org,
         job.id,
@@ -1079,22 +1089,28 @@ async def save(
     )
 
 
-async def complete(job: Job, *, conn: Any = None) -> None:
-    """The job done; with `conn`, in the transaction that commits its effect."""
-    await _fenced(_COMPLETE, (job.org, job.id, job.token), conn)
+async def complete(job: Job, *, summary: Mapping[str, Any] | None = None, conn: Any = None) -> None:
+    """The job done, with its new summary when given; with `conn`, in the transaction that
+    commits its effect."""
+    await _fenced(_COMPLETE, (job.org, job.id, job.token, _summary(summary)), conn)
 
 
 async def fail(
-    job: Job, error: str, *, retry_after_s: float | None = None, conn: Any = None
+    job: Job,
+    error: str,
+    *,
+    retry_after_s: float | None = None,
+    summary: Mapping[str, Any] | None = None,
+    conn: Any = None,
 ) -> None:
     """The run failed with `error`: the job is ready again `retry_after_s` from now, or with
-    none, failed for good. The error is stored with `?` for each NUL and lone surrogate,
-    which a text column refuses."""
+    none, failed for good; its new summary saved when given. The error is stored with `?`
+    for each NUL and lone surrogate, which a text column refuses."""
     error = _encoded(error)
     if retry_after_s is None:
-        await _fenced(_FAIL, (job.org, job.id, job.token, error), conn)
+        await _fenced(_FAIL, (job.org, job.id, job.token, error, _summary(summary)), conn)
     else:
-        args = (job.org, job.id, job.token, error, float(retry_after_s))
+        args = (job.org, job.id, job.token, error, float(retry_after_s), _summary(summary))
         await _fenced(_RETRY, args, conn)
 
 

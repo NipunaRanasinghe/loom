@@ -35,16 +35,17 @@ and a pass reads neither outbox table. It gives up the events of removed, unsecu
 late webhooks in one statement each and deletes those enqueued 3 days ago, then claims
 the oldest due event of each webhook it can send to (`jobs.claim_keys`, which never reads
 the events of a webhook it does not name), at most `memory_webhook_max_posts_per_pass`.
-Each webhook is served in turn, its event renewed when its turn comes and checked as
-above, then POSTed and ended in one transaction with its counted attempts and last HTTP
+Each webhook is served in turn: its event, renewed if it waited for a slot, is checked as
+above, then POSTed and ended in one statement that saves its counted attempts and last HTTP
 status; then the webhook's next event is claimed, up to
-`memory_webhook_posts_per_webhook`. A wait, a check error or the budget's end spends no
-counted attempt: an unfinished event keeps its lease and goes again once it ends.
+`memory_webhook_posts_per_webhook`. A wait, a failed check or write, or the budget's end
+spends no counted attempt: an unfinished event keeps its lease and goes again once it ends.
 """
 
 from __future__ import annotations
 
 import asyncio
+import enum
 import logging
 import math
 import time
@@ -167,6 +168,18 @@ def _note_post(webhook_id: str, ok: bool) -> None:
             settings.memory_webhook_max_cooldown_seconds,
         )
         h.until = naive_utc_now() + timedelta(seconds=h.cooldown)
+
+
+class Ended(enum.Enum):
+    """How a pass under the Postgres authority ended one claimed event (`_run_job`)."""
+
+    DELIVERED = "delivered"
+    RETRY = "retry"  # the POST failed: ready again after its backoff
+    DEAD = "dead"  # given up, at memory_webhook_max_attempts or by a check
+    REMOVED = "removed"  # given up: its webhook was removed since the pass began
+    WAITING = "waiting"  # a cooldown: ready again after it, no attempt counted
+    LEFT = "left"  # a check or a write failed: it keeps its lease, no attempt counted
+    LOST = "lost"  # another claim, a cancel or an erasure holds it
 
 
 @dataclass(frozen=True)
@@ -296,9 +309,9 @@ def _dead_row(row: Mapping[str, Any], why: str) -> dict[str, Any]:
 
 
 async def _skip(row: Mapping[str, Any], started: datetime) -> tuple[str, datetime | None] | None:
-    """Why `row` is not POSTed now and until when it waits, None when it is given up (a
-    cooldown wait, a webhook removed since the pass `started`, an erased key); None to
-    send it."""
+    """(why, until) when `row` is not POSTed now: a cooldown wait, a webhook removed since
+    the pass `started` or an erased key. `until` is None when the event is given up.
+    Returns None to send it."""
     until = _cooling_until(str(row["webhook_id"]))
     if until is not None:  # failed its last POSTs earlier in this pass
         return "the webhook is cooling down", until
@@ -434,7 +447,6 @@ async def deliver_once(
             transport,
             removed=removed,
             unsecured=unsecured,
-            usable=list(usable),
             sendable=sendable,
             urls=urls,
             secrets=usable,
@@ -443,14 +455,12 @@ async def deliver_once(
             started=now,
         )
         return DeliverResult(
-            delivered=ended["delivered"],
-            failed=ended["pending"],
-            dead=ended["dead"] + ended[REMOVED],
+            delivered=ended[Ended.DELIVERED],
+            failed=ended[Ended.RETRY],
+            dead=ended[Ended.DEAD] + ended[Ended.REMOVED],
             waiting=waiting,
         )
-    await store.mark_dead(
-        now, since=since, hooks=removed, reason="the webhook was removed", version=next_version()
-    )
+    await store.mark_dead(now, since=since, hooks=removed, reason=REMOVED, version=next_version())
     await store.mark_dead(
         now,
         since=since,
@@ -505,22 +515,21 @@ async def _deliver_jobs(
     *,
     removed: list[store.Hook],
     unsecured: list[store.Hook],
-    usable: list[store.Hook],
     sendable: list[store.Hook],
     urls: Mapping[store.Hook, str],
     secrets: Mapping[store.Hook, bytes],
     refused: Sequence[str],
     deadline: float,
     started: datetime,
-) -> Counter[str]:
-    """One pass under the Postgres authority (the module's docstring); returns how many
-    of its events ended each way (`_run_job`)."""
+) -> Counter[Ended]:
+    """One pass under the Postgres authority (the module's docstring), `secrets` holding the
+    webhooks with a usable one; returns how many of its events ended each way."""
     await pg_hooks.give_up(removed, REMOVED)
     await pg_hooks.give_up(
         unsecured, "no usable secret", older_than_s=SECRET_DEADLINE.total_seconds()
     )
     await pg_hooks.give_up(
-        usable, "not delivered in time", older_than_s=DELIVERY_DEADLINE.total_seconds()
+        list(secrets), "not delivered in time", older_than_s=DELIVERY_DEADLINE.total_seconds()
     )
     keep_s = timedelta(days=store.KEEP_DAYS).total_seconds()
     await jobs.sweep_enqueued(pg_hooks.KIND, keep_s, limit=_SWEEP_PER_PASS)
@@ -535,7 +544,7 @@ async def _deliver_jobs(
     )
     claimed = len(heads)
     slots = asyncio.Semaphore(settings.memory_webhook_deliver_concurrency)
-    ended: Counter[str] = Counter()
+    ended: Counter[Ended] = Counter()
 
     async def in_turn(job: jobs.Job) -> None:
         """A webhook's events one after another, each claimed once the last ended."""
@@ -543,11 +552,14 @@ async def _deliver_jobs(
         key = (job.org, str(job.payload["webhook_id"]))
         taken = 1
         while True:
+            waits = slots.locked()  # no slot free: the event waits for one
             async with slots:
-                how = await _run_job(transport, job, hooks[key], urls, secrets, started)
+                how = await _run_job(
+                    transport, job, hooks[key], urls, secrets, started, renew=waits
+                )
             ended[how] += 1
             more = (
-                how != REMOVED
+                how is not Ended.REMOVED
                 and _cooling_until(key[1]) is None
                 and taken < settings.memory_webhook_posts_per_webhook
                 and claimed < settings.memory_webhook_max_posts_per_pass
@@ -556,17 +568,21 @@ async def _deliver_jobs(
             if not more:
                 return
             claimed += 1  # held while the claim runs, so no two turns overshoot the pass
-            nexts = await jobs.claim_keys(
-                pg_hooks.KIND, [key], limit=1, lease_s=lease_s, refused=refused
-            )
+            try:
+                nexts = await jobs.claim_keys(
+                    pg_hooks.KIND, [key], limit=1, lease_s=lease_s, refused=refused
+                )
+            except Exception as e:  # noqa: BLE001 — one webhook's claim must not stop the pass
+                log.warning("memory_webhook_deliver: no next event claimed for %s: %s", key[1], e)
+                pass_context.note_failure(e, "webhook claim")
+                nexts = []
             if not nexts:
                 claimed -= 1
                 return
             job, taken = nexts[0], taken + 1
 
     try:
-        # A task group: an error in one webhook's turn cancels the others' before the pass
-        # returns, so no POST outlives the pass.
+        # A task group, so no POST outlives the pass: the budget's end cancels every turn.
         async with asyncio.timeout_at(deadline), asyncio.TaskGroup() as group:
             for head in heads:
                 group.create_task(in_turn(head))
@@ -583,57 +599,53 @@ async def _run_job(
     urls: Mapping[store.Hook, str],
     secrets: Mapping[store.Hook, bytes],
     started: datetime,
-) -> str:
-    """One claimed event at its turn: renewed, so one an erasure or another claim took
-    while it waited is not sent and its lease outlasts the POST (bounded by the ack
-    timeout); checked; then POSTed and ended. Returns how it ended: "delivered",
-    "pending" (a failed POST, retried after its backoff), "dead", `REMOVED`, "waiting" (a
-    cooldown, no attempt counted), "left" (a check failed: it keeps its lease and goes
-    again once the lease ends) or "lost" (another holds it)."""
+    *,
+    renew: bool,
+) -> Ended:
+    """One claimed event at its turn: with `renew` (it waited for its slot) renewed first,
+    so one an erasure took meanwhile is not sent; checked; then POSTed and ended. The
+    claim's lease outlasts the pass, so an event taken at its turn needs no renewal."""
     try:
-        job = await jobs.renew(job, _lease_seconds())
+        if renew:
+            job = await jobs.renew(job, _lease_seconds())
         row = pg_hooks.event_row(job)
-        try:
-            skip = await _skip(row, started)
-        except Exception as e:  # noqa: BLE001 — one event's check must not stop the pass
-            log.warning(
-                "memory_webhook_deliver: %s not checked before its POST: %s", row["event_id"], e
-            )
-            pass_context.note_failure(e, "pre-send check")
-            return "left"
+        skip = await _skip(row, started)
         if skip is not None:
             why, until = skip
             if until is None:
                 await jobs.fail(job, why)
-                return REMOVED if why == REMOVED else "dead"
+                return Ended.REMOVED if why == REMOVED else Ended.DEAD
             wait = max(0.0, (until - naive_utc_now()).total_seconds())
             await jobs.fail(job, why, retry_after_s=wait)
-            return "waiting"
+            return Ended.WAITING
         delivery = await _post(transport, row, urls[hook], secrets[hook])
         _note_post(hook[2], delivery.ok)
         return await _end(job, delivery)
     except jobs.JobLost as e:
         log.info("memory_webhook_deliver: event %s left to whoever took it: %s", job.id.hex, e)
-        return "lost"
+        return Ended.LOST
+    except Exception as e:  # noqa: BLE001 — one event's check or end must not stop the pass
+        # It keeps its lease and goes again once the lease ends, under the same id.
+        log.warning("memory_webhook_deliver: event %s not ended: %s", job.id.hex, e)
+        pass_context.note_failure(e, "webhook event")
+        return Ended.LEFT
 
 
-async def _end(job: jobs.Job, delivery: signed.Delivery) -> str:
-    """The event's job after its POST, in one transaction: its counted attempts and the
-    HTTP status saved, then done on a 2xx, failed at `memory_webhook_max_attempts`, else
-    ready again its backoff later."""
+async def _end(job: jobs.Job, delivery: signed.Delivery) -> Ended:
+    """The event's job after its POST, in one statement that saves its counted attempts
+    and the HTTP status: done on a 2xx, failed at `memory_webhook_max_attempts`, else ready
+    again its backoff later."""
     attempts = pg_hooks.delivery(job.summary)[0] + 1
     summary = {**job.summary, **pg_hooks.delivery_summary(attempts, delivery.status)}
+    if delivery.ok:
+        await jobs.complete(job, summary=summary)
+        return Ended.DELIVERED
     error = delivery.error[:512]
-    async with pg.transaction() as conn:
-        saved = await jobs.save(job, job.payload, summary=summary, conn=conn)
-        if delivery.ok:
-            await jobs.complete(saved, conn=conn)
-            return "delivered"
-        if attempts >= settings.memory_webhook_max_attempts:
-            await jobs.fail(saved, error, conn=conn)
-            return "dead"
-        await jobs.fail(saved, error, retry_after_s=_retry_after(attempts), conn=conn)
-        return "pending"
+    if attempts >= settings.memory_webhook_max_attempts:
+        await jobs.fail(job, error, summary=summary)
+        return Ended.DEAD
+    await jobs.fail(job, error, retry_after_s=_retry_after(attempts), summary=summary)
+    return Ended.RETRY
 
 
 async def run_pass() -> DeliverResult:

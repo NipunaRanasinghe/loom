@@ -7,7 +7,8 @@ server/memory/workers/webhook_deliver.py).
   its key under its user, and `memory.erased` in namespace '' with no user;
 - a pass and webhook.deliveries send no statement on the outbox or its attempts, and the
   ClickHouse authority's pass and announcement reach no job;
-- the first boot's copy carries an event by the state of its newest attempt.
+- the first boot's copy carries an event not delivered by the state of its newest attempt,
+  and keys every page that read an event, so it ends on a read that finds none.
 
 The statements run against Postgres in tests/integration/test_webhook_jobs_pg.py.
 """
@@ -16,16 +17,17 @@ from __future__ import annotations
 
 import time
 import uuid
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
-from server.core import jobs, pg
+from server.core import jobs, mode_steps, pg
 from server.core import webhooks as signed
+from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_webhook import WebhookDeliveriesInput
+from server.memory.app import webhook_boot
 from server.memory.app import webhooks as app
 from server.memory.domain.webhook_events import EVENT_TYPES
 from server.memory.store import pg_webhook_jobs as pg_hooks
@@ -203,12 +205,10 @@ def test_the_copy_carries_an_event_by_its_newest_attempt() -> None:
     occurred = NOW.replace(tzinfo=UTC)
     later = occurred + timedelta(minutes=5)
 
-    assert pg_hooks.carried_job(_carried("delivered")) is None
     untried = pg_hooks.carried_job(_carried(""))
     leased = pg_hooks.carried_job(_carried("leased"))
     pending = pg_hooks.carried_job(_carried("pending"))
     dead = pg_hooks.carried_job(_carried("dead"))
-    assert untried is not None and leased is not None and pending is not None and dead is not None
     for carried in (untried, leased, pending, dead):
         assert carried.created_at == occurred and carried.job.id.hex == _row()["event_id"]
     assert (untried.state, untried.due_at) == ("ready", None)
@@ -216,6 +216,37 @@ def test_the_copy_carries_an_event_by_its_newest_attempt() -> None:
     assert (pending.state, pending.due_at, pending.last_error) == ("ready", later, "boom")
     assert pending.job.summary == {"delivery": {"attempts": 2, "last_status": 503}}
     assert (dead.state, dead.last_error, dead.finished_at) == ("failed", "boom", later)
+
+
+async def test_the_copy_keys_every_page_that_read_an_event_and_ends_on_an_empty_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {**_carried("delivered"), "event_id": "01" * 16},
+        {**_carried("pending"), "event_id": "02" * 16},
+        {**_carried(""), "event_id": "not-hex"},
+    ]
+    reads: list[Any] = []
+    copied: list[jobs.Carried] = []
+
+    async def carried(ch: Any, after: Any, limit: int, **_: Any) -> list[dict[str, Any]]:
+        reads.append(after)
+        return [] if after else rows
+
+    async def copy(conn: Any, page: list[jobs.Carried]) -> jobs.Copied:
+        copied.extend(page)
+        return jobs.Copied(len(page), 0)
+
+    monkeypatch.setattr(store, "carried_events", carried)
+    monkeypatch.setattr(jobs, "copy", copy)
+    step = webhook_boot.mode_step(None, Unfinished())
+
+    first = await step.page(None)
+    assert first.insert is not None and await first.insert(None) == 1
+    assert [c.job.id.hex for c in copied] == ["02" * 16]
+    assert first.last == mode_steps.cursor(store.carried_key(rows[-1]))
+    assert (await step.page(first.last)).last is None
+    assert reads == [None, tuple(store.carried_key(rows[-1]))]
 
 
 # --- the pass ---------------------------------------------------------------------------
@@ -248,10 +279,10 @@ class _Jobs:
 
         async def named(name: str, *_: Any, **__: Any) -> Any:
             self.calls.append(name)
-            return self.job if name in ("renew", "save") else 0
+            return self.job if name == "renew" else 0
 
         monkeypatch.setattr(jobs, "claim_keys", claim_keys)
-        for name in ("renew", "save", "complete", "fail", "sweep_enqueued"):
+        for name in ("renew", "complete", "fail", "sweep_enqueued"):
 
             async def _call(*a: Any, _name: str = name, **kw: Any) -> Any:
                 return await named(_name, *a, **kw)
@@ -263,12 +294,6 @@ class _Jobs:
             return 0
 
         monkeypatch.setattr(pg_hooks, "give_up", give_up)
-
-        @asynccontextmanager
-        async def transaction() -> Any:
-            yield None
-
-        monkeypatch.setattr(pg, "transaction", transaction)
 
 
 def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,8 +350,6 @@ async def test_a_pass_under_postgres_sends_no_outbox_or_attempt_statement(
         "give_up not delivered in time",
         "sweep_enqueued",
         "claim_keys webhook [('acme', 'wh1')]",
-        "renew",
-        "save",
         "complete",
         "claim_keys webhook [('acme', 'wh1')]",
     ]

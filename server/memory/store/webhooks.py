@@ -11,6 +11,7 @@ send, whatever a pass in flight writes after it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -388,7 +389,7 @@ KEY = ("org", "namespace", "webhook_id", "occurred_at", "event_id")
 
 
 async def carried_events(
-    ch: _CHClient, after: list[str] | None, limit: int, *, since: datetime
+    ch: _CHClient, after: Sequence[str] | None, limit: int, *, since: datetime
 ) -> list[dict[str, Any]]:
     """Up to `limit` outbox rows since `since` past the key `after`, in the outbox's key
     order, each with its newest attempt (`status` "" when it has none): a page of the copy
@@ -433,7 +434,7 @@ async def carried_events(
 
 
 def carried_key(row: dict[str, Any]) -> list[str]:
-    """A copied row's key as the step's cursor keeps it: JSON, in the read's spelling."""
+    """A copied row's key (`KEY`) as text, in the spelling the read binds."""
     at = row["occurred_at"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     return [
         str(row["org"]),
