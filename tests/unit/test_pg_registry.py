@@ -223,6 +223,20 @@ async def test_a_landing_block_that_raises_waits_on_nothing(owing: _Owing) -> No
     assert owing.steps == []
 
 
+async def test_an_inner_block_that_raises_waits_on_nothing(owing: _Owing) -> None:
+    # A caller that catches the inner failure answers its own error, not a pending wait.
+    @pg_registry.landing()
+    async def inner() -> None:
+        await pg_registry.write([_row()])
+        raise RuntimeError("a later step failed")
+
+    async with pg_registry.landing():
+        with pytest.raises(RuntimeError):
+            await inner()
+        await pg_registry.write([_row(namespace="b")])
+    assert owing.steps == [("landed", "acme", [2])]
+
+
 async def test_a_write_after_its_block_ended_waits_itself(owing: _Owing) -> None:
     go = asyncio.Event()
 

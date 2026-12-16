@@ -330,13 +330,9 @@ async def landing() -> AsyncIterator[None]:
     """The registry writes in this block wait for the sender to land their rows at its end,
     after the block's other steps (503 PUBLICATION_PENDING, `committed: true`, past
     `pg_mirror_wait_s`): the error tells the caller not to repeat the call, so it comes only
-    once every step ran. A block inside another leaves its wait to the outer one, and a
-    block that raises waits on nothing. As a decorator, each call of the function is a
+    once every step ran. A block that raises waits on nothing, and one inside another leaves
+    its wait to the outer one when it ends. As a decorator, each call of the function is a
     block."""
-    outer = _landing.get()
-    if outer is not None and outer.open:
-        yield
-        return
     owed = _Owed()
     token = _landing.set(owed)
     try:
@@ -344,8 +340,7 @@ async def landing() -> AsyncIterator[None]:
     finally:
         owed.open = False  # a task the block started writes after it: that write waits
         _landing.reset(token)
-    for org, seqs in owed.seqs.items():
-        await pg_mirrors.landed(org, seqs)
+    await _land(owed.seqs)
 
 
 async def _land(owed: dict[str, list[int]]) -> None:
