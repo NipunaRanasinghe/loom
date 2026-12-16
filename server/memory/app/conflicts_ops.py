@@ -535,7 +535,21 @@ async def _resolve_conflict(
         return unresolved
     target, peers, flagged = sides
     own = str(target.memory_id)  # as stored: the request may spell the id another way
-    losing, kept, pairs = _decided(input, own, target, peers, flagged)
+    pairs: _Pairs = {}
+    if input.decision == "revise":
+        losing, kept = flagged, [own]
+    elif input.decision == "contract":
+        losing, kept = [own], flagged
+    else:  # allow
+        losing, kept = [], [own, *flagged]
+        pairs = _wanted_pairs(target, peers)
+        # Refused before the settle: settled without its pair, the conflict would be
+        # flagged again at the next write.
+        if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
+            raise ValidationError(
+                "the two memory keys are longer than the allowlist can index, so the allow "
+                "cannot be recorded; nothing was written"
+            )
 
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
@@ -582,28 +596,35 @@ async def _resolve_conflict(
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
-    total: int | None = None
     if expected_sha256 is not None:
         # A bulk item: the bulk caller reads no per-item count.
         return ConflictsResolveOutput(
             resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
         )
+    return ConflictsResolveOutput(
+        resolved=True,
+        decision=input.decision,
+        affected_memory_ids=affected,
+        resolved_at=now,
+        total=await _resolved_total(input),
+        ignored_args=definition_allow.unused_args(input),
+    )
+
+
+async def _resolved_total(input: ConflictsResolveInput) -> int | None:
+    """The conflicted count after a resolve, read fresh so it sees the resolve's writes, or
+    None when it cannot be read, noted as `total_unread`."""
+    from server.memory.store import conflicts as conflicts_repo
+
     try:
-        # fresh reads with sequential consistency, so the count sees the writes above
         total, _, _ = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
         )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
         degradations.partial("conflicts.resolve", "total_unread", e)
         log.warning("conflicts.resolve: conflicted count failed for %s: %s", input.memory_id, e)
-    return ConflictsResolveOutput(
-        resolved=True,
-        decision=input.decision,
-        affected_memory_ids=affected,
-        resolved_at=now,
-        total=total,
-        ignored_args=definition_allow.unused_args(input),
-    )
+        return None
+    return total
 
 
 async def handle_conflicts_bulk_accept(
@@ -805,28 +826,6 @@ def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
     from server.memory.domain.lock import refuses_retirement
 
     return refuses_retirement(row)
-
-
-def _decided(
-    input: ConflictsResolveInput, own: str, target: Any, peers: dict[str, Any], flagged: list[str]
-) -> tuple[list[str], list[str], _Pairs]:
-    """The memory ids a decision retires and keeps live, and the key pairs an allow
-    records (`_wanted_pairs`). An allow the allowlist cannot record is refused here,
-    before the settle: settled without its pair, the conflict is flagged again at the
-    next write."""
-    from server.memory.store import conflicts as conflicts_repo
-
-    if input.decision == "revise":
-        return flagged, [own], {}
-    if input.decision == "contract":
-        return [own], flagged, {}
-    pairs = _wanted_pairs(target, peers)
-    if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
-        raise ValidationError(
-            "the two memory keys are longer than the allowlist can index, so the allow "
-            "cannot be recorded; nothing was written"
-        )
-    return [], [own, *flagged], pairs
 
 
 def _wanted_pairs(target: Any, peers: dict[str, Any]) -> _Pairs:
