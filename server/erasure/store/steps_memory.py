@@ -296,9 +296,56 @@ _PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
-    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time."""
+    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time: those
+    ClickHouse holds and, under Postgres, those the saga's Postgres pages deleted, which
+    ClickHouse may never have received (`_shared_erased`)."""
     summaries = (await user_summary_rows(org, user_id, ch=ch)).sources
+    if listed := (await _shared_erased(org))[1]:
+        summaries = sorted({*summaries, *listed})
     return [{"uid": user_id, "sources": part} for part in slices_or_one_empty(summaries)]
+
+
+async def _shared_erased(org: str) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """Under Postgres, the shared heads the running saga's Postgres pages removed, as
+    (namespace, memory_key, version), and the entries of the summaries they deleted
+    (`erasure_ledger.shared_erased`); nothing under ClickHouse or outside a saga."""
+    from server.core import pg
+    from server.erasure.store import mutations, pg_ledger
+
+    saga, _ = mutations.current_saga()
+    if not pg.enabled() or not saga:
+        return [], []
+    return await pg_ledger.shared_erased(org, saga)
+
+
+def _listed_keys(op: str) -> str:
+    """The listed keys of one namespace whose version stands `op` to its head's."""
+    return (
+        f"namespace = {{ns:String}} AND memory_key IN {{keys:Array(String)}} AND version {op} "
+        "transform(memory_key, {keys:Array(String)}, {versions:Array(UInt64)}, toUInt64(0))"
+    )
+
+
+async def _delete_listed(
+    table: str, org: str, op: str, *, scope_where: str = "", ch: _CHClient
+) -> int:
+    """Under Postgres, the rows of `table` of each shared head the saga's pages removed
+    whose version stands `op` to the head's: one statement a namespace. The projection
+    then matches the gone head instead of serving an older version of another source."""
+    by_ns: dict[str, dict[str, int]] = {}
+    for ns, key, version in (await _shared_erased(org))[0]:
+        by_ns.setdefault(ns, {})[key] = max(version, by_ns.get(ns, {}).get(key, 0))
+    total = 0
+    for ns, pins in sorted(by_ns.items()):
+        keys = sorted(pins)
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=scope_where + _listed_keys(op),
+            params={"ns": ns, "keys": keys, "versions": [pins[k] for k in keys]},
+            ch=ch,
+        )
+    return total
 
 
 async def delete_shared_by_user(
@@ -331,6 +378,8 @@ async def delete_shared_by_user(
             tombstoned_by=tombstoned_by,
             ch=ch,
         )
+    if tombstoned_by is None:
+        total += await _delete_listed("loom.shared", org, "<=", ch=ch)
     return total
 
 
@@ -364,6 +413,9 @@ async def delete_shared_versions_by_user(
         total += await delete_scoped(
             "loom.shared_versions", org=org, scope_where=where, params=params, ch=ch
         )
+    if before is None:
+        # Exactly the removed versions: the key's history from other sources stays.
+        total += await _delete_listed("loom.shared_versions", org, "=", ch=ch)
     return total
 
 
@@ -401,6 +453,10 @@ async def delete_shared_embeddings_by_user(
             params={"keys": part},
             tombstoned_by=tombstoned_by,
             ch=ch,
+        )
+    if tombstoned_by is None:
+        total += await _delete_listed(
+            "loom.memory_embeddings", org, "<=", scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
 

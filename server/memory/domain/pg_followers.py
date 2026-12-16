@@ -22,19 +22,22 @@ def delete_followers_sql(where_r: str) -> str:
     return f"WITH {deletes} SELECT {counts}"
 
 
-# The content keys of the deleted memories ($2 namespaces, $3 ids) that no head or
-# revision holds any more: a pair's rows of another identity, which a user's page leaves,
-# keep theirs. `NOT EXISTS` is safe for both callers because each keeps every write of
-# its pairs out until its commit: the erasure page by its exclusive refusal locks, the
-# decision purge by the rule-256 fence and its `FOR UPDATE` head locks. A journal row
-# goes with its revision.
+# The content keys of the deleted memories ($2 namespaces, $3 ids) that no head or revision
+# holds any more, a shared head included: a pair's rows of another identity, which a user's
+# page leaves, keep theirs, and a live shared head keeps the key its row may be sealed
+# under. `NOT EXISTS` is safe for both callers because each keeps every write of its pairs
+# out until its commit: the erasure page by its exclusive refusal locks, the decision purge
+# by the rule-256 fence and its `FOR UPDATE` head locks. A journal row goes with its
+# revision.
 DELETE_CONTENT_KEYS_SQL: Final = (
     "DELETE FROM loom.content_keys k USING unnest($2::text[], $3::uuid[]) AS p(namespace, id) "
     "WHERE k.org = $1 AND k.namespace = p.namespace AND k.key_id = p.id "
     "AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
     "AND c.memory_id = p.id AND c.namespace = p.namespace) "
     "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
-    "AND r.memory_id = p.id AND r.namespace = p.namespace)"
+    "AND r.memory_id = p.id AND r.namespace = p.namespace) "
+    "AND NOT EXISTS (SELECT 1 FROM loom.shared_current s WHERE s.org = $1 "
+    "AND s.memory_id = p.id AND s.namespace = p.namespace)"
 )
 
 

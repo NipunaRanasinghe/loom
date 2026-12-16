@@ -270,6 +270,12 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
     ),
     Batch("loom.namespace_calibration", (("namespace", "text"),)),
+    Batch("loom.shared_current", (("namespace", "text"), ("memory_key", "text"))),
+    # Emptied by its heads' cascade above: its batch finds nothing.
+    Batch(
+        "loom.shared_sources",
+        tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
+    ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )

@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from server.core import idempotency, pg
 from server.knowledge.store import pg_documents, pg_jobs
-from server.memory.store import pg_delete_checks, pg_memory
+from server.memory.store import pg_delete_checks, pg_memory, pg_shared
 from server.observability import pg_pipeline
 from server.settings import Settings, settings
 from server.workers import pass_context, pg_sweep, registry
@@ -550,6 +550,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (pg_jobs, "expire", "expired_age"),
         (pg_delete_checks, "sweep_finished", "finished_age"),
         (pg_delete_checks, "sweep_expired", "expired_age"),
+        (pg_shared, "sweep_finished", "finished_age"),
     ):
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
@@ -576,6 +577,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_staged",
                 "swept_delete_checks",
                 "expired_delete_checks",
+                "swept_shared_publish",
             ],
         ),
         (
@@ -621,6 +623,7 @@ async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatc
         return 0, 0, 0
 
     monkeypatch.setattr(memory_delivery, "_read_backlog", none)
+    monkeypatch.setattr(memory_delivery, "PUBLISHERS", ())
     monkeypatch.setattr(knowledge_delivery, "_read_backlog", none)
     monkeypatch.setattr(pg_memory, "claim_due", none)
     monkeypatch.setattr(memory_publish, "publish_audit_outbox", zero)

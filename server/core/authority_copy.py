@@ -57,6 +57,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "mode_step_passes": "empty by design",
     "knowledge_mirror_latch": "empty by design",
     "summary_deliveries": "empty by design",
+    "shared_current": "empty by design",
+    "shared_sources": "empty by design",
     "working_memory": "empty by design",
     "conflict_allowlist": "empty by design",
     "namespace_calibration": "empty by design",

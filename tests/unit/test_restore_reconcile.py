@@ -930,6 +930,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
+    # The shared copies are not in Postgres yet: their step does not run.
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", taking(0, False))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -2656,3 +2658,269 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 def test_session_replay_runs_nothing_after_postgres_restore() -> None:
     """A session's raw turns are only in ClickHouse: a Postgres restore undid none of them."""
     assert replay._replayed("session", "postgres") == []
+
+
+# -- the shared copies' projection follows their heads -------------------------------------
+
+
+class _SharedCH:
+    """loom.shared of one namespace ("o", "ns") at `projected` versions by key, with a
+    partition key when `partitioned`: records each statement, and counts one row for every
+    delete it is asked to count."""
+
+    def __init__(self, projected: dict[str, int], *, partitioned: bool = False) -> None:
+        self.projected, self.partitioned = projected, partitioned
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, dict(params or {})))
+        if "SELECT DISTINCT org, namespace FROM loom.shared" in sql:
+            return [{"org": "o", "namespace": "ns"}] if self.projected else []
+        if "FROM loom.shared FINAL" in sql:
+            keys = sorted(k for k in self.projected if k > params["after"])[: params["n"]]
+            return [{"memory_key": k, "version": self.projected[k]} for k in keys]
+        if "system.parts" in sql:
+            return [] if params["after"] else [{"partition_id": "p1"}, {"partition_id": "p2"}]
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        self.sent.append((sql, dict(params or {})))
+        if "partition_key" in sql:
+            return {"partition_key": "(org, namespace)" if self.partitioned else ""}
+        if "SHOW CREATE TABLE" in sql:
+            return {
+                "statement": "CREATE TABLE loom.shared\n(\n    `org` String\n)\n"
+                "ENGINE = ReplacingMergeTree(version)\nPARTITION BY (org, namespace)\n"
+                "ORDER BY (org, namespace, memory_key)"
+            }
+        if "dependencies_table" in sql:
+            return {"dependencies_table": ["shared_versions_mv"]}
+        return {"n": 1}
+
+    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.sent.append((sql, dict(params or {})))
+
+    def deletes(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(sql.split()[2], p) for sql, p in self.sent if sql.startswith("DELETE FROM")]
+
+
+@pytest.fixture
+def shared_heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The heads of ("o", "ns") a case sets (`heads`), and the keys whose jobs the step
+    enqueued (`enqueued`), each enqueue in a transaction of its own."""
+    from server.core import pg
+    from server.memory.store import pg_shared
+
+    state: dict[str, Any] = {"heads": {}, "enqueued": [], "order": []}
+
+    async def head_namespaces() -> set[tuple[str, str]]:
+        state["order"].append("heads read")
+        return {("o", "ns")} if state["heads"] else set()
+
+    async def head_page(org: str, ns: str, after: str, limit: int) -> list[tuple[str, int]]:
+        keys = sorted(k for k in state["heads"] if k > after)[:limit]
+        return [(k, state["heads"][k]) for k in keys]
+
+    async def enqueue_head_jobs(conn: Any, org: str, keys: list[tuple[str, str]]) -> int:
+        assert conn == "conn"
+        state["enqueued"].append(list(keys))
+        return len(keys)
+
+    @contextlib.asynccontextmanager
+    async def transaction(*a: Any, **k: Any) -> AsyncIterator[str]:
+        yield "conn"
+
+    monkeypatch.setattr(pg_shared, "head_namespaces", head_namespaces)
+    monkeypatch.setattr(pg_shared, "head_page", head_page)
+    monkeypatch.setattr(pg_shared, "enqueue_head_jobs", enqueue_head_jobs)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    return state
+
+
+def _follow(ch: _SharedCH, restored: str = "clickhouse", **kw: Any) -> tuple[int, int]:
+    from server.memory.app import restore_reconcile
+
+    return asyncio.run(restore_reconcile.shared_follow_heads(ch, restored, **kw))  # type: ignore[arg-type]
+
+
+def test_a_head_clickhouse_lacks_is_republished_and_a_headless_copy_deleted(
+    shared_heads: dict[str, Any],
+) -> None:
+    """After a ClickHouse restore: `a` lost its commit, `b` is current, `c` is a copy an
+    erasure removed after the point, which the backup brought back."""
+    shared_heads["heads"] = {"a": 5, "b": 3}
+    ch = _SharedCH({"a": 4, "b": 3, "c": 2})
+    assert _follow(ch) == (1, 2)
+    assert shared_heads["enqueued"] == [[("ns", "a")]]
+    deletes = ch.deletes()
+    assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
+    for _, params in deletes:
+        assert (params["above_keys"], params["above_versions"]) == (["a"], [5])
+        assert (params["below_keys"], params["below_versions"]) == (["c"], [2])
+        assert params["keys"] == ["a", "c"]
+
+
+def test_after_a_postgres_restore_rows_above_the_head_are_deleted_and_it_republished(
+    shared_heads: dict[str, Any],
+) -> None:
+    shared_heads["heads"] = {"a": 5}
+    ch = _SharedCH({"a": 9})
+    _follow(ch, "postgres")
+    assert shared_heads["enqueued"] == [[("ns", "a")]]
+    (_, params), _ = ch.deletes()
+    assert (params["above_keys"], params["above_versions"], params["below_keys"]) == (
+        ["a"],
+        [5],
+        [],
+    )
+    # A Postgres restore leaves loom.shared's layout alone.
+    assert not any("system.tables" in sql for sql, _ in ch.sent)
+
+
+def test_a_page_of_many_differing_keys_sends_one_delete_a_table(
+    shared_heads: dict[str, Any],
+) -> None:
+    keys = [f"k{i:04}" for i in range(1000)]
+    shared_heads["heads"] = dict.fromkeys(keys, 7)
+    ch = _SharedCH(dict.fromkeys(keys, 6))
+    assert _follow(ch, page=1000) == (1000, 2)
+    deletes = ch.deletes()
+    assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
+    assert all(len(p["above_keys"]) == 1000 and p["below_keys"] == [] for _, p in deletes)
+    assert [len(keys) for keys in shared_heads["enqueued"]] == [1000]
+
+
+def test_a_page_with_nothing_to_delete_sends_no_delete(shared_heads: dict[str, Any]) -> None:
+    shared_heads["heads"] = {"a": 5, "b": 3}
+    ch = _SharedCH({"a": 5, "b": 3})
+    assert _follow(ch) == (0, 0)
+    assert ch.deletes() == [] and not any("count()" in sql for sql, _ in ch.sent)
+    assert shared_heads["enqueued"] == []
+
+
+def test_pages_end_where_the_first_full_read_ends(shared_heads: dict[str, Any]) -> None:
+    """A key past the shorter read's last may be on the other read's next page: no page
+    judges it before both reads reached it."""
+    shared_heads["heads"] = {"a": 1, "b": 1, "d": 1}
+    ch = _SharedCH({"a": 1, "c": 1, "d": 1})
+    _follow(ch, page=2)
+    # `c` has no head, `b` no projection; `d` is current on both sides.
+    assert shared_heads["enqueued"] == [[("ns", "b")]]
+    pages = [(p["above_keys"], p["below_keys"]) for t, p in ch.deletes() if t == "loom.shared"]
+    assert pages == [(["b"], []), ([], ["c"])]
+
+
+def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
+    shared_heads: dict[str, Any],
+) -> None:
+    shared_heads["heads"] = {"a": 5}
+    ch = _SharedCH({"a": 5}, partitioned=True)
+    _follow(ch)
+    statements = [sql for sql, _ in ch.sent]
+    create = next(sql for sql in statements if sql.startswith("CREATE TABLE loom.shared_rebuild"))
+    assert "PARTITION BY" not in create
+    copies = [p for sql, p in ch.sent if sql.startswith("INSERT INTO loom.shared_rebuild")]
+    assert copies == [{"ids": ["p1", "p2"]}]
+    exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
+    first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
+    assert exchange < first_read
+    assert statements[exchange + 2] == "DROP TABLE loom.shared_rebuild SYNC"
+
+
+def test_the_step_runs_only_once_the_boot_copy_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import mode_steps, pg
+    from server.memory.app import restore_reconcile
+
+    open_steps: list[list[str]] = [["shared_copy"]]
+
+    async def opened(steps: list[str]) -> list[str]:
+        assert steps == ["shared_copy"]
+        return open_steps[0]
+
+    monkeypatch.setattr(mode_steps, "open_steps", opened)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert not asyncio.run(restore_reconcile.shared_heads_follow())
+    open_steps[0] = []
+    assert asyncio.run(restore_reconcile.shared_heads_follow())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not asyncio.run(restore_reconcile.shared_heads_follow())
+
+
+@pytest.mark.parametrize("follows", [False, True])
+def test_a_reconcile_runs_the_shared_step_last_and_only_once_it_follows(
+    monkeypatch: pytest.MonkeyPatch, follows: bool
+) -> None:
+    from server.memory.app import restore_reconcile
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+
+    async def shared_heads_follow() -> bool:
+        return follows
+
+    async def shared_follow_heads(ch: Any, restored: str) -> tuple[int, int]:
+        return 2, 3
+
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", shared_heads_follow)
+    monkeypatch.setattr(restore_reconcile, "shared_follow_heads", shared_follow_heads)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=False, ch=_CH(), steps=steps)
+    )
+    assert rc == 0
+    names = [step.step for step in steps]
+    assert ("shared_heads" in names) is follows
+    if follows:
+        assert names[-1] == "shared_heads" and steps[-1].rows == 5
+        assert names.index("redactions") < names.index("shared_heads")
+
+
+def test_allow_live_is_refused_once_the_shared_heads_are_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import restore_reconcile
+
+    async def follows() -> bool:
+        return True
+
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", follows)
+    why = asyncio.run(cli_restore._refusal("clickhouse", _now(), live=True, ch=_CH(live=1)))
+    assert "--allow-live" in why and "shared copies" in why
+
+
+def test_the_holds_re_arm_no_shared_head() -> None:
+    """No shared commit is a memory revision: `hold` and `publish_held` reach none."""
+    import inspect
+
+    for fn in (pg_memory.hold_for_republish, pg_memory.release_held, pg_memory.claim_due):
+        assert "shared" not in inspect.getsource(fn)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_restore_delete_takes_rows_above_a_head_and_at_or_below_a_headless_read() -> None:
+    from server.memory.store import pg_shared
+
+    rows = [("a", 4), ("a", 5), ("a", 6), ("c", 2), ("c", 3), ("d", 1), ("e", 9)]
+    # One part holding every version, as before a merge: by default an insert keeps a key's
+    # newest, and a merge of two parts would.
+    values = [*(f"('o', 'ns', '{k}', {v})" for k, v in rows), "('o', 'other', 'a', 9)"]
+    setup = [
+        clickhouse_local.ddl("shared"),
+        "INSERT INTO loom.shared (org, namespace, memory_key, version) "
+        f"SETTINGS optimize_on_insert = 0 VALUES {', '.join(values)}",
+    ]
+    params = {
+        "org": "o",
+        "ns": "ns",
+        "keys": ["a", "c"],
+        "above_keys": ["a"],
+        "above_versions": [5],
+        "below_keys": ["c"],
+        "below_versions": [2],
+    }
+    found = clickhouse_local.run(
+        setup,
+        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._ABOVE_OR_BELOW} "
+        "ORDER BY memory_key, version",
+        params,
+    )
+    assert [(r["memory_key"], int(r["version"])) for r in found] == [("a", 6), ("c", 2)]

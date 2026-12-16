@@ -3,7 +3,8 @@
 (docs/architecture/storage-layout.md, "Deliveries").
 
 A `Publisher` is a job kind, the projection it fills and the read of the rows its jobs
-name; the loop owns the rest. Each round takes every publisher in turn: it claims up to
+name, or, for a kind that writes more than one table, its own send of a claimed batch;
+the loop owns the rest. Each round takes every publisher in turn: it claims up to
 `pg_delivery_batch_rows` of the kind's due jobs across orgs (`jobs.claim_spread`), sends
 their rows under the earliest claimed lease in committed inserts of at most
 `pg_publish_insert_rows` rows, and completes the round's jobs in one statement
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -59,7 +60,10 @@ class Publisher:
     table: str
     # (jobs, page) -> pages of at most `page` projection rows, each at its head's version;
     # an id with no head gives no row.
-    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]]
+    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]] | None = None
+    # jobs -> None: a kind's own send of the batch in place of `rows`, under the batch's
+    # lease; it raises for the loop to retry the batch.
+    send: Callable[[Sequence[jobs.Job]], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -129,8 +133,11 @@ async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishR
     """Send the batch's rows and end its jobs; False when ClickHouse refused nothing."""
     try:
         with pg_lease.leased(min(job.deadline for job in batch)):
-            async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
-                await _insert(publisher, rows)
+            if publisher.send is not None:
+                await publisher.send(batch)
+            elif publisher.rows is not None:
+                async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
+                    await _insert(publisher, rows)
     except Exception as e:  # noqa: BLE001 — a failed send retries its jobs, never drops them
         error = error_summary(e)
         stops = await _refused_nothing(e)

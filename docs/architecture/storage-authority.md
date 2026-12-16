@@ -1552,18 +1552,18 @@ answers its retryable 503, as its own commit would while the standby is down.
 
 ### Retention sweeps
 
-Rows that have served their time are deleted by two always-on workers, not by the
-delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
-erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
-of each that no head holds), taken-over settled deliveries past the insert bound, and
-memory.delete_version check jobs once finished or 30 days after their enqueue in any
-state, whether or not the `delete_version_check` worker runs;
-`knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
+Rows that have served their time are deleted by two always-on workers, not by the delivery
+passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours, erased memories'
+ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row of each that no head
+holds), taken-over settled deliveries past the insert bound, and memory.delete_version check
+jobs once finished or 30 days after their enqueue in any state, whether or not the
+`delete_version_check` worker runs, and the shared copies' `shared.publish` jobs once
+finished; `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries and ingestion jobs no run has saved for 30 days. They run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
-does not stop retention, on the delivery passes' busy and idle intervals, and run only
-under the Postgres authority. Two workers, one per plane, because each plane's sweeps
-live in its own store.
+`LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident does
+not stop retention, on the delivery passes' busy and idle intervals, and run only under the
+Postgres authority. Two workers, one per plane, because each plane's sweeps live in its own
+store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of

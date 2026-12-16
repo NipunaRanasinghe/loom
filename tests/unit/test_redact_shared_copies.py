@@ -269,3 +269,45 @@ async def test_a_key_whose_copies_are_all_scrubbed_gets_no_mutation(
     monkeypatch.setattr(ch, "execute", recording)
     assert await _run(ch, monkeypatch) == {"k"}
     assert issued == []
+
+
+# -- under the Postgres authority: the shared heads -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "live_sha, scrubbed",
+    [("sha-of-v8", "sha-of-v7"), ("sha-of-v7", "")],
+    ids=["a later version is live", "the redacted text is still live"],
+)
+async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_every_copy(
+    monkeypatch: pytest.MonkeyPatch, live_sha: str, scrubbed: str
+) -> None:
+    """In the redaction's transaction, after its scrub of the memory's jobs (which a job
+    carrying a copy is indexed under): the head whose row is the redacted version's copy
+    is scrubbed, unless the key's live head still holds that text, as ClickHouse's scrub
+    spares it then, and every head the key's entry names gets a job."""
+    from server.memory.store import pg_memory, pg_shared
+
+    calls: list[tuple[Any, ...]] = []
+
+    async def redact(conn: Any, org: str, entry: str, sha: str, value: str) -> int:
+        calls.append((conn, org, entry, sha, value))
+        return 1
+
+    monkeypatch.setattr(pg_shared, "redact", redact)
+    key = ("acme", "shop", "a", "-", "-", "k")
+    history = [
+        {"version": 7, "content_sha256": "sha-of-v7"},
+        {"version": 8, "content_sha256": "sha-of-v8"},
+    ]
+    await pg_memory._redact_shared("conn", key, history, 7, live_sha)
+    assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
+
+
+def test_the_redaction_scrubs_the_memorys_jobs_before_it_reaches_the_shared_heads() -> None:
+    import inspect
+
+    from server.memory.store import pg_memory
+
+    source = inspect.getsource(pg_memory.redact)
+    assert source.index("jobs.scrub_memory(") < source.index("_redact_shared(")

@@ -607,8 +607,8 @@ workers delete expired idempotency keys, deletion evidence, settled deliveries a
 ingestion jobs ([storage authority](../architecture/storage-authority.md#retention-sweeps)),
 and read the swept tables' vacuum statistics first in each pass. A pass's row in
 `loom.worker_status` carries the rows each sweep deleted (`expired_keys`,
-`expired_evidence`, `swept_settled`, `expired_jobs`), `rescans_failed` and
-`sweep_seconds`, the time its batches ran.
+`expired_evidence`, `swept_settled`, `expired_jobs`, `swept_shared_publish`),
+`rescans_failed` and `sweep_seconds`, the time its batches ran.
 
 | Gauge                                            | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

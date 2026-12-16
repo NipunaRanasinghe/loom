@@ -198,7 +198,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         (_USER_ERASURE,),
         [
             "final:documents",
-            "final:shared",
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "documents"),
             *_seq("erasure.store.steps_pg.documents_in_clickhouse", "documents"),
         ],
@@ -501,6 +500,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_evidence",
                     "memory_extraction_queue",
                     "memory_user_corrections",
+                    "shared",
                 )
             ],
             *_seq(

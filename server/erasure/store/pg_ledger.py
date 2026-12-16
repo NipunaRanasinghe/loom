@@ -122,14 +122,29 @@ async def forget(org: str, erasure_id: str) -> None:
 
 
 async def complete(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga completed, at its terminal checkpoint's time, over an abandonment too."""
+    """Mark a saga completed, at its terminal checkpoint's time, over an abandonment too,
+    and empty its list of the shared heads it removed, so no ledger row keeps their keys."""
     await pg.execute(
-        "UPDATE loom.erasure_ledger SET completed_at = $3, abandoned_at = NULL "
-        "WHERE org = $1 AND id = $2 AND completed_at IS NULL",
+        "UPDATE loom.erasure_ledger SET completed_at = $3, abandoned_at = NULL, "
+        "shared_erased = '{}' WHERE org = $1 AND id = $2 AND completed_at IS NULL",
         org,
         UUID(erasure_id),
         as_aware_utc(at),
     )
+
+
+async def shared_erased(org: str, erasure_id: str) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """What saga `erasure_id`'s Postgres pages removed of the shared copies: each head as
+    (namespace, memory_key, version), and the `promoted_from` entries of the summaries
+    they deleted, until the saga completes or is abandoned."""
+    listed = await pg.fetchval(
+        "SELECT shared_erased FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+        org,
+        UUID(erasure_id),
+    )
+    listed = listed or {}
+    heads = [(str(ns), str(key), int(v)) for ns, key, v in listed.get("heads") or []]
+    return heads, sorted({str(e) for e in listed.get("entries") or []})
 
 
 async def reopen(org: str, erasure_id: str) -> None:
@@ -143,9 +158,10 @@ async def reopen(org: str, erasure_id: str) -> None:
 
 
 async def abandon(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga abandoned (out of attempts): a reconcile never runs it again."""
+    """Mark a saga abandoned (out of attempts): a reconcile never runs it again. Its list of
+    the shared heads it removed is emptied, as a completion empties it."""
     await pg.execute(
-        "UPDATE loom.erasure_ledger SET abandoned_at = $3 "
+        "UPDATE loom.erasure_ledger SET abandoned_at = $3, shared_erased = '{}' "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
         org,
         UUID(erasure_id),

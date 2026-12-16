@@ -197,6 +197,15 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             "publishes, so stop every worker and wait two workers-lease terms "
             "(LOOM_SUPERVISOR_LEASE_TTL_S) instead"
         )
+    if live:
+        from server.memory.app import restore_reconcile
+
+        if await restore_reconcile.shared_heads_follow():
+            return (
+                "--allow-live: the shared copies' step rebuilds loom.shared and compares it "
+                "with their heads, which a serving deployment changes under it; stop every "
+                "server and worker and run without --allow-live"
+            )
     if not live:
         from server.knowledge.app.connected_restore import offline_refusal
 
@@ -404,6 +413,7 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
+    await _shared_heads(ch, store, steps)
     from server.settings import settings
 
     if store == "clickhouse" and settings.cell:
@@ -423,6 +433,21 @@ async def _reconcile(
         )
         return 1
     return 0
+
+
+async def _shared_heads(ch: Any, store: Restored, steps: list[StepTime]) -> None:
+    """The shared copies' projection made to follow their heads, once the first boot under
+    the Postgres authority has copied them there."""
+    from server.memory.app import restore_reconcile
+
+    if not await restore_reconcile.shared_heads_follow():
+        return
+    with _timed(steps, "shared_heads") as step:
+        enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
+        step.rows = enqueued + deleted
+        print(
+            f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
+        )
 
 
 async def _erasures(

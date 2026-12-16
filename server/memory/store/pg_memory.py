@@ -4156,11 +4156,13 @@ async def redact(
         )
         heads = await _with_keys(conn, locked)
         live = None
+        live_sha = ""
         for stored in heads:
             row = decode_head(stored)
             _lock.assert_unlocked(_hydrate(row), "delete", op="memory.redact")
             if identity_key(row) == key and row.get("tombstoned_at") is None:
                 live = (UUID(str(row["memory_id"])), int(row["version"]))
+                live_sha = str(row.get("content_sha256") or "")
         if live != checked:
             raise AdmissionContendedError("the memory was written while it was redacted")
         # Then the namespace's generation, before the deliveries, in a commit's lock order:
@@ -4229,10 +4231,29 @@ async def redact(
             f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
-        # The memory's content in the jobs that carry it; their runs may still send the old
-        # text until their leases end.
+        # The memory's content in the jobs that carry it, a pending shared copy of any of
+        # its versions included; their runs may still send the old text until their leases
+        # end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
+        await _redact_shared(conn, key, history, int(version), live_sha)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
+
+
+async def _redact_shared(
+    conn: Any, key: IdentityKey, history: Sequence[Any], version: int, live_sha: str
+) -> None:
+    """The shared heads promoted from the redacted key: those whose row is the redacted
+    version's copy are scrubbed, unless the key's live head still holds the text (as
+    ClickHouse's scrub of the copies spares them then), and every head the key's entry
+    names gets a job built from it as it now stands (`pg_shared.redact`)."""
+    from server.memory.domain.promotion_source import promotion_source
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.store import pg_shared
+
+    redacted = next((str(r["content_sha256"]) for r in history if r["version"] == version), "")
+    if redacted == live_sha:
+        redacted = ""  # the text is still live: no copy is scrubbed
+    await pg_shared.redact(conn, key[0], promotion_source(*key), redacted, REDACTED_VALUE)
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

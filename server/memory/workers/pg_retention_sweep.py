@@ -4,7 +4,8 @@ past the insert bound (`pg_memory.complete`), staged vectors no delivery owes an
 (`pg_memory.sweep_staged`), and the memory.delete_version check jobs (`loom.jobs`, kind
 `delete_version_check`) once finished, or 30 days after their enqueue whatever their
 state, as loom.delete_version_checks' TTL drops its rows, whether or not the
-delete_version_check worker runs. Each sweep deletes in keyset batches from the cursor its
+delete_version_check worker runs, and the shared copies' publish jobs (kind
+`shared.publish`) once finished. Each sweep deletes in keyset batches from the cursor its
 last pass left, until each is caught up or half the pass deadline has gone
 (`server.workers.pg_sweep`). Each pass first reads the swept tables' vacuum statistics and
 the database's transaction id ages and xmin horizon for the gauges. Runs only under the
@@ -21,7 +22,7 @@ TABLES = ("idempotency", "erased_memories", "memory_deliveries", "memory_vector_
 
 def sweeps() -> list[pg_sweep.Sweep]:
     from server.core import idempotency
-    from server.memory.store import pg_delete_checks, pg_memory
+    from server.memory.store import pg_delete_checks, pg_memory, pg_shared
 
     return [
         pg_sweep.Sweep(
@@ -50,6 +51,9 @@ def sweeps() -> list[pg_sweep.Sweep]:
             "jobs",
             pg_delete_checks.sweep_expired,
             pg_delete_checks.expired_age,
+        ),
+        pg_sweep.Sweep(
+            "swept_shared_publish", "jobs", pg_shared.sweep_finished, pg_shared.finished_age
         ),
     ]
 

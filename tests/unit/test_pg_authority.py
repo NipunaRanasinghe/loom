@@ -468,6 +468,40 @@ def test_every_postgres_table_is_classified_for_erasure() -> None:
     assert not census & set(PG_NO_MEMORY_CONTENT)
 
 
+def _columns(listed: str) -> tuple[str, ...]:
+    return tuple(c.strip().split()[0] for c in listed.split(","))
+
+
+def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None:
+    """A delete of the referenced row reads the referencing rows by those columns: with
+    no index led by them it scans the whole table under the delete's locks."""
+    sql = "\n".join(f.read_text() for f in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
+    statements = re.sub(r"--[^\n]*", "", sql).split(";")
+    led: dict[str, list[tuple[str, ...]]] = {}
+    keys: list[tuple[str, tuple[str, ...]]] = []
+    for statement in statements:
+        if created := re.search(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", statement):
+            table = created.group(1)
+            for listed in re.findall(r"(?:PRIMARY KEY|UNIQUE) \(([^)]*)\)", statement):
+                led.setdefault(table, []).append(_columns(listed))
+            keys += [
+                (table, _columns(k)) for k in re.findall(r"FOREIGN KEY \(([^)]*)\)", statement)
+            ]
+        elif index := re.search(
+            r"CREATE (?:UNIQUE )?INDEX .*? ON (loom\.\w+)[^(]*\(([^)]*)\)", statement, re.S
+        ):
+            led.setdefault(index.group(1), []).append(_columns(index.group(2)))
+    assert ("loom.shared_sources", ("org", "namespace", "memory_key")) in keys
+    for table, cols in keys:
+        assert any(index[: len(cols)] == cols for index in led[table]), (table, cols)
+
+
+def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
+    text = (PG_MIGRATIONS_DIR / "061_shared_heads.sql").read_text()
+    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+        assert table not in text
+
+
 def _outbox_pass(
     monkeypatch: pytest.MonkeyPatch, claims: list[list[dict[str, str]]], refuse: Any
 ) -> tuple[list[str], list[str]]:
@@ -1713,8 +1747,10 @@ async def test_a_lane_claims_its_batch_and_a_tenth_of_it_in_outage_mode(
         asked.append(limit)
         return [], 0, 0.0
 
-    # The worker claims the audit outbox alone; the sweeps are the retention worker's.
+    # The worker claims the audit outbox alone; the sweeps are the retention worker's, and
+    # the publish jobs' claims are the publish loop's (tests/unit/test_pg_publish_jobs.py).
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
+    monkeypatch.setattr(worker, "PUBLISHERS", ())
     assert (await worker.run_pass()).published_audits == 0
     assert asked == [70, 7, 70]
     assert settings.pg_delivery_enabled and settings.pg_delivery_idle_interval_seconds > 0
@@ -10241,6 +10277,8 @@ async def test_the_lanes_and_the_outbox_send_the_refused_list_and_take_nothing_g
     monkeypatch.setattr(org_registry, "work_refused", _refused)
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
+    # The publish loop's claims send the list too (tests/unit/test_pg_publish_jobs.py).
+    monkeypatch.setattr(worker, "PUBLISHERS", ())
     await pg_delivery.lane_pass()
     await worker.run_pass()
     assert sent == [["hold"], ["hold"]]

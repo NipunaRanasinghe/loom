@@ -14,6 +14,8 @@ import logging
 from dataclasses import dataclass
 
 from server.core.error_summary import error_summary
+from server.memory.app import shared_publish
+from server.memory.store import pg_shared
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
@@ -21,7 +23,10 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 # The heads whose projection the publish loop fills, in the order each round takes them.
-PUBLISHERS: tuple[pg_publish_jobs.Publisher, ...] = ()
+PUBLISHERS: tuple[pg_publish_jobs.Publisher, ...] = (
+    # Shared copies: loom.shared and the scope='shared' vectors.
+    pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=shared_publish.send),
+)
 
 
 @dataclass
@@ -63,8 +68,8 @@ async def run_pass() -> DeliveryResult:
 
 
 async def _read_backlog() -> None:
-    """The memory and audit outbox backlogs for the pipeline gauges, first in the pass so
-    a pass that fails on ClickHouse still takes them."""
+    """The memory, audit outbox and shared copies' backlogs for the pipeline gauges,
+    first in the pass so a pass that fails on ClickHouse still takes them."""
     from server.memory.store import pg_memory
     from server.observability import pg_pipeline
 
@@ -73,5 +78,6 @@ async def _read_backlog() -> None:
         pg_pipeline.set_backlog(
             "audit_outbox", await pg_memory.outbox_backlog(settings.pg_backlog_count_cap)
         )
+        pg_pipeline.set_backlog("shared", await pg_shared.backlog(settings.pg_backlog_count_cap))
     except Exception as e:  # noqa: BLE001 — the pass's publishes must not wait on a gauge
         log.warning("pg_delivery: backlog not read: %s", error_summary(e))

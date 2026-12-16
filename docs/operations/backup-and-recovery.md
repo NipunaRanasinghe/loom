@@ -573,7 +573,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
-  ([storage authority](../architecture/storage-authority.md#erasure)).
+  ([storage authority](../architecture/storage-authority.md#erasure));
+- after either restore, last (step `shared_heads`, once the first boot under the Postgres
+  authority has copied the shared copies into Postgres): makes ClickHouse's `loom.shared`
+  and its shared-scope vectors follow the Postgres shared heads, one namespace and at most
+  1,000 keys a page, with at most one delete a table a page. A key ClickHouse lacks or holds
+  at another version has its rows above the head's version deleted (after a Postgres
+  restore, those of the commits the restore lost; their history rows stay) and the head
+  queued for publication again, which the delivery worker sends once the deployment starts;
+  a key with no head (a copy an erasure or a demote removed after a ClickHouse restore's
+  point) has its rows deleted. After a ClickHouse restore a `loom.shared` restored from a
+  backup taken before the upgrade is first rebuilt without its partition key.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -596,7 +606,9 @@ It refuses before writing anything when the point is later than now, when a work
 a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
 `--allow-live` runs anyway, and after a Postgres restore it then empties `loom.leases` under
 live processes, so a second process can take the workers election and run the workers beside
-its holder until the holder's next renewal finds no row), when the point is older than
+its holder until the holder's next renewal finds no row; under the Postgres authority, once
+the shared copies are in Postgres, `--allow-live` is refused, since step `shared_heads`
+rebuilds and compares a table a serving deployment writes), when the point is older than
 `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's ledger reads keep 89 days), when a source worker
 row cannot be verified or read ([above](#connected-account-authority-after-a-restore)),
 after a Postgres restore when Postgres holds a write committed after an erasure it would run
