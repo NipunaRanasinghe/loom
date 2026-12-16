@@ -22,18 +22,27 @@ CREATE TABLE IF NOT EXISTS loom.scim_users (
     PRIMARY KEY (org, id)
 );
 
+-- The indexes key a text by its first 256 characters, and each read compares the whole
+-- value too: an index entry holds at most about 2.7 kB, and ClickHouse holds a userName,
+-- address or subject of any length, which the copy and SCIM must store all the same.
+CREATE OR REPLACE FUNCTION loom.scim_keys(texts text[]) RETURNS text[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT ARRAY(SELECT left(t, 256) FROM unnest(texts) AS t) $$;
+
 -- A userName in any case (a provider's filter, and the check that no other live user holds
 -- it), and the live users in userName order, with their count, for a listing page.
 CREATE INDEX IF NOT EXISTS scim_users_user_name_folded
-    ON loom.scim_users (org, lower(user_name)) WHERE NOT deleted;
+    ON loom.scim_users (org, left(lower(user_name), 256)) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS scim_users_user_name
-    ON loom.scim_users (org, user_name, id) WHERE NOT deleted;
+    ON loom.scim_users (org, left(user_name, 256), id) WHERE NOT deleted;
 -- A listing filtered by an address among the `emails` entries, or among the work ones.
-CREATE INDEX IF NOT EXISTS scim_users_addresses ON loom.scim_users USING GIN (addresses);
+CREATE INDEX IF NOT EXISTS scim_users_addresses
+    ON loom.scim_users USING GIN (loom.scim_keys(addresses));
 CREATE INDEX IF NOT EXISTS scim_users_work_addresses
-    ON loom.scim_users USING GIN (work_addresses);
+    ON loom.scim_users USING GIN (loom.scim_keys(work_addresses));
 -- Whether another deactivated user's email reaches a subject a reactivation would let go.
 CREATE INDEX IF NOT EXISTS scim_users_inactive
-    ON loom.scim_users (org, email) WHERE NOT active;
+    ON loom.scim_users (org, left(email, 256)) WHERE NOT active;
 -- The subjects a deleted user's row names, for a restore.
-CREATE INDEX IF NOT EXISTS scim_users_subjects ON loom.scim_users USING GIN (subjects);
+CREATE INDEX IF NOT EXISTS scim_users_subjects
+    ON loom.scim_users USING GIN (loom.scim_keys(subjects));

@@ -14,7 +14,7 @@ Leases are always taken in this order: the user's, then a userName's it takes
 (create, rename), then one per subject the user reaches, in sorted order.
 
 Under the Postgres authority the users are rows of the Postgres table
-(`server.auth.pg_scim`, schemas/pg_migrations/056_scim_users.sql), copied from ClickHouse
+(`server.auth.pg_scim`, schemas/pg_migrations/057_scim_users.sql), copied from ClickHouse
 at the upgrade's boot (`COPY`); ClickHouse-only keeps the ClickHouse table.
 """
 

@@ -2,7 +2,8 @@
 (LOOM_CH_HOST), each test in a Postgres database of its own: the upgrade's copy moves every
 SCIM user, deactivated and deleted ones too, and stops the boot when a user did not land; a
 deactivated row whose email and userName hold a NUL still keeps that email out and is found
-by its userName in any case; SCIM's create, patch, deactivation, reactivation and delete
+by its userName in any case; a userName, email or subject longer than an index entry holds
+is copied, written and found; SCIM's create, patch, deactivation, reactivation and delete
 write Postgres alone; the person check of a SCIM-enforced cell admits a person provisioned
 after the copy and refuses one deactivated after it; `_held_by_another_inactive` answers as
 on ClickHouse with its halves in the two stores; the export carries a person deactivated
@@ -14,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
@@ -21,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import account_lifecycle, authz, pg_scim, revocation, scim
+from server.auth import account_lifecycle, authz, pg_scim, revocation, scim, service_accounts
 from server.cli import instance_export
 from server.core import cell, pg, pg_copy
 from server.core.ch import query_tag
@@ -226,6 +228,37 @@ async def test_a_user_the_copy_lost_stops_the_boot(admin: Any, ch: Any, seeded: 
         await scim.require_copied()
 
 
+async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
+    admin: Any, ch: Any, seeded: list[str]
+) -> None:
+    # Past the 2.7 kB an index entry holds, in text compression does not shrink; the twin
+    # shares the first 256 characters of each text, which is all an index keys.
+    long = secrets.token_hex(2000)
+    name, email, subject = f"Long-{long}", f"{long}@example.com", f"sub-{long}"
+    twin = f"{long}-twin@example.com"
+    rows = [
+        _row(email, user_name=name, active=0),
+        _row(twin, user_name=f"{name}-twin"),
+        _row(f"gone-{long}@example.com", active=0, deleted=1, emails="[]", subjects=[subject]),
+    ]
+    seeded.extend(r["id"] for r in rows)
+    await ch.insert("loom.scim_users", rows, settings={"async_insert": 0})
+
+    assert await pg_copy.copy_at_boot(ch, [scim.COPY]) >= len(rows)
+    assert (await scim.find(name.upper()) or {}).get("email") == email
+    assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
+    assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
+    assert await scim.deactivated(email) and not await scim.deactivated(twin)
+    assert await pg_scim.inactive_among("other", [email])
+    assert not await pg_scim.inactive_among("other", [twin])
+    assert await scim.deleted_subjects([subject, f"{subject}-twin"]) == {subject}
+    # SCIM writes one as well.
+    other = f"{secrets.token_hex(2000)}@example.com"
+    made = await _create(other)
+    assert (await scim.find(other) or {}).get("id") == made["id"]
+    assert await scim.page(1, 10, email=other) == (1, [await scim.get(made["id"])])
+
+
 # -- SCIM in Postgres ------------------------------------------------------------------------
 
 
@@ -354,7 +387,9 @@ async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
 
 
 async def test_the_cell_tokens_deactivation_reaches_every_org(admin: Any, ch: Any) -> None:
-    await pg_copy.copy_at_boot(ch, [scim.COPY])
+    # The deactivation revokes the tokens the person's subjects made, a read of the
+    # service accounts, which refuses until their copy is done too.
+    await pg_copy.copy_at_boot(ch, [service_accounts.COPY, scim.COPY])
     u = uuid.uuid4().hex[:8]
     email = f"ivan-{u}@example.com"
     orgs = [unique_org("scim-a"), unique_org("scim-b")]

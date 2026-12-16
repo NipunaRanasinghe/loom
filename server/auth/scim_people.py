@@ -305,7 +305,7 @@ class _Decision:
         """The id, `active` and `deleted` of the SCIM users `ids`."""
         if pg.enabled():
             self.bounded({"ids": ids})
-            return await pg_scim.states(ids, 1024)
+            return await pg_scim.states(ids, MAX_ITEMS)
         rows: list[Any] = await self.query(
             """SELECT id, active, deleted FROM loom.scim_users FINAL
                WHERE id IN {ids:Array(String)} LIMIT 1024""",
@@ -320,7 +320,7 @@ class _Decision:
         params = {"ids": ids, "witnesses": witnesses, "missing": missing}
         if pg.enabled():
             self.bounded(params)
-            return await pg_scim.work_addresses_among(ids, witnesses, missing, 1025)
+            return await pg_scim.work_addresses_among(ids, witnesses, missing, MAX_ITEMS + 1)
         row = await self.query(
             """SELECT groupUniqArray(1025)(address) AS qualified FROM (
                 SELECT arrayJoin(arrayIntersect(work_addresses, {missing:Array(String)})) AS address

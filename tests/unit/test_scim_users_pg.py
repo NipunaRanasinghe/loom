@@ -3,24 +3,25 @@
 sends ClickHouse no statement on it, every text is stored escaped and read back as written,
 the person check and the export read the users there, `_held_by_another_inactive` reads the
 accounts' emails in ClickHouse and the users in Postgres, the boot copies every row, and the
-commands that read who SCIM deactivated refuse while the copy is pending. Under
-ClickHouse-only the statements are main's and no Postgres statement is sent. The Postgres
-statements run on a real Postgres in tests/integration/test_scim_users_pg.py; here `pg` is
-faked."""
+commands that read who SCIM deactivated refuse before any read while the copy is pending.
+Under ClickHouse-only the statements are main's and no Postgres statement is sent. The
+Postgres statements run on a real Postgres in tests/integration/test_scim_users_pg.py; here
+`pg` is faked."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server import boot
-from server.auth import login, pg_scim, scim, scim_people
-from server.cli import cell_scim, instance_export
-from server.cli.instance_bundle import TransferRefused
-from server.core import cell_ch, pg
+from server.auth import login, pg_scim, revocation, scim, scim_people
+from server.cli import cell_scim, instance, instance_export, instance_import
+from server.core import cell_ch, pg, pg_copy
 from server.settings import settings
 
 MOVED = "loom.scim_users"
@@ -72,7 +73,7 @@ class _Postgres:
         answer = next((v for k, v in self.answers.items() if k in sql), None)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return answer(*args) if callable(answer) else answer
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         return list(self._answer(sql, args) or [])
@@ -219,12 +220,12 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
 # -- the Postgres authority ----------------------------------------------------------------
 
 
-async def test_every_read_and_write_goes_to_postgres(postgres: _Postgres) -> None:
+async def test_every_read_goes_to_postgres(postgres: _Postgres) -> None:
     alice = scim.user_id("alice@x.io")
     postgres.answers["FROM loom.scim_users WHERE org = $1 AND id = $2"] = _stored("alice@x.io")
     postgres.answers["lower(user_name) = lower($2)"] = _stored("alice@x.io")
     postgres.answers["SELECT count(*) FROM loom.scim_users"] = 1
-    postgres.answers["ORDER BY user_name, id"] = [_stored("alice@x.io")]
+    postgres.answers["ORDER BY left(user_name, 256), id"] = [_stored("alice@x.io")]
     postgres.answers["SELECT DISTINCT s FROM"] = [{"s": "bob"}]
     postgres.answers["SELECT EXISTS"] = True
     assert (await scim.get(alice) or {})["email"] == "alice@x.io"
@@ -237,11 +238,17 @@ async def test_every_read_and_write_goes_to_postgres(postgres: _Postgres) -> Non
     by_id, folded, count, page, count_all, page_all, deactivated, deleted = sent
     assert by_id[1] == ("", alice)
     assert "NOT deleted" in folded[0] and folded[1] == ("", "Alice@X.io")
+    # Each index keys a text by its first 256 characters, and the whole value is compared.
+    assert "left(lower(user_name), 256) = left(lower($2), 256)" in folded[0]
+    assert "AND lower(user_name) = lower($2)" in folded[0]
     # The work entries' addresses, on their GIN index; the offset is startIndex less one.
-    assert "work_addresses @> ARRAY[$2]::text[]" in count[0] and count[1] == ("", "alice@x.io")
+    assert "loom.scim_keys(work_addresses) @> loom.scim_keys(ARRAY[$2]::text[])" in count[0]
+    assert "AND work_addresses @> ARRAY[$2]::text[]" in count[0]
+    assert count[1] == ("", "alice@x.io")
     assert page[1] == ("", "alice@x.io", 10, 2) and "addresses @>" not in count_all[0]
     assert page_all[1] == ("", 5, 0)
     assert "NOT active" in deactivated[0] and deactivated[1] == ("", [alice])
+    assert "loom.scim_keys(subjects) && loom.scim_keys($2::text[])" in deleted[0]
     assert deleted[1] == ("", ["bob", "carol"])
 
 
@@ -317,7 +324,8 @@ async def test_another_inactive_user_is_read_in_postgres_from_the_accounts_email
     assert ch.statements == [scim._REACHING, scim._REACHING]
     assert ch.params == [{"s": "bob"}, {"s": "bob"}]
     ((sql, args),) = postgres.sent
-    assert "NOT active AND id <> $2 AND email = ANY($3::text[])" in sql
+    assert "NOT active AND id <> $2 AND left(email, 256) = ANY(loom.scim_keys($3::text[]))" in sql
+    assert "AND email = ANY($3::text[])" in sql
     assert args == ("", "uid-1", [pg.escape_text("Bob\x00@x.io")])
 
 
@@ -361,36 +369,67 @@ async def test_the_export_reads_who_scim_deactivated_from_postgres(
 ) -> None:
     monkeypatch.setattr(instance_export, "PG_PAGE", 2)
     ids = ["a", "b", "c"]
-    postgres.answers["AND NOT active"] = [{"id": "b"}]
-    assert await instance_export._deactivated(_Recorder(strict=True), ids) == ["b", "b"]
+    postgres.answers["AND NOT active"] = lambda _org, part: [{"id": i} for i in part if i == "b"]
+    assert await instance_export._deactivated(_Recorder(strict=True), ids) == ["b"]
     assert [args for _, args in postgres.sent] == [("", ["a", "b"]), ("", ["c"])]
 
 
-async def test_the_export_and_the_scim_check_refuse_while_the_copy_is_pending(
+async def _copied() -> None:
+    return None
+
+
+@pytest.mark.parametrize("command", ["export", "import"])
+def test_the_instance_export_and_import_refuse_before_reading_while_the_copy_is_pending(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+) -> None:
+    async def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("read past the refusal")
+
+    async def run(fn: Any) -> Any:
+        return await fn(object())
+
+    postgres.answers["FROM loom.pg_copies"] = False
+    monkeypatch.setattr(revocation, "require_copied", _copied)
+    monkeypatch.setattr(instance_export, "export", never)
+    monkeypatch.setattr(instance_import, "plan_import", never)
+    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
+    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
+    args = SimpleNamespace(
+        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
+    )
+    cmd = instance._cmd_export if command == "export" else instance._cmd_import
+    with pytest.raises(pg_copy.CopyPending, match="loom.scim_users"):
+        cmd(args)  # type: ignore[arg-type]
+    assert [args for sql, args in postgres.sent if "pg_copies" in sql] == [("scim_users",)]
+
+
+async def test_the_scim_check_refuses_while_the_copy_is_pending(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     postgres.answers["FROM loom.pg_copies"] = False
-    with pytest.raises(TransferRefused, match="loom.scim_users"):
-        await instance_export.revocations(_Recorder(strict=True), ["alice@x.io"])
-
-    async def no_refusal() -> None:
-        return None
-
     monkeypatch.setattr(cell_scim, "required", lambda *_: True)
-    monkeypatch.setattr(cell_scim.revocation, "copy_pending", no_refusal)
+    monkeypatch.setattr(cell_scim.revocation, "require_copied", _copied)
     client = _Recorder(strict=True)
     monkeypatch.setattr(cell_scim.ch, "get_client", lambda: client)
     with pytest.raises(cell_ch.Refused) as refused:
         await cell_scim.check(client, None, {}, (None, None), seconds=5.0)
     assert "loom.scim_users" in str(refused.value)
-    assert [args for sql, args in postgres.sent if "pg_copies" in sql] == [("scim_users",)] * 2
+    assert [args for sql, args in postgres.sent if "pg_copies" in sql] == [("scim_users",)]
 
 
 # -- the copy at the upgrade's boot ----------------------------------------------------------
 
 
-def test_the_boot_copies_the_scim_users() -> None:
-    assert {c.name: c for c in boot.table_copies()}["scim_users"] is scim.COPY
+async def test_the_boot_copies_the_scim_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    copies: dict[str, pg_copy.Copy] = {}
+
+    async def copy_at_boot(ch: object, registered: list[pg_copy.Copy]) -> int:
+        copies.update((c.name, c) for c in registered)
+        return 0
+
+    monkeypatch.setattr(pg_copy, "copy_at_boot", copy_at_boot)
+    await boot.copy_tables(object())
+    assert copies["scim_users"] is scim.COPY
     assert scim.COPY.after_copy is None
 
 
@@ -418,8 +457,9 @@ class _Conn:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
         self.held = held
 
-    async def execute(self, sql: str, *args: Any) -> None:
+    async def execute(self, sql: str, *args: Any) -> str:
         self.sent.append((sql, args))
+        return f"INSERT 0 {len(args[0])}"
 
     async def fetchval(self, sql: str, *args: Any) -> int:
         self.sent.append((sql, args))
@@ -438,11 +478,14 @@ async def test_the_copy_keeps_every_row_under_the_cells_org_with_its_text_escape
         {**_user("carol@x.io", deleted=1, active=0), "version": 3},
     ]
     conn = _Conn()
-    await pg_scim.copy_rows(conn, page)
+    assert await pg_scim.copy_rows(conn, page) == 2
     (sql, (rows,)), (counted, args) = conn.sent
     assert (
         "jsonb_populate_recordset(NULL::loom.scim_users" in sql and "ON CONFLICT DO NOTHING" in sql
     )
+    columns = ", ".join(pg_scim._COPIED)
+    assert f"INSERT INTO loom.scim_users ({columns}) SELECT {columns} FROM" in sql
+    assert [set(r) for r in rows] == [set(pg_scim._COPIED)] * 2
     assert "count(*)" in counted and args == ("", sorted(r["id"] for r in page))
     assert [r["org"] for r in rows] == ["", ""] and "version" not in rows[0]
     bob, carol = rows
@@ -452,7 +495,7 @@ async def test_the_copy_keeps_every_row_under_the_cells_org_with_its_text_escape
     assert (bob["active"], bob["deleted"], carol["deleted"]) == (False, False, True)
     assert bob["created_at"] == "2026-01-01T00:00:00+00:00"
     assert not pg.unstorable([list(r.values()) for r in rows])
-    await pg_scim.copy_rows(conn, [])
+    assert await pg_scim.copy_rows(conn, []) == 0
     assert len(conn.sent) == 2
     # A page Postgres did not keep whole stops the boot.
     with pytest.raises(RuntimeError, match="stored 1 of a page's 2 users"):

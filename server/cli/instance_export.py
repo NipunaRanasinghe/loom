@@ -204,12 +204,7 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     from server.auth import scim
     from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
-    from server.core.pg_copy import CopyPending
 
-    try:
-        await scim.require_copied()
-    except CopyPending as e:
-        raise TransferRefused(str(e)) from None
     emails = [k for k in keys if is_email(k)]
     naming: dict[str, list[tuple[bool, set[str]]]] = {}
     for part in chunks(emails):
