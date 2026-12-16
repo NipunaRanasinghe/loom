@@ -234,10 +234,8 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 async def last_grant_lapse(before: int | None) -> int:
     """When the last unexpired refresh grant holding an identity provider token that lapses
-    before `before` (epoch seconds; None: any) lapses, 0 for none; nothing unsealed. Read
-    from the top of that range of `oauth_state_sealed_grants`, which holds those grants
-    alone, so about one entry whatever the table holds: a password sign-in's grant holds no
-    such token, and on the expiry index the read would walk every one in the range."""
+    before `before` (epoch seconds; None: any) lapses, 0 for none: the top of that range of
+    `oauth_state_sealed_grants`, about one entry whatever the table holds."""
     last = await pg.fetchval(
         "SELECT max(expires_at) FROM loom.oauth_state "
         f"WHERE expires_at > {NOW_S} "

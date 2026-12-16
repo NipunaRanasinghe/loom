@@ -339,6 +339,13 @@ def test_record_root_runs_once_the_copy_is_done(
     assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
 
 
+@pytest.mark.parametrize(
+    "pending, named, other",
+    [
+        ("signing_keys", "the signing keys", "refresh grants"),
+        ("oauth_state", "the sessions' refresh grants", "signing keys"),
+    ],
+)
 @pytest.mark.parametrize("dry_run, check", [(True, False), (False, True), (False, False)])
 def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     postgres: _Postgres,
@@ -346,16 +353,26 @@ def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     capsys: pytest.CaptureFixture[str],
     dry_run: bool,
     check: bool,
+    pending: str,
+    named: str,
+    other: str,
 ) -> None:
     """The full-stop upgrade's publish hook runs `reseal --dry-run` before any process of
-    the new build has copied the keyring: it fails there, saying why."""
-    _copy(monkeypatch, done=False)
+    the new build has copied the keyring and the sessions' refresh grants, the keyring
+    first: it fails there, naming the copy still pending."""
+
+    async def require_copied(name: str) -> None:
+        assert name in ("signing_keys", "oauth_state")
+        if name == pending:
+            raise pg_copy.CopyPending(name)
+
+    monkeypatch.setattr(pg_copy, "require_copied", require_copied)
     monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert secrets_cli._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
     err = capsys.readouterr().err
-    assert "not yet copied into Postgres" in err and "loom migrate" not in err
-    assert "publish a root change with a later upgrade" in err
+    assert f"{named} are not yet copied into Postgres" in err and other not in err
+    assert "loom migrate" not in err and "publish a root change with a later upgrade" in err
     assert postgres.calls == []
 
 

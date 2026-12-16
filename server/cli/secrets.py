@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.cli._ch import OrgFree, reads, run_connected, writes
-from server.cli.signing_keys import PUBLISH_LATER
+from server.cli.signing_keys import publish_later
 
 # Every place in ClickHouse a value `server.core.secrets_at_rest.seal` made is kept: (table,
 # column, JSON path inside the column (() = the column itself), purpose, extra filter). A
@@ -472,13 +472,15 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         from server.auth import keyring, oauth_store
         from server.core import pg, pg_copy
 
+        checking = "the signing keys"  # the copy named if it is pending
         try:
             await keyring.require_copied()
             if pg.enabled():
+                checking = "the sessions' refresh grants"
                 await pg_copy.require_copied(oauth_store.COPY.name)
         except pg_copy.CopyPending:
             # A publish hook runs `--dry-run` before any process of the new build copied.
-            print(f"✗ {PUBLISH_LATER}", file=sys.stderr)
+            print(f"✗ {publish_later(checking)}", file=sys.stderr)
             return 1
         except Exception as e:  # noqa: BLE001 — reported with a failing exit
             print(f"✗ reseal failed: {e}", file=sys.stderr)

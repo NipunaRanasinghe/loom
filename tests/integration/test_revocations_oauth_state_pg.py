@@ -588,6 +588,7 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
     sent.clear()
     for before in (None, int(time.time()) + 2 * DAY):
         assert await pg_oauth_store.last_grant_lapse(before) == 0
+    assert len(sent) == 2
     for sql, args in sent:
         plan = await _plan(admin, sql, *args)
         assert "using oauth_state_sealed_grants" in plan and "Filter" not in plan, plan
@@ -598,6 +599,7 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
     for after in (None, since):
         assert await pg_oauth_store.expire(500, after) == (0, None)
         assert await pg_oauth_store.expired_age(after) == 0
+    assert len(sent) == 4
     for sql, args in sent:
         plan = await _plan(admin, sql, *args)
         assert "oauth_state_expires" in plan, plan

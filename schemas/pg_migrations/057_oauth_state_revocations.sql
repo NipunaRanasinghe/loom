@@ -68,10 +68,10 @@ CREATE INDEX IF NOT EXISTS oauth_state_families
 -- Rows by expiry, for the sweep; used clients by their age, for their sweep.
 CREATE INDEX IF NOT EXISTS oauth_state_expires
     ON loom.oauth_state (expires_at) WHERE expires_at <> 0;
+CREATE INDEX IF NOT EXISTS oauth_state_used_clients
+    ON loom.oauth_state (created_at) WHERE record_type = 'client' AND expires_at = 0;
 -- The refresh grants holding an identity provider token by expiry, for the last one
 -- `loom secrets reseal` waits for. Not the expiry index: a password sign-in's grant holds
 -- none, and right after a root change the range the reseal reads holds every grant.
 CREATE INDEX IF NOT EXISTS oauth_state_sealed_grants ON loom.oauth_state (expires_at)
     WHERE record_type = 'session_refresh' AND upstream_refresh <> '';
-CREATE INDEX IF NOT EXISTS oauth_state_used_clients
-    ON loom.oauth_state (created_at) WHERE record_type = 'client' AND expires_at = 0;
