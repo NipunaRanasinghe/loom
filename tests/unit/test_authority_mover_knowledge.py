@@ -921,6 +921,32 @@ async def test_each_text_column_a_writer_does_not_bound_counts_in_a_page(
     assert [[r["source_uri"] for r in p] for p in pages] == [["a"], ["b"], ["c"]]
 
 
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_catalog_page_keeps_each_document_version_of_one_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catalog's keyset leaves out `doc_version`: a dataset holds a row for
+    each version of its document, and the rows past a page's end would be lost on both
+    sides of the verification."""
+    monkeypatch.setattr(mover, "PAGE_ROWS", 2)
+    row = {k: v for k, v in _catalog().items() if k not in pg_datasets.TIME_COLUMNS}
+    rows = [row | {"doc_version": v} for v in (1, 2, 3)]
+    ch = LocalCH("USE loom", ddl("datasets"), _insert("datasets", *rows))
+    pages = await _drain(
+        mover._pages(
+            ch,
+            "datasets",
+            ("o", "n"),
+            mover.DATASET_ORDER,
+            1,
+            mover.ServerPin(),
+            select=datasets.PROJECTION,
+        )
+    )
+    assert [[int(r["doc_version"]) for r in p] for p in pages] == [[1, 2], [3]]
+
+
 def _column_type(definition: str) -> str:
     """A column's type in `SHOW CREATE`: its definition up to the first space outside
     parentheses, ahead of any DEFAULT, CODEC, STATISTICS, SETTINGS or other clause."""
@@ -1237,6 +1263,68 @@ async def test_the_memory_fingerprint_keeps_its_form() -> None:
     )
 
 
+def _form_rows(table: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Rows of `table` in two inserts, the second a newer version of a row of the first, so
+    a read without `FINAL` counts one row more. A dataset's rows hold two versions of its
+    document, so its key counts them apart."""
+    if table == "documents":
+        return [_doc_row("a", 1), _doc_row("b", 1)], [_doc_row("a", 1, version=2)]
+    if table == "datasets":
+        row = {k: v for k, v in _catalog().items() if k not in pg_datasets.TIME_COLUMNS}
+        later = row | {"doc_version": row["doc_version"] + 1}
+        return [row, later], [row | {"version": row["version"] + 1}]
+    return [_refusal(), _refusal(namespace="m", kind="payload")], [_refusal()]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("table", "partition", "unit", "key", "hashed", "final"),
+    [
+        (
+            "documents",
+            "202601",
+            "org, namespace",
+            "uniqExact(source_uri)",
+            "source_uri, version, revision, doc_id, content_sha256, superseded_at, "
+            "blob_erased_at, user_id, agent, session_id, actor, source_class, ingestion_id, "
+            "published_by, protected_by, hidden_visible_by",
+            " FINAL",
+        ),
+        (
+            "datasets",
+            "all",
+            "org, namespace",
+            "uniqExact(source_uri, dataset_id, doc_version)",
+            "source_uri, dataset_id, doc_version, version, snapshot_id, user_id",
+            " FINAL",
+        ),
+        (
+            "memory_refusals",
+            "all",
+            "org",
+            "0",
+            "org, namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+            "source_class, kind, units, digest, created_at",
+            "",
+        ),
+    ],
+)
+async def test_the_document_catalog_and_refusal_fingerprints_keep_their_form(
+    table: str, partition: str, unit: str, key: str, hashed: str, final: str
+) -> None:
+    """Fails when a document, catalog or refusal fingerprint changes for the same rows (a
+    column dropped from its hash or its key, or `FINAL` dropped) while `FORM` stays: a pass
+    would judge every unit by a fingerprint its recorded one was not taken in."""
+    first, second = _form_rows(table)
+    setup = (ddl(table), _insert(table, *first), _insert(table, *second))
+    (old,) = await LocalCH("USE loom", *setup).query_all(
+        f"SELECT count() AS n, {key} AS u, toString(sum(cityHash64(tuple({hashed})))) AS h "
+        f"FROM loom.{table}{final} WHERE _partition_id = '{partition}' GROUP BY {unit}"
+    )
+    assert await _fingerprint(table, partition, *setup) == f"f1:{old['n']}:{old['u']}:{old['h']}"
+
+
 @needs_clickhouse
 @pytest.mark.asyncio
 async def test_an_erasures_stamp_on_a_document_changes_its_fingerprint() -> None:
@@ -1269,6 +1357,23 @@ async def test_a_catalog_change_without_a_new_version_changes_its_fingerprint() 
     for change in ({"snapshot_id": 5}, {"user_id": "other"}):
         changed = _insert("datasets", row | change)
         assert await _fingerprint("datasets", "all", table, changed) != base, change
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_write_that_raises_only_the_version_changes_its_fingerprint() -> None:
+    """Fails when the document or catalog fingerprint leaves out `version`: a document's
+    metadata edit and a dataset's approval without a retype raise it and change no other
+    column the hash covers, so the next pass would keep the old tags or schema state."""
+    docs = ddl("documents")
+    before = await _fingerprint("documents", "202601", docs, _insert("documents", _doc_row("a", 1)))
+    edited = _insert("documents", _doc_row("a", 1, version=2, tags=["new"]))
+    assert await _fingerprint("documents", "202601", docs, edited) != before
+    row = {k: v for k, v in _catalog().items() if k not in pg_datasets.TIME_COLUMNS}
+    table = ddl("datasets")
+    before = await _fingerprint("datasets", "all", table, _insert("datasets", row))
+    approved = _insert("datasets", row | {"version": row["version"] + 1, "approved_by": "user:y"})
+    assert await _fingerprint("datasets", "all", table, approved) != before
 
 
 @needs_clickhouse

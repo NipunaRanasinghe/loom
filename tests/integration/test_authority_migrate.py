@@ -20,6 +20,7 @@ import re
 import string
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -324,7 +325,8 @@ def _catalog(org: str, ns: str, doc_version: int, **fields: Any) -> dict[str, An
             "source_uri": DOCS[2],
             "dataset_id": "ds_sales",
             "doc_version": doc_version,
-            "snapshot_id": 1,
+            # A writer mints a snapshot id from the clock, past a 32-bit integer.
+            "snapshot_id": time.time_ns(),
             "revision": 1,
             "table_id": "t1",
             "position": 0,
