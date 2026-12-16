@@ -639,7 +639,10 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
   `PUBLICATION_PENDING` once their other writes are done when it has not landed. A key
   Postgres cannot store gets its projection row in a waited insert before the transaction
   commits. A replay finds its keys' publication job unfinished (`publication_pending`) and
-  answers `PUBLICATION_PENDING` too, so a compaction never summarizes turns twice.
+  answers `PUBLICATION_PENDING` too, so a compaction never summarizes turns twice. Until
+  wave 3 moves the save onto the heads, a save reads the message's head under the lock
+  before the projection, so a tombstone whose publication has not landed refuses it as
+  `deleted`.
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
   `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping
   column as in `sql_v1_conversations`, or an export) on `conversations` is rewritten
@@ -653,15 +656,16 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
   ClickHouse-only reads the stamp alone. A session search ranks once and checks its
   candidates by key in slices (`rank_live_conversations`): its `20 x window` candidates
   fill the window while at most 95% of them are compacted, and past that it ranks again.
-  The thread list ranks candidate threads by their unstamped rows, reads their live
-  turns, and widens the candidates until the page's last thread sorts before every
-  thread left out; its counts and last turns cover the whole thread, as ClickHouse-only
-  reads them. The exports and the term-statistics rebuild join the tombstones with a
-  `LEFT JOIN` that spills to disk (`grace_hash`).
+  The thread list ranks candidate threads by their unstamped rows, reads their live turns in
+  the window, and widens the candidates until the page's last thread sorts before every
+  thread left out; ClickHouse-only's second statement then reads the page's threads whole
+  for the counts and last turns the caller asks for. The exports and the term-statistics
+  rebuild join the tombstones with a `LEFT JOIN` that spills to disk (`grace_hash`).
   `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text,
   renders it under Postgres and fails on a function of a reader's module that tests
   `tombstoned_at` on `conversations` outside the builders, but for the ClickHouse-only
-  branches and saved-message readers it names.
+  branches and saved-message readers it names. It reads the literal text, so a statement
+  that names the table through a variable, as `saved_message_owner` does, is not seen.
 - **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
   `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
   projection's versions per key under the same grants, a key any version tombstones left

@@ -760,6 +760,12 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
     user_id = input.user_id
     changed = False
     embedded: EmbeddedTurn | None = None
+    # Under the Postgres authority a tombstone whose publication has not landed is in its
+    # head alone.
+    if pg.enabled() and await state_tombstones.head_tombstoned(
+        key.org, key.namespace, (key.thread_id, key.agent, key.msg_id)
+    ):
+        return _save_refused(input, "deleted")
     stored = await _stored_turn(key, user_id)
     if stored is not None:
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)

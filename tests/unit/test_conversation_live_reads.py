@@ -5,7 +5,9 @@ the text it sent before conversation tombstones became Postgres heads: its SHA-2
 pinned. Under the Postgres authority no statement tests the row's stamp alone: the test
 reaches it only through `server.knowledge.domain.turn_liveness`, whose builders add the
 projection's tombstones (docs/architecture/storage-layout.md, "Conversation state"). A
-function of a switched module that tests the stamp itself is named in `KEPT_STAMP`.
+function of a switched module that tests the stamp itself is named in `KEPT_STAMP`. The
+module scan reads the literal text, so a statement that names the table through a variable
+is not seen, e.g. `saved_message_owner`'s `FROM {table}`.
 """
 
 from __future__ import annotations
@@ -115,7 +117,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
         {
             "GROUP BY thread_id\n        ORDER BY": _THREAD,
             "LIMIT {asked:UInt32}": _THREAD,
-            "HAVING msg_count > 0": [{**_THREAD[0], **_COUNTED[0]}],
+            "count() AS msg_count": _THREAD,
             "argMax((agent": _COUNTED,
         },
     ),
@@ -433,7 +435,7 @@ def test_every_switched_module_has_a_builder_in_calls() -> None:
 # builders, by `<file>:<name>`, with why.
 KEPT_STAMP = {
     "conversations.py:recent_threads": (
-        "its ClickHouse-only statements; the Postgres authority reads `_recent_live_threads`"
+        "its ClickHouse-only statement; the Postgres authority reads `_recent_live_threads`"
     ),
     "conversations.py:untitle_emptied_threads": (
         "its ClickHouse-only statement; the Postgres authority reads `thread_turns.live_threads`"

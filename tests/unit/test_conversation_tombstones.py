@@ -35,7 +35,7 @@ class _Conn:
 class _Writes:
     def __init__(self) -> None:
         self.conn = _Conn()
-        self.saved: set[tuple[str, str, str]] = set()
+        self.flagged: set[tuple[str, str, str]] = set()
         self.upserted: list[Any] = []
         self.direct: list[dict[str, Any]] = []
         self.marked: list[Any] = []
@@ -46,7 +46,7 @@ class _Writes:
 @pytest.fixture
 def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
     """The transaction, the heads and the publication, recorded: a key named `saved` is
-    one a save claimed, which the upsert leaves as it is, and the keys of `saved` are
+    one a save claimed, which the upsert leaves as it is, and the keys of `flagged` are
     those whose rows a save flagged."""
     state = _Writes()
 
@@ -55,7 +55,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
         yield state.conn
 
     async def saved_turns(org, namespace, keys):
-        return {k for k in keys if k in state.saved}
+        return {k for k in keys if k in state.flagged}
 
     async def upsert(conn, org, namespace, keys, *, at, summary_msg_id=""):
         keys = list(keys)
@@ -162,7 +162,7 @@ async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_proje
 async def test_a_turn_whose_rows_a_save_flagged_is_left_out(writes):
     """A save still flags the rows: a turn saved since the caller read it is not
     tombstoned, a key Postgres cannot store included, and is not counted."""
-    writes.saved = {("t", "a", "m2"), ("t", "a", "nul\x00id")}
+    writes.flagged = {("t", "a", "m2"), ("t", "a", "nul\x00id")}
     rows = [("t", "a", "m1", AT), ("t", "a", "m2", AT), ("t", "a", "nul\x00id", AT)]
     taken, pending = await state_tombstones.tombstone("o", "n", rows, at=AT)
     assert taken == {("t", "a", "m1")} and pending is None
@@ -171,7 +171,7 @@ async def test_a_turn_whose_rows_a_save_flagged_is_left_out(writes):
 
 
 async def test_a_window_saved_whole_writes_nothing(writes):
-    writes.saved = {("t", "a", "m1")}
+    writes.flagged = {("t", "a", "m1")}
     assert await state_tombstones.tombstone("o", "n", [("t", "a", "m1", AT)], at=AT) == (
         set(),
         None,
@@ -214,7 +214,9 @@ async def test_a_replay_answers_pending_while_a_publication_of_its_keys_is_unfin
     with pytest.raises(PublicationPending):
         await state_tombstones.replayed("o", "n", [("t", "a", "m1")])
     await state_tombstones.replayed("o", "n", [])
-    assert asked == [("o", "n", [("t", "a", "m1")]), ("o", "n", [])]
+    # A key Postgres cannot store has no job, and Postgres would refuse it as a parameter.
+    await state_tombstones.replayed("o", "n", [("t", "a", "nul\x00id")])
+    assert asked == [("o", "n", [("t", "a", "m1")]), ("o", "n", []), ("o", "n", [])]
 
 
 # --- a session search's candidates --------------------------------------------------------
@@ -415,3 +417,45 @@ async def test_a_thread_whose_newest_turns_were_removed_takes_its_place_by_its_l
         _inserted(removed, stamped=True),
     )
     assert [t for t, _, _ in await _listed(stamped, limit=10)] == ["t-C", "t-B", "t-A"]
+
+
+class _Threads:
+    """A ClickHouse client for the thread list under the Postgres authority: the candidate
+    read and the check of their live turns answer `rows`, and the read of the page's threads
+    whole records the threads it asks for."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.whole: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        if "LIMIT {asked:UInt32}" in sql:
+            return self.rows
+        if "count() AS msg_count" in sql:
+            return [r for r in self.rows if r["thread_id"] in params["tids"]]
+        self.whole.append(list(params["tids"]))
+        return [{"thread_id": t, "n": 9, "last_turn": ("a", "user", t)} for t in params["tids"]]
+
+
+async def test_the_thread_list_reads_only_its_page_whole_and_only_when_asked(monkeypatch):
+    """The candidates are checked over their live turns in the window; the count and the
+    last turn read the page's threads whole, and nothing when the caller asks for
+    neither."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    rows = [
+        {"thread_id": f"t{i}", "msg_count": i, "first_seen": AT, "last_seen": AT - timedelta(i)}
+        for i in (1, 2, 3)
+    ]
+
+    async def listed(**fields: bool) -> list[tuple[str, int, str]]:
+        page = await conversation_repo.recent_threads(
+            "o", "n", window_days=30, limit=1, offset=1, reach=everyone("n"), ch=ch, **fields
+        )
+        return [(r["thread_id"], r["msg_count"], r["last_content"]) for r in page]
+
+    ch = _Threads(rows)
+    assert await listed() == [("t2", 9, "t2")]
+    assert ch.whole == [["t2"]]
+    ch = _Threads(rows)
+    assert await listed(count_turns=False, last_turn=False) == [("t2", 2, "")]
+    assert ch.whole == []

@@ -1123,7 +1123,7 @@ async def recent_threads(
     latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
-    both off the page is one statement."""
+    both off, the page's threads are not read whole."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1140,8 +1140,15 @@ async def recent_threads(
         agent_clause = " AND agent = {agent:String}"
         params["agent"] = agent
     if pg.enabled():
-        return await _recent_live_threads(
-            ch, params, reach_clause + agent_clause, count_turns=count_turns, last_turn=last_turn
+        page = await _recent_live_threads(ch, params, reach_clause + agent_clause)
+        return await _with_turns(
+            ch,
+            params,
+            page,
+            reach_clause,
+            agent_clause,
+            count_turns=count_turns,
+            last_turn=last_turn,
         )
     rows = await ch.query_all(
         f"""
@@ -1163,6 +1170,22 @@ async def recent_threads(
         """,
         params=params,
     )
+    return await _with_turns(
+        ch, params, rows, reach_clause, agent_clause, count_turns=count_turns, last_turn=last_turn
+    )
+
+
+async def _with_turns(
+    ch: _CHClient,
+    params: dict[str, Any],
+    rows: list[dict[str, Any]],
+    reach_clause: str,
+    agent_clause: str,
+    *,
+    count_turns: bool,
+    last_turn: bool,
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page `rows` with the message count and last turn each asks for."""
     blank = {"last_agent": "", "last_role": "", "last_content": ""}
     if not rows or not (count_turns or last_turn):
         return [{**r, **blank} for r in rows]
@@ -1173,7 +1196,7 @@ async def recent_threads(
     # come from one argMax, `msg_id` breaking a `ts` tie, so they name the same turn.
     selected = ["thread_id"]
     if count_turns:
-        count = "count()" if agent else f"uniqExact({TURN})"
+        count = "count()" if "agent" in params else f"uniqExact({TURN})"
         selected.append(f"{count} AS n")
     if last_turn:
         selected.append(
@@ -1187,7 +1210,7 @@ async def recent_threads(
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND thread_id IN {{tids:Array(String)}}
-          AND tombstoned_at IS NULL
+          AND {_live(_THREADS_BOUND)}
           AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
@@ -1222,22 +1245,16 @@ _RECENT_WIDEN = 4
 
 
 async def _recent_live_threads(
-    ch: _CHClient, params: dict[str, Any], terms: str, *, count_turns: bool, last_turn: bool
+    ch: _CHClient, params: dict[str, Any], terms: str
 ) -> list[dict[str, Any]]:
-    """`recent_threads` under the Postgres authority, where a removed turn's rows carry no
-    stamp. Candidate threads come from their unstamped rows, and the page from their live
-    turns: the candidates widen until the page's last thread sorts before every thread
-    they leave out."""
+    """`recent_threads`' page under the Postgres authority, where a removed turn's rows
+    carry no stamp. Candidate threads come from their unstamped rows, and the page from
+    their live turns in the window: the candidates widen until the page's last thread sorts
+    before every thread they leave out."""
     limit, offset = int(params["lim"]), int(params["off"])
+    end = offset + limit
     asked = offset + 2 * limit
     recent = "ts > now() - toIntervalDay({wd:UInt32})"
-    # The count and the last turn cover the whole thread, as ClickHouse-only reads them.
-    count = "count()" if "agent" in params else f"uniqExact({TURN})"
-    turn = (
-        "argMax((agent, toString(role), substringUTF8(content, 1, {listed:UInt32})), (ts, msg_id))"
-        if last_turn
-        else "('', '', '')"
-    )
     while True:
         candidates = await ch.query_all(
             f"""
@@ -1255,47 +1272,26 @@ async def _recent_live_threads(
         for part in chunks([str(r["thread_id"]) for r in candidates]):
             kept += await ch.query_all(
                 f"""
-                SELECT thread_id, countIf({recent}) AS msg_count,
-                       minIf(ts, {recent}) AS first_seen, maxIf(ts, {recent}) AS last_seen,
-                       {count} AS n, {turn} AS last_turn
+                SELECT thread_id, count() AS msg_count, min(ts) AS first_seen,
+                       max(ts) AS last_seen
                 FROM loom.conversations
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND thread_id IN {{tids:Array(String)}} AND {_live(_THREADS_BOUND)}
-                  AND {terms}
+                  AND thread_id IN {{tids:Array(String)}} AND {recent}
+                  AND {_live(_THREADS_BOUND)} AND {terms}
                 GROUP BY thread_id
-                HAVING msg_count > 0
                 """,
-                params={
-                    **params,
-                    "tids": part,
-                    "listed": THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS,
-                },
+                params={**params, "tids": part},
             )
         # Newest live turn first, ties by thread_id.
         kept.sort(key=lambda r: str(r["thread_id"]))
         kept.sort(key=lambda r: r["last_seen"], reverse=True)
-        end = offset + limit
         if len(candidates) < asked:
             break
         # A thread left out has no live turn newer than the last candidate's rows.
         if len(kept) >= end and _sorts_before(kept[end - 1], candidates[-1]):
             break
         asked *= max(_RECENT_WIDEN, math.ceil(2 * limit / max(len(kept), 1)))
-    out = []
-    for r in kept[offset:end]:
-        last_agent, last_role, last_content = r["last_turn"]
-        out.append(
-            {
-                "thread_id": r["thread_id"],
-                "msg_count": r["n"] if count_turns else r["msg_count"],
-                "first_seen": r["first_seen"],
-                "last_seen": r["last_seen"],
-                "last_agent": last_agent,
-                "last_role": last_role,
-                "last_content": last_content,
-            }
-        )
-    return out
+    return kept[offset:end]
 
 
 def _sorts_before(a: dict[str, Any], b: dict[str, Any]) -> bool:
