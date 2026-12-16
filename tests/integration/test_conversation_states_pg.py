@@ -9,7 +9,8 @@ user erasure records what it takes, deletes a released head whose tombstone land
 clears one a pending tombstone holds, the session erasure fences its jobs once its heads
 are gone, the retention walk deletes what governs nothing, the restores, a head's size, the
 reads and the SQL view that leave compacted turns out, a turn saved after its window was
-read, and an undo of an import that pages to its end."""
+read, a save refused while a tombstone's publication is pending, and an undo of an import
+that pages to its end."""
 
 from __future__ import annotations
 
@@ -31,9 +32,13 @@ from server.core.schema import mode_views
 from server.erasure.store import mutations, steps_pg
 from server.insights.app import sql_access
 from server.insights.domain.sql_surface import Scope
-from server.knowledge.api.models_conversations import ConversationUndoImportInput
+from server.knowledge.api.models_conversations import (
+    ConversationSaveMessageInput,
+    ConversationUndoImportInput,
+)
 from server.knowledge.app import (
     conversation_undo,
+    conversations,
     state_publish,
     state_restore,
     state_retention,
@@ -720,6 +725,7 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     )
     assert taken == {r[:3] for r in compacted} and pending is None
     assert await _head(org, ("t", "a", "m0")) is None  # landed, so deleted
+    await state_tombstones.replayed(org, NS, [r[:3] for r in compacted])
 
     reach = everyone(NS)
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=reach)
@@ -779,6 +785,56 @@ async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
     assert [r.msg_id for r in thread] == ["m1", "m2", "m3"]
     assert await _head(org, ("t", "a", "m1")) is None
+
+
+async def test_a_save_while_a_tombstone_publication_is_pending_is_refused(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tombstone whose send failed is in its head alone until the delivery pass lands it:
+    a save of the turn meanwhile is refused as deleted and flags no row, and once delivered
+    the turn is out of the thread and saved by nobody."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(3)],
+    )
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 1)
+    insert = loop.insert
+
+    async def refused(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ch.LateSendError("late")
+
+    monkeypatch.setattr(loop, "insert", refused)
+    async with conversation_repo.saved_message_write_lock(org, NS, "t"):
+        taken, pending = await state_tombstones.tombstone(
+            org, NS, [("t", "a", "m0", t0)], at=_now(), summary_msg_id="s1"
+        )
+    assert taken == {("t", "a", "m0")} and pending is not None
+    save = ConversationSaveMessageInput(
+        org=org,
+        namespace=NS,
+        agent="a",
+        conversation_id="t",
+        message_id="m0",
+        role="user",
+        content="turn m0",
+        user_id="u",
+    )
+    out = await conversations.handle_conversation_save_message(save)
+    assert (out.indexed, out.reason) == (False, "deleted")
+
+    monkeypatch.setattr(loop, "insert", insert)
+    await asyncio.sleep(1.2)  # the held job's lease ends
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 30)
+    await loop.run([state_publish.PUBLISHER], until=loop.budget_end())
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
+    assert [r.msg_id for r in thread] == ["m1", "m2"]
+    stored = await conversation_repo.message_state(org, NS, "a", "t", "m0", user_id="u")
+    assert stored is not None and stored.tombstoned and stored.unsaved == 1
+    assert await conversation_repo.saved_turns(org, NS, [("t", "a", "m0")]) == set()
+    out = await conversations.handle_conversation_save_message(save)
+    assert (out.indexed, out.reason) == (False, "deleted")
 
 
 async def test_an_undo_of_a_large_import_pages_to_its_end(

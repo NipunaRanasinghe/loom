@@ -106,8 +106,21 @@ def _row(
     return state_publish.head_row(head)
 
 
+async def head_tombstoned(org: str, namespace: str, key: states.Key) -> bool:
+    """Whether the head of `key` holds a tombstone. A save reads it under the lock before
+    the projection: the projection shows a tombstone only once its publication lands, and
+    the landing deletes the head only after that. A key Postgres cannot store has no head,
+    and its tombstone is in the projection before the lock is released."""
+    if pg.unstorable(key):
+        return False
+    head = (await states.read_by_keys([(org, namespace, key)])).get((org, namespace, key))
+    return head is not None and head.tombstoned_at is not None
+
+
 async def replayed(org: str, namespace: str, keys: Collection[states.Key]) -> None:
-    """PublicationPending while a publication of one of `keys`, which the request read,
-    has not landed: a replay of the write that enqueued it answers so until it does."""
-    if await states.publication_pending(org, namespace, keys):
+    """PublicationPending while a publication of one of `keys`, which the request read, has
+    not landed: a replay of the write that enqueued it answers so until it does. A key
+    Postgres cannot store has no publication job."""
+    stored = [k for k in keys if not pg.unstorable(k)]
+    if await states.publication_pending(org, namespace, stored):
         raise PublicationPending

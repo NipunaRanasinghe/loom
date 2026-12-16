@@ -226,6 +226,53 @@ async def test_save_refuses_a_turn_it_must_not_claim(
     assert store.embeddings == []
 
 
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.asyncio
+async def test_a_tombstone_still_in_its_head_refuses_the_save_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under the Postgres authority a compaction's tombstone whose publication has not
+    landed is in its head alone, and the projection still reads the turn live: the save is
+    refused as deleted before it flags a row. ClickHouse-only reads no head."""
+    from server.core import pg
+    from server.knowledge.app import conversations
+    from server.knowledge.store import pg_conversation_states as states
+
+    asked: list[Any] = []
+    head = states.Head(
+        org="o",
+        namespace="n",
+        thread_id="c-1",
+        agent="client",
+        msg_id="m-1",
+        user_id="-",
+        is_saved=False,
+        saved_at=None,
+        tombstoned_at=_TS,
+        summary_msg_id="s1",
+        released_by="",
+        released_ts=None,
+        ts=_TS,
+        version=1,
+    )
+
+    async def read_by_keys(keys: Any, **_kw: object) -> dict[Any, states.Head]:
+        asked.extend(keys)
+        return {(head.org, head.namespace, head.key): head}
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(states, "read_by_keys", read_by_keys)
+    store = _Store(monkeypatch, [_stored(), _MINE], _embedding(current=1, unsaved=1))
+    out = await conversations.handle_conversation_save_message(_save_input())
+
+    if postgres:
+        assert asked == [("o", "n", ("c-1", "client", "m-1"))]
+        assert (out.indexed, out.reason, store.marked) == (False, "deleted", [])
+    else:
+        assert asked == []
+        assert (out.indexed, out.reason) == (True, "")
+
+
 @pytest.mark.asyncio
 async def test_a_save_that_loses_the_claim_leaves_the_embedding_alone(
     monkeypatch: pytest.MonkeyPatch,
