@@ -407,7 +407,8 @@ async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg_registry.select(
             ("org", "namespace", "retention_days", "warm_days"),
-            "retention_days > 0 OR warm_days > 0 ORDER BY org, namespace",
+            "retention_days > 0 OR warm_days > 0",
+            order=("org", "namespace"),
         )
     rows: list[dict[str, Any]] = await ch.query_all(
         """

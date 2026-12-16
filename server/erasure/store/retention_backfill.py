@@ -203,8 +203,10 @@ async def _head_pair_items(
         args += [hi[0], hi[1]]
     rows = await pg_registry.select(
         ("org", "namespace", column, "retention_changed_at"),
-        f"{where} ORDER BY org, namespace LIMIT {_READ_ROWS}",
+        where,
         *args,
+        order=("org", "namespace"),
+        limit=_READ_ROWS,
     )
     return [
         Item(str(r["org"]), str(r["namespace"]), r[column], read_time(r["retention_changed_at"]))

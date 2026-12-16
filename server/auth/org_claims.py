@@ -478,13 +478,12 @@ async def _account_exists(org: str, namespace: str) -> bool:
     from server.auth import jit
     from server.core.ch import get_client, sequential_reads
 
-    with sequential_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespaces FINAL "
-                "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-                params={"org": org, "ns": namespace},
-            )
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            params={"org": org, "ns": namespace},
+        )
     return row is not None or await jit.holds_state(org, namespace)
 
 
@@ -575,7 +574,7 @@ async def _redeem(
         # again, since a reissued claim's redeem refuses a taken name (an SSO account is
         # bound instead, `_bind`). A failed account write revokes the row (`_ungrant`).
         await org_admins.grant(org, namespace)
-        await provision_account(
+        written = await provision_account(
             org=org,
             namespace=namespace,
             subject=namespace,
@@ -596,7 +595,9 @@ async def _redeem(
             "<p>Ask a platform admin to reissue the org's claim.</p>",
             503,
         )
-    return await _claimed_by(org, namespace, password=bool(password_hash))
+    page = await _claimed_by(org, namespace, password=bool(password_hash))
+    await written.landed()
+    return page
 
 
 async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: str) -> Response:

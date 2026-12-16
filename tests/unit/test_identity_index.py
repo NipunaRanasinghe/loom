@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import identity_index, jit, login, oidc, self_signup, tenancy
-from server.core import org_admins, org_names, org_registry, shielded
+from server.core import org_admins, org_names, org_registry, pg_registry, shielded
 from server.core.errors import BackendUnavailableError
 from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
@@ -237,8 +237,9 @@ def personal_jit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "example.org")  # not read here
     seen: dict[str, Any] = {"account": {}, "granted": [], "revoked": [], "removed": []}
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         seen["account"] = kw
+        return pg_registry.Written()
 
     async def resolve(email: str, **kw: Any) -> login.Identity | None:
         seen["resolved_in"] = kw.get("platform_org")
@@ -478,7 +479,7 @@ async def test_an_owners_failed_account_write_keeps_its_admin_row_for_the_next_s
     rows: dict[str, dict[str, Any]] = {}
     late: dict[str, dict[str, Any]] = {}
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         if landed:
             await record_account(**kw)
             late[kw["namespace"]] = {"active": 1, "sso": 1, "contact_email": kw["contact_email"]}

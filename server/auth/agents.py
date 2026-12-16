@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
-from server.core import pg_mirrors
+from server.core import pg_mirrors, pg_registry
 from server.core.ch import get_client
 from server.core.errors import GrantBusyError
 from server.observability import metrics
@@ -201,6 +201,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
 
     org, ns, who = m["org"], namespace(m["name"], agent), subject(m["name"], agent)
     made = False
+    written = pg_registry.Written()
     async with account_change(org, ns):
         with pg_mirrors.reading(pg_mirrors.orgs([org])):
             row = await get_client().query_one(
@@ -237,7 +238,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
                         "invalid_grant", f"trust {m['name']} has made its agents"
                     )
                 # No contact email: a sign-in by email must never resolve to an agent.
-                await provision_account(
+                written = await provision_account(
                     org=org,
                     namespace=ns,
                     subject=who,
@@ -257,6 +258,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
             actor=by or machines.subject(m["name"]),
             subject={"agent": agent},
         )
+    await written.landed()
     return ns
 
 

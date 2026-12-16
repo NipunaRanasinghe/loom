@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from server.auth import identity_index
@@ -198,6 +199,61 @@ async def _restore_payload(
     return rows, erased
 
 
+async def _write_target_row(
+    input: NamespaceRestoreInput, existing: dict[str, Any] | None, caller: str, now: datetime
+) -> pg_registry.Written:
+    """The restore's namespace row: a soft-deleted target reactivated, a missing one created
+    for `caller`; under Postgres its delivery is left for the handler to wait on last."""
+    from server.auth.authz import identity_write
+
+    ch = get_client()
+    payload = input.payload
+    if existing is not None and not bool(existing.get("active", False)):
+        written = pg_registry.Written()
+        # A reactivated account's row of the router's email-to-org index, before it.
+        async with identity_index.bounded():
+            await identity_index.account_reactivated(existing, input.org)
+            if pg.enabled():
+                # The claim cap reads account ties from this row.
+                written = await pg_registry.change(
+                    input.org,
+                    input.target_namespace,
+                    lambda held: held and {**held, "active": True},
+                    wait=False,
+                    grants=True,
+                )
+            else:
+                with identity_write(input.org):
+                    await ch.insert(
+                        "loom.namespaces", [{**existing, "active": True, "updated_at": now}]
+                    )
+        if not pg.enabled():
+            # The claim cap reads account ties from this table.
+            await grant_cache.changed(input.org)
+        return written
+    if existing is not None:
+        return pg_registry.Written()
+    created = {
+        "org": input.org,
+        "namespace": input.target_namespace,
+        "owner_email": caller,
+        "description": f"Restored from {payload.org}/{payload.source_namespace}",
+        "tags": [],
+        "active": True,
+        "conflict_threshold": None,
+        "retention_days": 0,
+        "warm_days": 0,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    if pg.enabled():
+        return await pg_registry.write([created], wait=False)
+    with identity_write(input.org):
+        await ch.insert("loom.namespaces", [created])
+    return pg_registry.Written()
+
+
 async def handle_namespace_restore(
     input: NamespaceRestoreInput,
 ) -> NamespaceRestoreOutput:
@@ -207,7 +263,6 @@ async def handle_namespace_restore(
     provenance audit row records the source snapshot_id + namespace."""
     import time as _time
 
-    from server.auth.authz import identity_write
     from server.observability import audit as _audit
 
     _registry.refuse_unwritable_name(input.target_namespace)
@@ -279,43 +334,7 @@ async def handle_namespace_restore(
         # into an existing namespace touches only the rows below, except a
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
-        if target_existing is not None and not bool(target_existing.get("active", False)):
-            # A reactivated account's row of the router's email-to-org index, before it.
-            async with identity_index.bounded():
-                await identity_index.account_reactivated(target_existing, input.org)
-                if pg.enabled():
-                    await pg_registry.change(
-                        input.org,
-                        input.target_namespace,
-                        lambda held: held and {**held, "active": True},
-                    )
-                else:
-                    with identity_write(input.org):
-                        await ch.insert(
-                            "loom.namespaces",
-                            [{**target_existing, "active": True, "updated_at": now}],
-                        )
-            await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
-        elif target_existing is None:
-            created = {
-                "org": input.org,
-                "namespace": input.target_namespace,
-                "owner_email": caller,
-                "description": f"Restored from {payload.org}/{payload.source_namespace}",
-                "tags": [],
-                "active": True,
-                "conflict_threshold": None,
-                "retention_days": 0,
-                "warm_days": 0,
-                "visibility": "private",
-                "created_at": now,
-                "updated_at": now,
-            }
-            if pg.enabled():
-                await pg_registry.write([created])
-            else:
-                with identity_write(input.org):
-                    await ch.insert("loom.namespaces", [created])
+        written = await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
@@ -384,7 +403,7 @@ async def handle_namespace_restore(
         },
         request_id=payload.snapshot_id,
     )
-
+    await written.landed()
     return NamespaceRestoreOutput(
         restored=True,
         publication_pending=pending,

@@ -5,22 +5,25 @@ statements it writes, and the per-org snapshots its notices patch by name
 
 from __future__ import annotations
 
+import contextlib
+import math
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.auth.directory import ClassificationUnavailable
-from server.core import grant_cache, pg, pg_registry, registry_snapshots
+from server.core import ch_params, grant_cache, pg, pg_mirrors, pg_registry, registry_snapshots
 from server.core.errors import ValidationError
 from server.identity.app import namespace_classification
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "schemas" / "pg_migrations" / "060_namespaces.sql"
+MIGRATION = ROOT / "schemas" / "pg_migrations" / "063_namespaces.sql"
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
@@ -103,12 +106,144 @@ def test_a_writer_row_refuses_what_postgres_or_the_mirror_cannot_hold() -> None:
     for row in (
         _row(description="a\x00b"),
         _row(title="\ud800"),
-        _row(conflict_threshold=float("nan")),
+        _row(conflict_threshold=1e39),  # finite, past a real
         _row(no_such_column=1),
         {"org": "acme"},
     ):
         with pytest.raises(ValidationError):
             pg_registry.head_values(row)
+
+
+def test_a_row_keeps_nan_and_infinities_as_both_stores_do() -> None:
+    values = pg_registry.head_values(
+        _row(conflict_threshold=float("nan"), daily_cost_cap_usd=float("inf"))
+    )
+    assert math.isnan(values["conflict_threshold"])
+    assert values["daily_cost_cap_usd"] == float("inf")
+
+
+async def test_the_copy_takes_a_row_with_a_non_finite_float() -> None:
+    class Conn:
+        def __init__(self) -> None:
+            self.inserted: list[tuple[Any, ...]] = []
+
+        async def fetchval(self, sql: str, *args: Any) -> str:
+            self.inserted.append(args)
+            return "ns"
+
+    conn = Conn()
+    source = _row(conflict_threshold=float("nan"), daily_cost_cap_usd=float("-inf"))
+    assert await pg_registry._copy_page(conn, [source]) == 1
+    (args,) = conn.inserted
+    assert math.isnan(args[2]) and args[3] == float("-inf")
+
+
+async def test_a_select_takes_its_order_and_limit_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_registry.select(("org",), "active AND org > $1", "a", order=("org",), limit=5)
+    assert seen == [
+        (
+            "SELECT org FROM loom.namespaces WHERE active AND org > $1 ORDER BY org LIMIT $2",
+            ("a", 5),
+        )
+    ]
+
+
+async def test_a_write_owes_its_rows_and_moves_the_grant_maps_in_its_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            return None
+
+    w = grant_cache.Writing(Conn(), [])
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[grant_cache.Writing]:
+        yield w
+
+    seqs = iter(range(1, 10))
+
+    async def owe(conn: Any, org: str, table: str, key: list[str]) -> int:
+        return next(seqs)
+
+    landed: list[tuple[str, list[int]]] = []
+
+    async def mirror_landed(org: str, owed: list[int]) -> None:
+        landed.append((org, list(owed)))
+
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    monkeypatch.setattr(pg_mirrors, "owe", owe)
+    monkeypatch.setattr(pg_mirrors, "landed", mirror_landed)
+    written = await pg_registry.write([_row(), _row(namespace="b")], wait=False, grants=True)
+    assert written.owed == {"acme": [1, 2]} and landed == []
+    assert [(c.kind, c.namespace) for c in w.changes] == [
+        (grant_cache.NAMESPACES, "b"),
+        (grant_cache.NAMESPACES, "ns"),
+        (grant_cache.GRANTS, ""),
+    ]
+    await written.landed()
+    assert landed == [("acme", [1, 2])]
+    await pg_registry.Written().landed()  # nothing owed: no statement
+
+
+async def test_an_account_write_leaves_its_wait_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The caller waits last, so a slow sender never stops the owner's grant.
+    from types import SimpleNamespace
+
+    from server.auth import self_signup
+
+    steps: list[Any] = []
+    owed = pg_registry.Written([], {"acme": [3]})
+
+    async def write(rows: Any, **k: Any) -> pg_registry.Written:
+        steps.append(("write", k))
+        return owed
+
+    async def grant(org: str, namespace: str, subject: str, **k: Any) -> None:
+        steps.append("grant")
+
+    monkeypatch.setattr(self_signup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(pg_registry, "write", write)
+    monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
+    written = await self_signup.provision_account(
+        org="acme", namespace="alice", subject="alice", contact_email="", ch=object(), index_role=""
+    )
+    assert written is owed and steps == [("write", {"wait": False}), "grant"]
+
+
+async def test_a_patch_binds_its_head_rows_a_form_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [("acme", f"ns-{i:05d}", "x" * 60) for i in range(3000)]
+
+    async def behind(names: list[str], params: dict[str, Any]) -> str:
+        params[pg_mirrors.PATCH_PARAM] = rows
+        params[pg_mirrors.BEHIND_PARAM] = ["acme"]
+        return " AND org NOT IN {mirror_behind:Array(String)}"
+
+    async def read(orgs: list[str]) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pg_mirrors, "behind", behind)
+    patching = pg_registry.Patching(
+        ("org", "namespace", "description"), pg_mirrors.patch("org", read)
+    )
+    params: dict[str, Any] = {}
+    sql = await patching.source(params)
+    keys = [k for k in params if k.startswith(pg_mirrors.PATCH_PARAM)]
+    assert len(keys) > 1 and pg_mirrors.PATCH_PARAM not in params
+    assert [r for k in keys for r in params[k]] == rows
+    assert all(len(format_bind_value(params[k]).encode()) <= ch_params.FIELD_BYTES for k in keys)
+    assert sql.count("arrayJoin(") == len(keys)
 
 
 def test_a_writer_row_keeps_each_time_at_its_column_precision() -> None:
@@ -219,6 +354,25 @@ async def test_a_name_heard_during_a_whole_read_stays_pending(reads: _Reads) -> 
     snapshots._whole = whole_hearing_b
     first = await snapshots.snapshot("acme")
     assert reads.some == [["b"]] and first.pending == set()
+
+
+async def test_a_name_heard_during_its_patch_read_stays_pending(reads: _Reads) -> None:
+    snapshots: registry_snapshots.OrgSnapshots[int] = registry_snapshots.OrgSnapshots(
+        reads.read_whole, reads.read_some, lambda: 600
+    )
+    await snapshots.snapshot("acme")
+    snapshots.heard("acme", "b")
+
+    async def some_hearing_b(org: str, names: list[str]) -> dict[str, int]:
+        snapshots.heard(org, "b")  # b changed again while its row was read
+        return {"b": 2}
+
+    snapshots._some = some_hearing_b
+    assert (await snapshots.snapshot("acme")).pending == {"b"}
+    snapshots._some = reads.read_some
+    reads.rows["b"] = 5
+    hit = await snapshots.snapshot("acme")
+    assert hit.rows["b"] == 5 and hit.pending == set()
 
 
 async def test_a_failed_patch_leaves_the_name_pending(reads: _Reads) -> None:

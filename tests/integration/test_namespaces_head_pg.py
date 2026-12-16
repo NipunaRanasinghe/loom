@@ -226,3 +226,24 @@ async def test_the_copy_takes_each_clickhouse_row_and_owes_the_ones_it_cleaned(
         landed = await client.query_one(sql, {"org": org, "ns": "dirty"})
     assert landed is not None
     assert (landed["owner_email"], landed["description"]) == ("", "badtext")
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_patched_read_takes_an_owing_orgs_rows_past_one_form_field(
+    dsn: str, client: CHClient
+) -> None:
+    # Bound as one parameter, these rows pass ClickHouse's 128 KiB form field limit.
+    org = unique_org("registry-patch")
+    rows = [{"org": org, "namespace": f"ns-{i:05d}", "description": "d" * 80} for i in range(2000)]
+    pg_registry.register_mirror()
+    await pg_registry.write(rows, wait=False)  # owed, never sent
+    with pg_registry.patching(("org", "namespace", "description")) as registry:
+        params: dict[str, object] = {"org": org}
+        source = await registry.source(params)
+        got = await client.query_one(
+            f"SELECT count() AS n, countIf(description != '') AS described FROM {source} "
+            "WHERE org = {org:String}",
+            params,
+        )
+    assert sum(1 for k in params if k.startswith(pg_mirrors.PATCH_PARAM)) > 1
+    assert got is not None and (got["n"], got["described"]) == (2000, 2000)

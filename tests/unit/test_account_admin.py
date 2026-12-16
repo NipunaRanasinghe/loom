@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines, revocation
+from server.core import pg_registry
 from server.core.errors import GrantBusyError
 from server.identity.app import account_admin
 from server.identity.store import namespaces
@@ -693,8 +694,9 @@ def agent_rows(monkeypatch) -> dict[str, Any]:
         async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
             return {"n": state["live"]} if "count()" in sql else None
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         state["made"].append(kw["namespace"])
+        return pg_registry.Written()
 
     async def in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
         return False

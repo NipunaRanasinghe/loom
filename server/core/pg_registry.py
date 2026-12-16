@@ -3,12 +3,13 @@ and its ClickHouse table of the same name a security mirror (`server.core.pg_mir
 only the table's sender writes (docs/architecture/storage-layout.md, "Mirrors").
 
 Every write is one transaction: the head row, versioned under its row lock on the Postgres
-clock (`updated_at`, whole seconds, a second past the row it replaces), its mirror delivery
-and, but for an autoregistration, the org's `namespaces` generation, which names the
-namespace so the registry caches of every process drop that row alone. A writer answers
-once the sender landed its row (`write`, `change`), so the SQL surface, which reads the
-mirror outside Loom's barrier, sees it as on main. A row is written whole, as an insert
-replaces it in ClickHouse: a column it leaves out takes the table's default.
+clock (`updated_at`, whole seconds, a second past the row it replaces), its mirror delivery,
+but for an autoregistration the org's `namespaces` generation, which names the namespace so
+the registry caches of every process drop that row alone, and, for a row the claim cap reads
+account ties from (`grants`), the org's grants generation and policy. A writer answers once
+the sender landed its row (`Written.landed`), as its last step, so the SQL surface, which
+reads the mirror outside Loom's barrier, sees it as on main. A row is written whole, as an
+insert replaces it in ClickHouse: a column it leaves out takes the table's default.
 
 ClickHouse-only deployments never import this module's statements: each caller branches
 on `pg.enabled()`.
@@ -20,10 +21,11 @@ import contextlib
 import logging
 import math
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import grant_cache, mode_steps, pg, pg_generations, pg_mirrors
+from server.core import ch_params, grant_cache, mode_steps, pg, pg_generations, pg_mirrors
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.numbers import FLOAT32_MAX
@@ -86,6 +88,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("review_policy", "LowCardinality(String)"),
     ("conversation_logging_set_at", "UInt64"),
     ("user_corrections", "Nullable(Bool)"),
+    ("link_suggestions", "Nullable(Bool)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -142,8 +145,8 @@ def _time(column: str, value: Any) -> datetime:
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A registry row as a writer builds it for ClickHouse, as the head's values: times
     aware UTC at their column's precision. A column the table lacks, text Postgres cannot
-    store or a number its mirror column cannot hold is refused (ValidationError), before
-    anything is written."""
+    store or a number its columns cannot hold is refused (ValidationError), before anything
+    is written. NaN and infinities pass: both stores hold them."""
     out: dict[str, Any] = {}
     for column, value in row.items():
         if column not in TYPES:
@@ -164,10 +167,8 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
                 raise ValidationError(f"{column} must be between {low} and {high}")
         elif kind == "float" and value is not None:
             value = float(value)
-            if not math.isfinite(value) or (
-                "Float32" in TYPES[column] and abs(value) > FLOAT32_MAX
-            ):
-                raise ValidationError(f"{column} is not a finite number its column holds")
+            if "Float32" in TYPES[column] and math.isfinite(value) and abs(value) > FLOAT32_MAX:
+                raise ValidationError(f"{column} is past what a 32-bit float holds")
         elif kind == "bool" and value is not None:
             value = bool(value)
         elif kind == "text":
@@ -226,14 +227,24 @@ async def exists(org: str, namespace: str) -> bool:
     )
 
 
-async def select(columns: Sequence[str], where: str, *args: Any) -> list[dict[str, Any]]:
-    """`columns` of the head rows matching `where` (a predicate on the head's columns,
-    its arguments `$1`...), as a mirror read returns them."""
+async def select(
+    columns: Sequence[str],
+    where: str,
+    *args: Any,
+    order: Sequence[str] = (),
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """`columns` of the head rows matching `where` (a predicate on the head's columns, its
+    arguments `$1`...), sorted by the columns `order` names and at most `limit` of them, as
+    a mirror read returns them."""
     names = ", ".join(_column(c) for c in columns)
-    return [
-        as_row(r)
-        for r in await pg.fetch(f"SELECT {names} FROM loom.namespaces WHERE {where}", *args)
-    ]
+    sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
+    if order:
+        sql += " ORDER BY " + ", ".join(_column(c) for c in order)
+    if limit is not None:
+        args = (*args, limit)
+        sql += f" LIMIT ${len(args)}"
+    return [as_row(r) for r in await pg.fetch(sql, *args)]
 
 
 async def walk(
@@ -302,9 +313,28 @@ def _upsert_sql(columns: Sequence[str], *, versioned: bool) -> str:
     )
 
 
-async def put(w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
+@dataclass(frozen=True, slots=True)
+class Written:
+    """What a registry write wrote: its rows, and the deliveries they owe, their seqs by
+    org. Under ClickHouse-only, or for a write of nothing, both are empty."""
+
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    owed: dict[str, list[int]] = field(default_factory=dict)
+
+    async def landed(self) -> None:
+        """Return once the sender landed every delivery (503 PUBLICATION_PENDING,
+        `committed: true`, past `pg_mirror_wait_s`). A writer with steps after its write
+        calls it last, after them: the error tells its caller not to repeat the call."""
+        for org, seqs in self.owed.items():
+            await pg_mirrors.landed(org, seqs)
+
+
+async def put(
+    w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]], *, grants: bool = False
+) -> dict[str, list[int]]:
     """Write `rows` whole in the `writing` transaction `w`, in key order (the lock order),
-    each owing its mirror delivery and recording its change; the deliveries' seqs by org."""
+    each owing its mirror delivery and recording its change, and with `grants` a change of
+    every grant map of each org written; the deliveries' seqs by org."""
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     owed: dict[str, list[int]] = {}
     for head in heads:
@@ -314,54 +344,60 @@ async def put(w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]]) -> dict
         org, namespace = head["org"], head["namespace"]
         owed.setdefault(org, []).append(await pg_mirrors.owe(w.conn, org, TABLE, [namespace]))
         w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
+    if grants:
+        for org in owed:
+            w.changing(org)
     return owed
 
 
-async def landed(owed: Mapping[str, Sequence[int]]) -> None:
-    """Return once the sender landed these deliveries (503 PUBLICATION_PENDING,
-    `committed: true`, past `pg_mirror_wait_s`)."""
-    for org, seqs in owed.items():
-        await pg_mirrors.landed(org, seqs)
-
-
-async def write(rows: Sequence[Mapping[str, Any]], *, wait: bool = True) -> None:
-    """Write registry rows whole, in one transaction, and answer once the sender landed
-    them (`wait`)."""
+async def write(
+    rows: Sequence[Mapping[str, Any]], *, wait: bool = True, grants: bool = False
+) -> Written:
+    """Write registry rows whole, in one transaction, and with `wait` answer once the sender
+    landed them. `grants`: the claim cap reads account ties from these rows, so the org's
+    grant maps and policy move in the same transaction, where ClickHouse-only calls
+    `grant_cache.changed` after its insert."""
     if not rows:
-        return
+        return Written()
     async with grant_cache.writing() as w:
-        owed = await put(w, rows)
+        owed = await put(w, rows, grants=grants)
+    written = Written([dict(r) for r in rows], owed)
     if wait:
-        await landed(owed)
+        await written.landed()
+    return written
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
 
 
 async def change(
-    org: str, namespace: str, edit: Change, *, wait: bool = True
-) -> dict[str, Any] | None:
-    """Read (org, namespace)'s head row under its lock, write the whole row `edit(row)`
-    returns (the row as read, None for none; nothing when it returns None) and answer once
-    the sender landed it; the row written, or None."""
-    written = await change_all(org, [namespace], edit, wait=wait)
-    return written[0] if written else None
+    org: str, namespace: str, edit: Change, *, wait: bool = True, grants: bool = False
+) -> Written:
+    """Read (org, namespace)'s head row under its lock and write the whole row `edit(row)`
+    returns (the row as read, None for none; nothing when it returns None), as `write`."""
+    return await change_all(org, [namespace], edit, wait=wait, grants=grants)
 
 
 async def change_all(
-    org: str, namespaces: Sequence[str], edit: Change, *, wait: bool = True
-) -> list[dict[str, Any]]:
+    org: str,
+    namespaces: Sequence[str],
+    edit: Change,
+    *,
+    wait: bool = True,
+    grants: bool = False,
+) -> Written:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order; the rows written."""
+    key order."""
     async with grant_cache.writing() as w:
-        written = []
+        rows = []
         for namespace in sorted(set(namespaces)):
             new = edit(await fetch(w.conn, org, namespace, lock=True))
             if new is not None:
-                written.append(new)
-        owed = await put(w, written)
+                rows.append(new)
+        owed = await put(w, rows, grants=grants)
+    written = Written(rows, owed)
     if wait:
-        await landed(owed)
+        await written.landed()
     return written
 
 
@@ -433,21 +469,26 @@ class Patching:
     async def source(self, params: dict[str, Any], unpatched: str = "loom.namespaces FINAL") -> str:
         """`unpatched`, the statement's own read of the table, under ClickHouse-only and
         under Postgres while no org owes a delivery; else the mirror's `columns` with the
-        owing orgs left out (bound in `params`) and those orgs' head rows
-        (`pg_mirrors.PATCH_PARAM`) unioned in."""
+        owing orgs left out (bound in `params`) and those orgs' head rows unioned in, bound
+        as `pg_mirrors.PATCH_PARAM` and a number, as many parameters as they fill."""
         if self.scope is None:
             return unpatched
         term = await pg_mirrors.behind([TABLE], params)
+        rows = params.pop(pg_mirrors.PATCH_PARAM, [])
         if not term:
             return unpatched
         names = ", ".join(self.columns)
         types = ", ".join(TYPES[c] for c in self.columns)
         picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(self.columns, 1))
-        return (
-            f"(SELECT {names} FROM loom.namespaces FINAL WHERE 1{term} UNION ALL "
-            f"SELECT {picks} FROM (SELECT arrayJoin("
-            f"{{{pg_mirrors.PATCH_PARAM}:Array(Tuple({types}))}}) AS p))"
-        )
+        parts = [f"SELECT {names} FROM loom.namespaces FINAL WHERE 1{term}"]
+        # A parameter per form field's worth: ClickHouse refuses a field past 128 KiB.
+        for n, some in enumerate(ch_params.chunks(rows)):
+            key = f"{pg_mirrors.PATCH_PARAM}{n}"
+            params[key] = some
+            parts.append(
+                f"SELECT {picks} FROM (SELECT arrayJoin({{{key}:Array(Tuple({types}))}}) AS p)"
+            )
+        return "(" + " UNION ALL ".join(parts) + ")"
 
 
 @contextlib.contextmanager

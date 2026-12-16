@@ -111,14 +111,14 @@ async def collections_created_by(
     ch = ch or _default_client()
     if pg.enabled():
         # The directory is a Postgres head; the tree is still ClickHouse's.
-        params = {"org": org, "p": "user:" + user_id}
+        principal = "user:" + user_id
         tree = await ch.query_all(
             "SELECT namespace FROM loom.collections FINAL WHERE org = {org:String}"
             " AND owner = {p:String}",
-            params=params,
+            params={"org": org, "p": principal},
         )
         directory = await pg_registry.select(
-            ["namespace"], "org = $1 AND kind = 'collection' AND owner_email = $2", *params.values()
+            ["namespace"], "org = $1 AND kind = 'collection' AND owner_email = $2", org, principal
         )
         return sorted({str(r["namespace"]) for r in [*tree, *directory]})
     rows = await ch.query_all(

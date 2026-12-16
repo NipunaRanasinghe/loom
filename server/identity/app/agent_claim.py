@@ -269,8 +269,9 @@ async def _proven(namespace: str, code: str) -> tuple[str, str] | None:
     if pg.enabled():
         named = await pg_registry.select(
             ("org", "namespace", "password_hash", "owner_email", "contact_email", "tags"),
-            "namespace = $1 AND active ORDER BY org",
+            "namespace = $1 AND active",
             namespace,
+            order=("org",),
         )
         rows = [r for r in named if is_unclaimed(r)]
     else:

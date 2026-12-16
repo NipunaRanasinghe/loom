@@ -392,13 +392,12 @@ async def on_hold_by_source(
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The namespace's own `retention_days`, 0 with no directory row. Read here: a
     knowledge module may not import the identity store."""
-    with sequential_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            got = await _ch(ch).query_one(
-                "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
-                "AND namespace = {ns:String} LIMIT 1",
-                params={"org": org, "ns": namespace},
-            )
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        got = await _ch(ch).query_one(
+            "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} LIMIT 1",
+            params={"org": org, "ns": namespace},
+        )
     return int(got["retention_days"] or 0) if got else 0
 
 

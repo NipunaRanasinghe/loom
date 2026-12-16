@@ -16,7 +16,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth.oauth_store import ClickHouseStore
 from server.auth.personal_namespace import PersonalNamespaceBusy, ensure_personal_namespace
-from server.core import idempotency, leases, request_tail
+from server.core import idempotency, leases, pg_registry, request_tail
 from tests.unit.cross_replica_fake import FakeCluster, in_request, install
 
 
@@ -214,8 +214,9 @@ def test_a_personal_provision_slower_than_its_claim_allows_publishes_nothing(
     async def _slow_owner(*_a: Any, **_k: Any) -> None:
         await asyncio.sleep(5)
 
-    async def _provision(**kw: Any) -> None:
+    async def _provision(**kw: Any) -> pg_registry.Written:
         written.append(kw["namespace"])
+        return pg_registry.Written()
 
     monkeypatch.setattr(pn, "namespace_owner", _slow_owner)
     monkeypatch.setattr(ss, "provision_account", _provision)

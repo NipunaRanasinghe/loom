@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS loom.namespaces (
     conversation_logging_set_at bigint NOT NULL DEFAULT 0
         CHECK (conversation_logging_set_at >= 0),
     user_corrections boolean,
+    link_suggestions boolean,
     PRIMARY KEY (org, namespace)
 ) WITH (fillfactor = 90);
 -- Reads by name across orgs (an agent's claim, the instance commands' address maps) and a

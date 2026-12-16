@@ -145,17 +145,16 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     from server.core.ch import get_client, own_write_reads
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    with own_write_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                f"""
-                SELECT 1 AS held FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND namespace != {{ns:String}} AND active = 1
-                  AND contact_email = {{email:String}} AND {VERIFIED_EMAIL_SQL}
-                LIMIT 1
-                """,
-                params={"org": org, "ns": namespace, "email": email},
-            )
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            f"""
+            SELECT 1 AS held FROM loom.namespaces FINAL
+            WHERE org = {{org:String}} AND namespace != {{ns:String}} AND active = 1
+              AND contact_email = {{email:String}} AND {VERIFIED_EMAIL_SQL}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace, "email": email},
+        )
     return row is not None
 
 
@@ -313,9 +312,10 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
+        written = pg_registry.Written()
         if pg.enabled():
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "contact_email": email}
+            written = await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "contact_email": email}, wait=False
             )
         else:
             # Insert-as-replace carrying every other column forward.
@@ -341,6 +341,7 @@ async def link_account(
             "elsewhere": bool(plan["elsewhere"]),
         },
     )
+    await written.landed()
     return was, carried, bool(plan["elsewhere"])
 
 

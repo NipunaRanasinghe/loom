@@ -43,17 +43,16 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     that landed (a concurrent first sign-in may have just written it)."""
     from server.core.ch import own_write_reads
 
-    with own_write_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                """
-                SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
-                FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                LIMIT 1
-                """,
-                params={"org": org, "ns": namespace},
-            )
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            """
+            SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     return None if row is None else dict(row)
 
 
@@ -63,17 +62,16 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     write that landed."""
     from server.core.ch import own_write_reads
 
-    with own_write_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await get_client().query_all(
-                """
-                SELECT namespace, toString(owner_email) AS owner, active, tags,
-                       password_hash = '' AS sso
-                FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND contact_email = {ident:String}
-                """,
-                params={"org": org, "ident": ident},
-            )
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await get_client().query_all(
+            """
+            SELECT namespace, toString(owner_email) AS owner, active, tags,
+                   password_hash = '' AS sso
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND contact_email = {ident:String}
+            """,
+            params={"org": org, "ident": ident},
+        )
     return [dict(r) for r in rows]
 
 
@@ -290,7 +288,7 @@ async def _provision_jit(
         # the account may land after the error: the next sign-in finds that account or makes
         # it under the same name and row (`free_name`).
         await org_admins.grant(org, name)
-    await provision_account(
+    written = await provision_account(
         org=org,
         namespace=name,
         subject=name,
@@ -309,7 +307,9 @@ async def _provision_jit(
     )
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
-    return await _resolve_as_written(ident, connection_org, platform_org)
+    identity = await _resolve_as_written(ident, connection_org, platform_org)
+    await written.landed()
+    return identity
 
 
 async def _admission(org: str, ident: str, hd: str) -> str:

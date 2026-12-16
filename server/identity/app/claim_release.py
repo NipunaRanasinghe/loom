@@ -142,21 +142,22 @@ async def release_claim(
         raise
     if released is None:
         return None
-    out, cutoff, email = released
+    out, cutoff, email, written = released
     # Outside the claim: the router call is no part of the account's change.
     await identity_index.account_gone(email, org)
     if cutoff is not None:
         # Waited out like a bot replace or disable, so an exchange right after
         # is not refused as revoked; outside the claim, which is not held for it.
         await revocation.wait_out(cutoff)
+    await written.landed()
     return out
 
 
 async def _release(
     org: str, namespace: str, reason: str, actor_subject: str, ch: CHClient, rewritten: list[bool]
-) -> tuple[ClaimReleaseOutput, datetime | None, str] | None:
-    """The release under the account's claim: its answer, its bots' cutoff and the contact
-    email it cleared."""
+) -> tuple[ClaimReleaseOutput, datetime | None, str, pg_registry.Written] | None:
+    """The release under the account's claim: its answer, its bots' cutoff, the contact
+    email it cleared and its registry write, which the caller waits on last."""
     # SELECT * so the release row mirrors EVERY column forward: loom.namespaces is
     # ReplacingMergeTree(updated_at), and an omitted column would reset to its schema
     # default under FINAL (a restricted namespace would read back as standard).
@@ -230,8 +231,12 @@ async def _release(
         return row
 
     rewritten.append(True)
+    written = pg_registry.Written()
     if pg.enabled():
-        await pg_registry.change(org, namespace, lambda held: held and released(held))
+        # The claim cap reads which accounts tie a person's spellings from this row.
+        written = await pg_registry.change(
+            org, namespace, lambda held: held and released(held), wait=False, grants=True
+        )
     else:
         with identity_write(org):
             await ch.insert("loom.namespaces", [released(existing)])
@@ -245,8 +250,9 @@ async def _release(
         )
     await sso_links.forget_account(org, namespace, actor_subject, ch=ch)
     await machines.forget_namespace(org, namespace, actor_subject, ch=ch)
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(org)
     aliases.invalidate(org, [previous_owner, str(existing.get("contact_email") or "")])
 
     log.info(
@@ -263,7 +269,7 @@ async def _release(
         previous_owner=previous_owner,
         grants_revoked=grants_count,
     )
-    return out, cutoff, str(existing.get("contact_email") or "")
+    return out, cutoff, str(existing.get("contact_email") or ""), written
 
 
 def _agent_owner(row: dict[str, Any]) -> str:

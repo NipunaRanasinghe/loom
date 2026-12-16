@@ -119,8 +119,9 @@ def _land_run(monkeypatch: pytest.MonkeyPatch, held: dict[str, Any] | None = Non
     async def insert(table: str, rows: list[Any], **_: Any) -> None:
         written.extend(rows)
 
-    async def write(rows: list[Any], *, wait: bool = True) -> None:  # the registry's head
+    async def write(rows: list[Any], **_: Any) -> pg_registry.Written:  # the registry's head
         written.extend(rows)
+        return pg_registry.Written()
 
     def count(d: NsDecision, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n

@@ -67,7 +67,7 @@ async def provision_account(
     tags: list[str] | None = None,
     ch: Any = None,
     index_role: str = "member",
-) -> None:
+) -> pg_registry.Written:
     """Create a loom.namespaces row + the owner's admin self-grant.
 
     Shared by self-signup (password), OIDC JIT provisioning (no password),
@@ -76,7 +76,8 @@ async def provision_account(
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
     the server's client. An account with a contact email gets its row in the router's
     email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
-    for an org's first owner, '' for a caller that posted it already.
+    for an org's first owner, '' for a caller that posted it already. Returns the registry
+    write, which the caller waits on (`landed`) as its last step.
     """
     from server.auth import identity_index
     from server.auth.authz import identity_write
@@ -106,12 +107,14 @@ async def provision_account(
             "created_at": now,
             "updated_at": now,
         }
+        written = pg_registry.Written()
         if pg.enabled():
-            await pg_registry.write([row])
+            written = await pg_registry.write([row], wait=False)
         else:
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
     await insert_owner_grant(org, namespace, subject, ch=ch)
+    return written
 
 
 async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any = None) -> None:
@@ -297,7 +300,7 @@ async def _claim_checked(
         ttl_seconds=ttl_seconds,
         is_service_account=False,
     )
-    await provision_account(
+    written = await provision_account(
         org=org,
         namespace=namespace,
         subject=subject,
@@ -311,6 +314,7 @@ async def _claim_checked(
         seconds=ttl_seconds
     )
 
+    await written.landed()
     return SelfSignupOutput(
         token=token,
         namespace=namespace,
@@ -716,7 +720,7 @@ async def _provision_agent(
         ttl_seconds=ttl_seconds,
         is_service_account=True,
     )
-    await provision_account(
+    written = await provision_account(
         org=org,
         namespace=namespace,
         subject=namespace,
@@ -766,6 +770,7 @@ async def _provision_agent(
                 }
             ],
         )
+    await written.landed()
     return AgentSignupOutput(
         token=token,
         namespace=namespace,

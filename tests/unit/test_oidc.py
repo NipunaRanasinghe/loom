@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
-from server.core import org_admins  # noqa: E402
+from server.core import org_admins, pg_registry  # noqa: E402
 from server.core.secrets_at_rest import unseal  # noqa: E402
 from server.settings import settings  # noqa: E402
 
@@ -371,8 +371,9 @@ async def test_jit_provisions_when_enabled(monkeypatch) -> None:
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "")  # any domain
     calls: dict[str, Any] = {}
 
-    async def fake_provision(**kw: Any) -> None:
+    async def fake_provision(**kw: Any) -> pg_registry.Written:
         calls.update(kw)
+        return pg_registry.Written()
 
     async def fake_resolve(email: str, **kw: Any) -> login.Identity:
         return ("u-bob-xxxx", "acme", ["u-bob-xxxx"], ["writer"])
@@ -406,8 +407,9 @@ def _jit_on(monkeypatch, *, real_holds_state: bool = False) -> dict[str, Any]:
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
     provisioned: dict[str, Any] = {}
 
-    async def fake_provision(**kw: Any) -> None:
+    async def fake_provision(**kw: Any) -> pg_registry.Written:
         provisioned.update(kw)
+        return pg_registry.Written()
 
     async def fake_resolve(email: str, **kw: Any) -> login.Identity:
         return ("someone", "acme", ["someone"], ["admin"])
@@ -719,7 +721,7 @@ async def test_two_first_sign_ins_in_one_process_make_one_account(monkeypatch) -
     async def accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return [{**r, "namespace": ns, "owner": ns, "tags": []} for ns, r in written.items()]
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         await asyncio.sleep(0.01)  # the insert takes a moment
         made.append(kw["namespace"])
         written[kw["namespace"]] = {
@@ -727,6 +729,7 @@ async def test_two_first_sign_ins_in_one_process_make_one_account(monkeypatch) -
             "sso": True,
             "contact_email": kw["contact_email"],
         }
+        return pg_registry.Written()
 
     monkeypatch.setattr(jit, "registry_row", registry_row)
     monkeypatch.setattr(jit, "accounts_naming", accounts)
@@ -778,8 +781,9 @@ async def test_jit_rejects_disallowed_domain(monkeypatch) -> None:
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "acme.com")
     called = {"n": 0}
 
-    async def fake_provision(**kw: Any) -> None:
+    async def fake_provision(**kw: Any) -> pg_registry.Written:
         called["n"] += 1
+        return pg_registry.Written()
 
     monkeypatch.setattr(self_signup, "provision_account", fake_provision)
     assert await jit.jit_provision_for_email("eve@evil.com") is None

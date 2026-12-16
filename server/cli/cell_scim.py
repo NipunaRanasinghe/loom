@@ -173,10 +173,11 @@ async def _head_accounts_page(params: dict[str, Any], deadline: float) -> dict[s
     async with asyncio.timeout(min(left, scim_people._decision_seconds())):
         rows = await pg_registry.select(
             ("org", "namespace", "owner_email", "created_at"),
-            "active AND (org, namespace) > ($1, $2) ORDER BY org, namespace LIMIT $3",
+            "active AND (org, namespace) > ($1, $2)",
             params["after0"],
             params["after1"],
-            _PAGE,
+            order=("org", "namespace"),
+            limit=_PAGE,
         )
     limit = int(params["bytes"])
     identities, total = [], 0

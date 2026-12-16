@@ -283,12 +283,12 @@ How a change reaches the caches:
   the registry caches' hooks instead, and one that skips a generation drops the org's
   registry snapshots whole;
 - a whole-org registry snapshot (`server/core/registry_snapshots.py`) marks a named
-  namespace pending and reads that row alone at its next use; a whole read under way keeps
-  the name pending in its result, and a move that names nothing drops the snapshot. While
-  the process's session is verified and fresh, `kind_map`'s snapshot lives up to
-  `jwt_revocation_max_stale_seconds` less a jitter of up to a tenth, else 30 s. A bench
-  namespace's autoregistration bumps nothing and sends a name-only notice
-  (`namespaces:0:org:ns`), which reaches the hooks and moves no mark;
+  namespace pending and reads that row alone at its next use; a read under way, whole or
+  of pending names, keeps the name pending in its result, and a move that names nothing
+  drops the snapshot. While the process's session is verified and fresh, `kind_map`'s
+  snapshot lives up to `jwt_revocation_max_stale_seconds` less a jitter of up to a tenth,
+  else 30 s. A bench namespace's autoregistration bumps nothing and sends a name-only
+  notice (`namespaces:0:org:ns`), which reaches the hooks and moves no mark;
 - the restricted list (`namespace_classification.restricted_set`) reads the head's
   restricted or closed rows of the org (`namespaces_restricted`), kept 30 s and patched by
   name. A failed read serves the last snapshot only for a namespace no notice named since,
@@ -623,6 +623,13 @@ replay answers the same until they land:
   out;
 - a write that is a synchronous mutation today, so that the next read sees it (a
   compaction tombstone, a save and an unsave), on its projection rows.
+
+A call that writes the registry and then has more to do (a release ending its bots'
+tokens, a sign-up writing its owner's grant, a register's audit row) does it all before it
+waits (`pg_registry.Written.landed`), so a 503 that says not to repeat the call never
+leaves one of its steps undone. Where ClickHouse-only moves the claim cap's grant maps
+after a registry insert, the Postgres write bumps them and the org's policy in the head
+row's transaction.
 
 A rebuild swaps in a complete table and never empties the live one. Every projection of
 a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edges`,

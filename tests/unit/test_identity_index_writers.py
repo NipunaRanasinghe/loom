@@ -23,7 +23,7 @@ WRITERS = {
     "server/identity/app/claim_release.py:_release": "posts",  # release_claim, after
     "server/identity/app/namespace.py:delete_namespace": "posts",
     "server/identity/app/namespace.py:_write_registered": "posts",  # an active flip
-    "server/identity/app/namespace_snapshot.py:handle_namespace_restore": "posts",
+    "server/identity/app/namespace_snapshot.py:_write_target_row": "posts",
     "server/cli/instance_import.py:_insert_admitted": "reindex",
     "server/cli/instance_import.py:_narrow": "reindex",
     "server/cli/instance_import.py:_links": "reindex",

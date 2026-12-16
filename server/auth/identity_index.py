@@ -144,14 +144,13 @@ async def named(org: str, email: str) -> bool:
     (`hashing.index_email`), read past every write that landed."""
     from server.core.ch import get_client, own_write_reads
 
-    with own_write_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
-                "AND active = 1 LIMIT 1",
-                params={"org": org, "email": index_email(email)},
-            )
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
+            "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
+            "AND active = 1 LIMIT 1",
+            params={"org": org, "email": index_email(email)},
+        )
     return row is not None
 
 

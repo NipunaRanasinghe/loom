@@ -135,7 +135,7 @@ async def ensure_default_namespace_cached() -> None:
             # active=false row): (re)provision. The insert is a new RMT
             # version, so reactivation is the same write as creation.
             if existing is None or not existing.get("active"):
-                await provision_account(
+                written = await provision_account(
                     org=org,
                     namespace=namespace,
                     subject=_SINGLE_USER_SUBJECT,
@@ -149,6 +149,7 @@ async def ensure_default_namespace_cached() -> None:
                     namespace,
                     " (reactivated)" if existing is not None else "",
                 )
+                await written.landed()
             # The bootstrap contract ends here: cache success BEFORE the
             # diagnostic scan so a scan failure can't put every subsequent
             # request into a probe-retry storm with a misleading traceback.

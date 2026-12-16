@@ -325,14 +325,13 @@ async def meter_totals(org: str) -> dict[str, dict[str, int]]:
 
 async def org_namespaces(org: str) -> list[str]:
     """The namespaces `org` holds rows in: registered, or holding memory or documents."""
-    with sequential_reads():
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await get_client().query_all(
-                "SELECT DISTINCT namespace FROM ("
-                "SELECT namespace FROM loom.namespaces WHERE org = {org:String} "
-                "UNION ALL SELECT namespace FROM loom.memory WHERE org = {org:String} "
-                "UNION ALL SELECT namespace FROM loom.documents WHERE org = {org:String}) "
-                "ORDER BY namespace",
-                params={"org": org},
-            )
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await get_client().query_all(
+            "SELECT DISTINCT namespace FROM ("
+            "SELECT namespace FROM loom.namespaces WHERE org = {org:String} "
+            "UNION ALL SELECT namespace FROM loom.memory WHERE org = {org:String} "
+            "UNION ALL SELECT namespace FROM loom.documents WHERE org = {org:String}) "
+            "ORDER BY namespace",
+            params={"org": org},
+        )
     return [str(r["namespace"]) for r in rows]

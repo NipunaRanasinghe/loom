@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from server.auth import agents, attempts, issuer_keys, machines, oauth, revocation
-from server.core import grant_cache
+from server.core import grant_cache, pg_registry
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -537,8 +537,9 @@ def test_a_trust_changed_mid_exchange_makes_no_agent_namespace(
         async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
             return {"n": 0} if "count()" in sql else None
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         made.append(kw["namespace"])
+        return pg_registry.Written()
 
     async def in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
         return False

@@ -163,11 +163,13 @@ async def set_password(request: Request) -> Response:
         # last the spend, so a failed write leaves the link to retry.
         await sso_links.link(email, accounts, "password-link")
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        written = pg_registry.Written()
         if pg.enabled():
-            await pg_registry.change_all(
+            written = await pg_registry.change_all(
                 org,
                 [ns for _, ns in accounts],
                 lambda held: held and {**held, "password_hash": password_hash},
+                wait=False,
             )
         else:
             # Insert-as-replace carrying every other column forward.
@@ -191,6 +193,7 @@ async def set_password(request: Request) -> Response:
             subject={"namespaces": [ns for _, ns in accounts], "link_by": held.get("by", "")},
         )
         await oauth.store.take_pending(token_id(code))
+    await written.landed()
     return oauth.html_page(
         "Set your Loom password",
         f"<h2>Password set</h2><p>Sign in as <b>{html.escape(email)}</b>.</p>",

@@ -405,3 +405,52 @@ def test_a_release_failing_before_its_row_is_rewritten_warns_of_nothing(
     with caplog.at_level("WARNING"), pytest.raises(RuntimeError):
         asyncio.run(_release(ch))
     assert "loom.namespaces" not in ch.inserts and "claim_release" not in caplog.text
+
+
+def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sender slower than the wait answers 503 PUBLICATION_PENDING, which tells the caller
+    # not to repeat the call: the bots' cutoffs and the forgotten links ran first.
+    from types import SimpleNamespace
+
+    from server.auth import machines, sso_links
+    from server.core import pg_lease, pg_mirrors, pg_registry
+
+    steps: list[Any] = []
+
+    async def change(org: str, namespace: str, edit: Any, **k: Any) -> pg_registry.Written:
+        steps.append(("change", k))
+        return pg_registry.Written([edit(dict(_ROW))], {org: [7]})
+
+    async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
+        return ["triage"]
+
+    async def end_tokens(subject: str, **k: Any) -> datetime:
+        steps.append(("end_tokens", subject))
+        return datetime.now(UTC)
+
+    async def forget(org: str, namespace: str, by: str, *, ch: Any = None) -> list[str]:
+        steps.append("forget")
+        return []
+
+    async def landed(org: str, seqs: list[int]) -> None:
+        steps.append(("landed", org, seqs))
+        raise pg_lease.PublicationPending()
+
+    monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(pg_registry, "change", change)
+    monkeypatch.setattr(machines, "naming", naming)
+    monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(sso_links, "forget_account", forget)
+    monkeypatch.setattr(machines, "forget_namespace", forget)
+    monkeypatch.setattr(pg_mirrors, "landed", landed)
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(_release(_CH(_ROW)))
+    assert steps == [
+        ("change", {"wait": False, "grants": True}),
+        ("end_tokens", machines.subject("triage")),
+        "forget",
+        "forget",
+        ("landed", "acme", [7]),
+    ]

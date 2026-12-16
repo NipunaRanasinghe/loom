@@ -18,7 +18,7 @@ import pytest
 
 from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo
-from server.core import cell, cell_router, errors
+from server.core import cell, cell_router, errors, pg_registry
 from server.operations.base import Role
 from server.settings import settings
 
@@ -1845,8 +1845,9 @@ def test_the_gate_provisions_a_personal_namespace_only_in_a_held_org(
     async def _nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def _provision(*, org: str, **_k: Any) -> None:
+    async def _provision(*, org: str, **_k: Any) -> pg_registry.Written:
         provisioned.append(org)
+        return pg_registry.Written()
 
     async def _is_held(org: str) -> bool:
         return org in held
@@ -2576,8 +2577,9 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
     async def _free(*_a: Any, **_k: Any) -> tuple[Any, str]:
         return jit.Name.FREE, "alice"
 
-    async def _provision(**kw: Any) -> None:
+    async def _provision(**kw: Any) -> pg_registry.Written:
         written.append(kw["org"])
+        return pg_registry.Written()
 
     monkeypatch.setattr(jit, "accounts_naming", _none)
     monkeypatch.setattr(jit, "free_name", _free)

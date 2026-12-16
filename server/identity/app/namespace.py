@@ -742,14 +742,13 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
 
 async def _write_registered(
     ch: CHClient, org: str, row: dict[str, Any], *, rule_changed: bool
-) -> None:
-    """Write a registered row. Under Postgres the call answers once the sender landed it
-    in the mirror."""
+) -> pg_registry.Written:
+    """Write a registered row. Under Postgres its delivery is left for the handler to wait
+    on last, and the claim cap's account ties move with it."""
     from server.auth.authz import identity_write
 
     if pg.enabled():
-        await pg_registry.write([row])
-        return
+        return await pg_registry.write([row], wait=False, grants=True)
     with identity_write(org):
         # A changed rule is in the table before the call answers: the next write, through
         # any replica, reads it.
@@ -758,6 +757,7 @@ async def _write_registered(
             [row],
             settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
         )
+    return pg_registry.Written()
 
 
 async def handle_namespace_register(
@@ -831,7 +831,7 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            await _write_registered(ch, input.org, row, rule_changed=bool(rule_by))
+            written = await _write_registered(ch, input.org, row, rule_changed=bool(rule_by))
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -844,8 +844,9 @@ async def handle_namespace_register(
                 },
             )
     retention_stamp.forget(input.org, input.namespace)
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(input.org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
@@ -860,28 +861,7 @@ async def handle_namespace_register(
     if existing is None:
         await insert_admin_grant(ch, input.org, input.namespace, caller)
 
-    # Per-tag config registry; the underlying column is `memory_type`.
-    if input.tag_registry:
-        rows = [
-            {
-                "org": input.org,
-                "namespace": input.namespace,
-                "memory_type": cfg.memory_type,
-                "retention_days": cfg.retention_days,
-                "dedup_threshold": cfg.dedup_threshold,
-                "hot_quota": cfg.hot_quota,
-                "conflict_policy": cfg.conflict_policy or "",
-                "created_at": now,
-                "updated_at": now,
-            }
-            for cfg in input.tag_registry
-        ]
-        await ch.insert(
-            "loom.namespace_types",
-            rows,
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-
+    await _write_tag_registry(ch, input, now)
     _forget_cached_settings(input.org, input.namespace)
 
     # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
@@ -890,7 +870,7 @@ async def handle_namespace_register(
     # full-table mutation per managed table per registration (hundreds an hour on ClickHouse
     # Cloud from bench namespaces alone).
 
-    return NamespaceRegisterOutput(
+    out = NamespaceRegisterOutput(
         registered=True,
         namespace=input.namespace,
         updated_at=now,
@@ -898,6 +878,33 @@ async def handle_namespace_register(
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
         document_rules=await _document_rules_set(input, change, setter),
+    )
+    await written.landed()
+    return out
+
+
+async def _write_tag_registry(ch: CHClient, input: NamespaceRegisterInput, now: datetime) -> None:
+    """The per-tag config registry the call names; the underlying column is `memory_type`."""
+    if not input.tag_registry:
+        return
+    rows = [
+        {
+            "org": input.org,
+            "namespace": input.namespace,
+            "memory_type": cfg.memory_type,
+            "retention_days": cfg.retention_days,
+            "dedup_threshold": cfg.dedup_threshold,
+            "hot_quota": cfg.hot_quota,
+            "conflict_policy": cfg.conflict_policy or "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        for cfg in input.tag_registry
+    ]
+    await ch.insert(
+        "loom.namespace_types",
+        rows,
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
 
@@ -1250,9 +1257,15 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
                 deleted=closed, namespace=namespace, updated_at=now, sources_retired=retired
             )
         active = bool(existing.get("active", False))
+        written = pg_registry.Written()
         if active and pg.enabled():
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "active": False}
+            # The claim cap reads which accounts tie a person's spellings from this row.
+            written = await pg_registry.change(
+                org,
+                namespace,
+                lambda held: held and {**held, "active": False},
+                wait=False,
+                grants=True,
             )
             namespace_kinds.forget(org, namespace)
         elif active:
@@ -1274,9 +1287,11 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             return NamespaceDeleteOutput(
                 deleted=False, namespace=namespace, updated_at=now, sources_retired=retired
             )
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(org)
     await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
+    await written.landed()
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
     )

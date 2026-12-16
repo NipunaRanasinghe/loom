@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import attempts, login, org_claims, revocation, tenancy
 from server.auth.jwt import TokenError, mint_token, verify_token
-from server.core import cell, leases, org_admins, org_names, pg, rmt_carry
+from server.core import cell, leases, org_admins, org_names, pg, pg_registry, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
@@ -195,10 +195,11 @@ class _Cell:
     async def is_admin(self, org: str, subject: str) -> bool:
         return self.admins.get((org, subject), False)
 
-    async def provision(self, **kw: Any) -> None:
+    async def provision(self, **kw: Any) -> pg_registry.Written:
         if self.fail_account:
             raise RuntimeError("ClickHouse is away")
         self.accounts.append(kw)
+        return pg_registry.Written()
 
 
 @pytest.fixture
@@ -769,11 +770,12 @@ def identities(monkeypatch: pytest.MonkeyPatch, names: _Names, cell_writes: _Cel
 
     fake = _Accounts()
 
-    async def _provision(**kw: Any) -> None:
+    async def _provision(**kw: Any) -> pg_registry.Written:
         await cell_writes.provision(**kw)
         fake.add(
             kw["org"], kw["namespace"], kw["contact_email"], password=bool(kw["password_hash"])
         )
+        return pg_registry.Written()
 
     async def _revoke(token: str, **kw: Any) -> None:
         return None

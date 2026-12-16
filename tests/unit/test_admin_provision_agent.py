@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import agents, machines, self_signup
 from server.auth.jwt import mint_token
+from server.core import pg_registry
 from server.identity.app import admin_account_routes
 from server.identity.app.directory import IdentityDirectory
 
@@ -57,13 +58,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
         return state["bots"].get(name)
 
-    async def provision(**kw: Any) -> None:
+    async def provision(**kw: Any) -> pg_registry.Written:
         state["rows"][kw["namespace"]] = {
             "active": True,
             "tags": kw["tags"],
             "owner_email": kw["subject"],
         }
         state["grants"].add((kw["namespace"], kw["subject"]))
+        return pg_registry.Written()
 
     async def emit(event: str, **kw: Any) -> str:
         state["audits"].append((event, kw))

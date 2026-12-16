@@ -233,13 +233,14 @@ async def _register(
 
             await grant_self_admin(org, namespace, subject)
         stored = False
+        taken_back = pg_registry.Written()
 
         async def _store() -> None:
-            nonlocal stored
+            nonlocal stored, taken_back
             if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
                 from server.code.app.index.registry import describe, register_taken_back
 
-                await register_taken_back(
+                taken_back = await register_taken_back(
                     org,
                     namespace,
                     describe(repo, branch),
@@ -286,6 +287,7 @@ async def _register(
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()
     await set_stage(code_repo, org, namespace, "queued", remote_head=remote_head[:12])
+    await taken_back.landed()
     return CodeRepoAddOutput(
         org=org,
         namespace=namespace,
@@ -1121,14 +1123,17 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
 
 async def _write_directory_access(
     ch: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]
-) -> None:
+) -> pg_registry.Written:
     """Write `changes` onto the repository's directory row `row` (under Postgres, onto
-    the head row as it stands under its lock)."""
+    the head row as it stands under its lock, its delivery left for the caller to wait on
+    last)."""
     if pg.enabled():
-        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
-        return
+        return await pg_registry.change(
+            cfg.org, cfg.namespace, lambda held: held and {**held, **changes}, wait=False
+        )
     with authz.identity_write(cfg.org):
         await ch.insert("loom.namespaces", [{**row, **changes}])
+    return pg_registry.Written()
 
 
 async def handle_code_repo_set_access(input: Any) -> Any:
@@ -1199,18 +1204,20 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         # after it still stops copies, and the registrar widens no row newer than the
         # access row.
         directory_updated = False
+        written = pg_registry.Written()
         if row is None and cfg.source == "registry":
             # Not registered yet: a copy onto it reads the directory row, so the
             # decision is written there now rather than waiting for the ingest pass.
             from server.code.app.index.registry import describe, insert_first_row
 
-            await insert_first_row(
+            written = await insert_first_row(
                 ch,
                 org=cfg.org,
                 namespace=cfg.namespace,
                 description=describe(cfg.repo, cfg.git_branch),
                 restricted=cls == "restricted",
                 join_policy=pol,
+                wait=False,
             )
             directory_updated = True
         elif row is not None:
@@ -1220,7 +1227,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
                 "visibility": "private",
                 "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
             }
-            await _write_directory_access(ch, cfg, row, changes)
+            written = await _write_directory_access(ch, cfg, row, changes)
             directory_updated = True
         await reg.upsert_access(
             cfg,
@@ -1241,6 +1248,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     else:
         nc.reset()  # a widening drops the stale restricted entry
     await maintainers.sync_quietly(input.org, input.namespace, ch=ch)
+    await written.landed()
     return CodeRepoSetAccessOutput(
         org=input.org,
         namespace=input.namespace,

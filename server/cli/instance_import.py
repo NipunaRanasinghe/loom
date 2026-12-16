@@ -756,8 +756,11 @@ async def _narrow(
 ) -> None:
     """Write `change` onto the row `existing` an earlier run wrote."""
     if pg.enabled():
-        # The head as it stands under its lock, versioned by Postgres.
-        await pg_registry.change(d.target_org, d.target, lambda held: held and {**held, **change})
+        # The head as it stands under its lock, versioned by Postgres; the claim cap's
+        # account ties move with it.
+        await pg_registry.change(
+            d.target_org, d.target, lambda held: held and {**held, **change}, grants=True
+        )
         return
     # ReplacingMergeTree(updated_at): later than the row it replaces, whatever this host's
     # clock says or who wrote that row since the run began.
@@ -799,7 +802,8 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
                 raise in_use
             if change := _replanned(run, d, existing, row):
                 await _narrow(run, d, existing, change)
-                await grant_cache.changed(d.target_org)
+                if not pg.enabled():
+                    await grant_cache.changed(d.target_org)
             return int(existing.get("retention_days") or 0)
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
             raise in_use
@@ -829,7 +833,8 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
             new.update(password_hash="", contact_email="")
         new.update(await _retention(run, d, row))
         await _insert_admitted(run, d, new)
-    await grant_cache.changed(d.target_org)
+    if not pg.enabled():
+        await grant_cache.changed(d.target_org)
     run.count(d, "namespace")
     return int(new["retention_days"])
 
@@ -845,7 +850,7 @@ async def _insert_admitted(run: _Run, d: NsDecision, new: dict[str, Any]) -> Non
         async with retention_admitted(new, None, False, run.ch):
             typed = await _typed(run, "namespaces", [new])
             if pg.enabled():
-                await pg_registry.write(typed)
+                await pg_registry.write(typed, grants=True)
             else:
                 with _identity():
                     await run.ch.insert("loom.namespaces", typed)

@@ -1,8 +1,8 @@
 """Per-org snapshots of registry rows under the Postgres authority, patched by name.
 
-A registry write's notice names its namespace (`grant_cache.on_namespace`): the
-snapshot of that org marks the name pending, and its next use reads that row alone and
-patches it. A whole read under way when a name arrives keeps the name pending in its
+A registry write's notice names its namespace (`grant_cache.on_namespace`): the snapshot of
+that org marks the name pending, and its next use reads that row alone and patches it. A
+read under way when a name arrives, whole or of pending names, keeps the name pending in its
 result. A move that names nothing (a missed notice, a reconnect's read) drops the org's
 snapshot whole. Order does not matter: a patch reads the current row.
 docs/architecture/storage-layout.md#cache-generations.
@@ -10,9 +10,10 @@ docs/architecture/storage-layout.md#cache-generations.
 
 from __future__ import annotations
 
+import contextlib
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 
 from server.core import grant_cache, pg_listen
@@ -55,7 +56,7 @@ class Snapshot[V]:
 
 
 class _Heard:
-    """The names heard while one whole read runs, and whether a move dropped it."""
+    """The names heard while one read runs, and whether a move dropped it."""
 
     def __init__(self) -> None:
         self.names: set[str] = set()
@@ -107,24 +108,32 @@ class OrgSnapshots[V]:
             hit = await self._read_whole(org)
         if hit.pending:
             names = sorted(hit.pending)
-            found = await self._some(org, names)
+            with self._hearing(org) as heard:
+                found = await self._some(org, names)
             for name in names:
                 hit.rows.pop(name, None)
             hit.rows.update(found)
-            hit.pending.difference_update(names)
+            # A name heard again during the read stays pending: its row may predate it.
+            hit.pending.difference_update(set(names) - heard.names)
         return hit
 
-    async def _read_whole(self, org: str) -> Snapshot[V]:
-        began = time.monotonic()
-        mark = grant_cache.mark(org, grant_cache.NAMESPACES)
+    @contextlib.contextmanager
+    def _hearing(self, org: str) -> Iterator[_Heard]:
+        """What `heard` takes of `org` while the block reads."""
         heard = _Heard()
         self._reading.setdefault(org, []).append(heard)
         try:
-            rows = await self._whole(org)
+            yield heard
         finally:
             self._reading[org].remove(heard)
             if not self._reading[org]:
                 del self._reading[org]
+
+    async def _read_whole(self, org: str) -> Snapshot[V]:
+        began = time.monotonic()
+        mark = grant_cache.mark(org, grant_cache.NAMESPACES)
+        with self._hearing(org) as heard:
+            rows = await self._whole(org)
         out = Snapshot(rows, began, mark, time.monotonic() + self._lifetime(), heard.names)
         if not heard.dropped:  # else a move since it began voids it for the next caller
             self._kept[org] = out
