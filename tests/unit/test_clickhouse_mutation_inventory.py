@@ -56,10 +56,14 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 2,
         ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
-        # conversation.compact's tombstone_messages.
+        # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
+        # authority a tombstone is a head, and a save or an unsave of an embedding row a
+        # version row (mark_message_saved and unsave_message name their table through a
+        # variable, which this inventory does not match).
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
-        # conversation.undo_import tombstones one page of an import batch per call (<=10 threads,
-        # keys in one bound parameter) and waits, so the next page's read does not return it again.
+        # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
+        # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
+        # does not return it again.
         ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
         # tombstone_by_id writes a versioned row + embeddings cascade, not an
         # ALTER UPDATE.

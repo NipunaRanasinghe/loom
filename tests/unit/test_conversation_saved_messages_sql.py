@@ -1,14 +1,22 @@
-"""Saved-message retirement against production ClickHouse statements."""
+"""Saved-message writes against production ClickHouse statements. Under the Postgres
+authority a save or an unsave of an embedding row inserts a version row of it instead of
+a mutation; both modes leave the same row."""
 
 from __future__ import annotations
 
+import hashlib
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
+
+EMBEDDINGS = "loom.conversation_embeddings"
+WHEN = datetime(2025, 1, 1, 0, 1, tzinfo=UTC)
 
 
 class _MutationClient:
@@ -24,50 +32,81 @@ class _MutationClient:
         return []
 
 
-@pytest.mark.parametrize("resave", [False, True])
-async def test_unsave_does_not_reveal_an_older_embedding_version(resave: bool) -> None:
-    from datetime import UTC, datetime
+@pytest.fixture(params=[False, True], ids=["clickhouse", "postgres"])
+def heads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    monkeypatch.setattr(pg, "enabled", lambda: request.param)
+    return bool(request.param)
 
+
+_COLUMNS = (
+    "org,namespace,agent,thread_id,msg_id,role,content_excerpt,embedding_model,"
+    "embedding_dim,embedding,user_id,is_saved,ts"
+)
+
+
+def _version(agent: str, user: str, saved: bool, second: int) -> str:
+    """One version of the turn's embedding row, inserted in its own part."""
+    return (
+        f"INSERT INTO loom.conversation_embeddings ({_COLUMNS}) SELECT "
+        f"'o','n','{agent}','c','m','assistant','shared','model',3072,"
+        f"arrayResize([toFloat32(1)],3072),'{user}',{str(saved).lower()},"
+        f"toDateTime64('2025-01-01 00:00:0{second}',3,'UTC')"
+    )
+
+
+# The tables, with merges off so every version stays in its own part until FINAL folds it.
+_SETUP = [
+    "SET enable_quantized_codec=1",
+    ddl("conversations"),
+    ddl("conversation_embeddings"),
+    ddl("conversation_states"),
+    "ALTER TABLE loom.conversation_embeddings MODIFY SETTING "
+    "max_bytes_to_merge_at_max_space_in_pool=1, max_bytes_to_merge_at_min_space_in_pool=1",
+]
+_FINAL = (
+    "SELECT agent, user_id, is_saved, saved_at IS NOT NULL AS dated, "
+    "tombstoned_at IS NOT NULL AS tombstoned, toString(ts) AS ts "
+    "FROM loom.conversation_embeddings FINAL"
+)
+
+
+def _mutates(statements: list[str]) -> bool:
+    return any(f"ALTER TABLE {EMBEDDINGS}" in " ".join(s.split()) for s in statements)
+
+
+async def _save(agent: str, user: str) -> _MutationClient:
+    from server.knowledge.store.conversations import mark_message_saved
+
+    ch = _MutationClient()
+    await mark_message_saved(EMBEDDINGS, "o", "n", agent, "c", "m", user_id=user, ch=ch)
+    return ch
+
+
+async def _unsave(agent: str, user: str, *, remove: bool) -> _MutationClient:
     from server.knowledge.store.conversations import unsave_message
 
     ch = _MutationClient()
     await unsave_message(
-        "loom.conversation_embeddings",
-        "o",
-        "n",
-        "b",
-        "c",
-        "m",
-        user_id="user-b",
-        remove=True,
-        when=datetime(2025, 1, 1, 0, 1, tzinfo=UTC),
-        ch=ch,
+        EMBEDDINGS, "o", "n", agent, "c", "m", user_id=user, remove=remove, when=WHEN, ch=ch
     )
-    columns = "org,namespace,agent,thread_id,msg_id,role,content_excerpt,embedding_model,embedding_dim,embedding,user_id,is_saved,ts"
+    return ch
 
-    def version(agent: str, saved: bool, second: int) -> str:
-        return (
-            f"INSERT INTO loom.conversation_embeddings ({columns}) SELECT "
-            f"'o','n','{agent}','c','m','assistant','shared','model',3072,"
-            f"arrayResize([toFloat32(1)],3072),'user-{agent}',{str(saved).lower()},"
-            f"toDateTime64('2025-01-01 00:00:0{second}',3,'UTC')"
-        )
 
+@pytest.mark.parametrize("resave", [False, True])
+async def test_unsave_does_not_reveal_an_older_embedding_version(heads: bool, resave: bool) -> None:
+    ch = await _unsave("b", "user-b", remove=True)
+    assert _mutates(ch.statements) is not heads
     setup = [
-        "SET enable_quantized_codec=1",
-        ddl("conversations"),
-        ddl("conversation_embeddings"),
-        "ALTER TABLE loom.conversation_embeddings MODIFY SETTING "
-        "max_bytes_to_merge_at_max_space_in_pool=1, max_bytes_to_merge_at_min_space_in_pool=1",
+        *_SETUP,
         "INSERT INTO loom.conversations "
         "(org,namespace,agent,thread_id,msg_id,role,content,user_id,is_saved) "
         "VALUES ('o','n','b','c','m','assistant','shared','user-b',true)",
-        version("a", False, 1),
-        version("b", True, 2),
+        _version("a", "user-a", False, 1),
+        _version("b", "user-b", True, 2),
         *ch.statements,
     ]
     if resave:
-        setup.append(version("b", True, 3))
+        setup.append(_version("b", "user-b", True, 3))
     rows = run(
         setup,
         "SELECT agent, user_id, is_saved FROM loom.conversation_embeddings FINAL "
@@ -75,3 +114,76 @@ async def test_unsave_does_not_reveal_an_older_embedding_version(resave: bool) -
         ch.params,
     )
     assert rows == ([{"agent": "b", "user_id": "user-b", "is_saved": True}] if resave else [])
+
+
+async def test_a_save_claims_the_rows_latest_version_at_its_ts(heads: bool) -> None:
+    ch = await _save("a", "u")
+    assert _mutates(ch.statements) is not heads
+    rows = run([*_SETUP, _version("a", "-", False, 1), *ch.statements], _FINAL, ch.params)
+    assert rows == [
+        {
+            "agent": "a",
+            "user_id": "u",
+            "is_saved": True,
+            "dated": 1,
+            "tombstoned": 0,
+            "ts": "2025-01-01 00:00:01.000",
+        }
+    ]
+
+
+async def test_a_save_leaves_a_row_another_user_owns(heads: bool) -> None:
+    ch = await _save("a", "u")
+    rows = run([*_SETUP, _version("a", "v", True, 1), *ch.statements], _FINAL, ch.params)
+    assert [(r["user_id"], r["is_saved"]) for r in rows] == [("v", True)]
+
+
+@pytest.mark.parametrize("handed", [False, True])
+async def test_a_flag_clearing_unsave_clears_only_its_own_agents_row(
+    heads: bool, handed: bool
+) -> None:
+    """The embeddings key has no agent: a row handed to agent b's copy of the turn, at the
+    same ts, is b's, and agent a's unsave leaves it saved."""
+    ch = await _unsave("a", "u", remove=False)
+    assert _mutates(ch.statements) is not heads
+    setup = [*_SETUP, _version("a", "u", True, 1)]
+    if handed:
+        setup.append(_version("b", "u", True, 1))
+    rows = run([*setup, *ch.statements], _FINAL, ch.params)
+    assert [(r["agent"], r["user_id"], r["is_saved"], r["dated"]) for r in rows] == [
+        ("b", "u", True, 1) if handed else ("a", "u", False, 0)
+    ]
+
+
+async def test_a_removing_unsave_tombstones_and_clears_the_row(heads: bool) -> None:
+    ch = await _unsave("a", "u", remove=True)
+    assert _mutates(ch.statements) is not heads
+    rows = run([*_SETUP, _version("a", "u", True, 1), *ch.statements], _FINAL, ch.params)
+    assert [(r["user_id"], r["is_saved"], r["dated"], r["tombstoned"]) for r in rows] == [
+        ("u", False, 0, 1)
+    ]
+
+
+# The ClickHouse-only statements of a save and of both unsaves of an embedding row, as
+# they were before the Postgres authority wrote version rows: byte for byte.
+CLICKHOUSE_ONLY = {
+    "save": "f8f430dd745d6c10",
+    "clear": "645fa66b985bec0e",
+    "remove": "416b2a58c69aad3c",
+}
+
+
+async def _statements(name: str) -> list[str]:
+    if name == "save":
+        return (await _save("a", "u")).statements
+    return (await _unsave("a", "u", remove=name == "remove")).statements
+
+
+@pytest.mark.parametrize("name", sorted(CLICKHOUSE_ONLY))
+async def test_clickhouse_only_sends_what_it_sent(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    sent = await _statements(name)
+    digest = hashlib.sha256("\x00".join(sent).encode()).hexdigest()[:16]
+    assert digest == CLICKHOUSE_ONLY[name]
