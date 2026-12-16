@@ -176,11 +176,9 @@ async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishR
 
 
 async def publish_held(publisher: Publisher, held: Sequence[jobs.Job]) -> None:
-    """A writer's own send of the jobs it enqueued held (`jobs.enqueue_held`), once their
-    transaction committed: their rows under the earliest lease, then their completion. A
-    send that fails or outlasts the lease raises PublicationPending: each job is due again
-    once its lease ends, and the delivery pass publishes it. A completion that fails after
-    the rows landed is left to the delivery pass too, which sends them again."""
+    """A writer's send of the jobs it enqueued held (`jobs.enqueue_held`), then their
+    completion. A failed send raises PublicationPending, and a failed completion is
+    logged; either way the delivery pass takes the jobs."""
     if not held:
         return
     try:

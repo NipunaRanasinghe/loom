@@ -1013,21 +1013,20 @@ _RECORD_SAVED = """, recorded AS (
     SELECT $1, $4, namespace, thread_id, agent, msg_id FROM gone WHERE $4::uuid IS NOT NULL
     ON CONFLICT DO NOTHING
 )"""
-# A page of the heads a user ($3) released, recorded with each head's `ts`: each deleted,
-# except one a later tombstone holds until its publication lands, which only loses the
-# user's id (the projection carries no `released_by`, and the landing deletes the head).
+# A page of the heads a user ($3) released, recorded with each release's `ts`: each
+# deleted, except one a pending tombstone holds, which only loses its release.
 _RELEASED_PAGE = """
 WITH picked AS (
-    SELECT namespace, thread_id, agent, msg_id, ts, tombstoned_at IS NOT NULL AS held
+    SELECT namespace, thread_id, agent, msg_id, released_ts, tombstoned_at IS NOT NULL AS held
     FROM loom.conversation_states WHERE org = $1 AND released_by = $3 AND released_by <> ''
     ORDER BY namespace, thread_id, agent, msg_id LIMIT $2 FOR UPDATE
 ), recorded AS (
     INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id,
         released_ts)
-    SELECT $1, $4, namespace, thread_id, agent, msg_id, ts FROM picked
+    SELECT $1, $4, namespace, thread_id, agent, msg_id, released_ts FROM picked
     WHERE $4::uuid IS NOT NULL ON CONFLICT DO NOTHING
 ), cleared AS (
-    UPDATE loom.conversation_states s SET released_by = '' FROM picked p
+    UPDATE loom.conversation_states s SET released_by = '', released_ts = NULL FROM picked p
     WHERE p.held AND s.org = $1 AND s.namespace = p.namespace AND s.thread_id = p.thread_id
       AND s.agent = p.agent AND s.msg_id = p.msg_id
 ), gone AS (
@@ -1054,31 +1053,30 @@ def _erasure_id() -> UUID | None:
 async def _erase_states(
     org: str, pages: list[tuple[str, tuple[Any, ...]]], *, session: tuple[str, str] | None = None
 ) -> int:
-    """The scope's conversation message heads out of Postgres, in pages of at most
-    `pg_erasure_page_rows`, each its own transaction, as `_erase_threads` deletes thread
-    heads. `pages` are the scope's page statements in order, each with its arguments from
-    $3. A page that picked fewer than it asked for ends its statement; only the last one's
-    marks the step. A session's last page also fences the thread's publish jobs
-    (`jobs.fence_thread`); once their runs can no longer send, the jobs it cancelled are
-    deleted, so none lands a projection row after `conversations.tombstone`. The namespace
-    and user scopes leave their jobs to `pg_cell_jobs.delete`, which runs next."""
+    """The scope's conversation message heads out of Postgres. `pages` are its page
+    statements in order, each with its arguments from $3, each run a transaction of at
+    most `pg_erasure_page_rows` heads at a time until one picks fewer; the last
+    transaction marks the step. A session's thread's publish jobs are then fenced, waited
+    out and deleted; the other scopes leave theirs to `pg_cell_jobs.delete`."""
     limit = settings.pg_erasure_page_rows
     removed = 0
     fenced = None
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated(session_class="long") as conn:
         for n, (sql, args) in enumerate(pages):
+            last = n == len(pages) - 1 and session is None
             picked = limit
             while picked == limit:
                 async with conn.transaction():
                     picked = int(await conn.fetchval(sql, org, limit, *args))
-                    if picked < limit and n == len(pages) - 1:
-                        if session is not None:
-                            fenced = await jobs.fence_thread(
-                                conn, org, STATE_PUBLISH_KIND, *session
-                            )
+                    if picked < limit and last:
                         await _mark_step(conn, org)
                 removed += picked
+        if session is not None:
+            # A transaction that holds no head: a completion locks its jobs, then its heads.
+            async with conn.transaction():
+                fenced = await jobs.fence_thread(conn, org, STATE_PUBLISH_KIND, *session)
+                await _mark_step(conn, org)
     if fenced is not None:
         await pg.wait_out(fenced.leases)
         if fenced.dropped:
@@ -1119,8 +1117,8 @@ async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
 async def delete_pg_conversation_states_by_session(
     org: str, namespace: str, session_id: str
 ) -> int:
-    """The session's message heads (`session_id` is the thread's id) and their
-    publications, fenced on the last page."""
+    """The session's message heads (`session_id` is the thread's id), then their
+    publications."""
     if pg.unstorable((org, namespace, session_id)):
         return 0  # no row holds what Postgres cannot store
     page = _state_page("namespace = $3 AND thread_id = $4", "agent, msg_id")
@@ -1132,7 +1130,7 @@ async def delete_pg_conversation_states_by_session(
 class ErasedMessages(NamedTuple):
     """The message keys a user erasure took from the heads, each (namespace, thread_id,
     agent, msg_id): those the user saved or claimed, and those the user released, each
-    with the head's `ts`."""
+    with its release's `ts`."""
 
     saved: list[tuple[str, str, str, str]]
     released: list[tuple[tuple[str, str, str, str], datetime]]

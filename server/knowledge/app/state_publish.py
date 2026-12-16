@@ -63,19 +63,19 @@ def head_row(head: states.Head) -> dict[str, Any]:
 
 
 async def publish_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict[str, Any]]]:
-    """The rows of the jobs' keys, `page` jobs at a time: each head as Postgres holds it
-    now, read durably, while it names the job's saver. A key with no head sends nothing."""
-    for start in range(0, len(batch), page):
-        part = batch[start : start + page]
+    """The rows of the jobs' keys, `page` keys at a time, a job's keys split across pages
+    as they come: each head as Postgres holds it now, read durably, while it names the
+    job's saver. A key with no head sends nothing."""
+    wanted = [(key, _saver(job)) for job in batch for key in _keys(job)]
+    for start in range(0, len(wanted), page):
+        part = wanted[start : start + page]
         async with pg.durable_transaction() as conn:
-            heads = await states.read_by_keys([k for job in part for k in _keys(job)], conn=conn)
+            heads = await states.read_by_keys([key for key, _ in part], conn=conn)
         rows = []
-        for job in part:
-            saver = _saver(job)
-            for key in _keys(job):
-                head = heads.get(key)
-                if head is not None and head.saver == saver:
-                    rows.append(head_row(head))
+        for key, saver in part:
+            head = heads.get(key)
+            if head is not None and head.saver == saver:
+                rows.append(head_row(head))
         if rows:
             yield rows
 

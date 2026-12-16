@@ -27,6 +27,7 @@ from server.settings import settings
 from server.storage import retention_overrides
 from server.workers import pass_context
 from server.workers import pg_publish_jobs as loop
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 FAR = 10**9.0
 AT = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
@@ -64,6 +65,7 @@ def _head(msg_id: str = "m1", **kw: Any) -> states.Head:
         "tombstoned_at": None,
         "summary_msg_id": "",
         "released_by": "",
+        "released_ts": None,
         "ts": AT,
         "version": 7,
     }
@@ -148,6 +150,26 @@ async def test_a_job_sends_each_head_that_still_names_its_saver(
         "ts": AT.replace(tzinfo=None),
         "version": 7,
     }
+
+
+async def test_a_page_holds_at_most_its_rows_however_many_keys_one_job_names(
+    heads: dict[tuple[str, str, states.Key], states.Head], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    read_by_keys = states.read_by_keys
+
+    async def counted(keys: Sequence[Any], *, conn: Any = None) -> dict[Any, states.Head]:
+        reads.append(len(keys))
+        return await read_by_keys(keys, conn=conn)
+
+    monkeypatch.setattr(states, "read_by_keys", counted)
+    for i in range(5):
+        head = _head(f"m{i}", tombstoned_at=AT)
+        heads[("o", "n", head.key)] = head
+    batch = [_job(keys=[("a", f"m{i}") for i in range(4)]), _job(keys=[("a", "m4")])]
+    pages = [rows async for rows in state_publish.publish_rows(batch, 2)]
+    assert [[r["msg_id"] for r in rows] for rows in pages] == [["m0", "m1"], ["m2", "m3"], ["m4"]]
+    assert reads == [2, 2, 1]
 
 
 async def test_the_completion_deletes_only_the_unclaimed_tombstones_ended_jobs_sent(
@@ -407,6 +429,7 @@ async def test_a_round_sends_the_projection_one_delete_for_every_namespace_it_sw
     [delete] = stores.deletes
     assert delete == {
         "pairs": [("o", "a"), ("p", "b")],
+        "newest": _naive(cutoff),
         "cs": [_naive(cutoff), _naive(old - timedelta(days=1))],
         "vs": [99, 99],
     }
@@ -452,6 +475,43 @@ async def test_a_round_over_more_namespaces_than_one_field_holds_sends_more_dele
     await state_retention.walk(stores, batch=10, until=FAR)
     assert len(stores.deletes) > 1
     assert sum(len(d["pairs"]) for d in stores.deletes) == 4000
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_delete_takes_each_namespaces_rows_below_its_own_cutoff_and_clock() -> None:
+    """Each namespace keeps its rows at or past its own cutoff or clock, and a namespace
+    the round did not sweep keeps every row."""
+    rows = [
+        # (org, namespace, msg_id, ts, version)
+        ("o", "a", "gone", "2026-01-10 00:00:00", 5),
+        ("o", "a", "late", "2026-01-10 00:00:00", 50),  # written after the clock
+        ("o", "a", "new", "2026-02-10 00:00:00", 5),  # at or past the cutoff
+        ("p", "b", "gone", "2025-11-10 00:00:00", 5),
+        ("p", "b", "new", "2025-12-10 00:00:00", 5),
+        ("q", "c", "kept", "2025-01-10 00:00:00", 5),  # not swept
+    ]
+    values = ", ".join(f"('{o}', '{n}', 't', 'x', '{m}', '{ts}', {v})" for o, n, m, ts, v in rows)
+    insert = (
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, ts, "
+        f"version) VALUES {values}"
+    )
+    params = {
+        "pairs": [("o", "a"), ("p", "b")],
+        "newest": datetime(2026, 2, 1),
+        "cs": [datetime(2026, 2, 1), datetime(2025, 12, 1)],
+        "vs": [10, 10],
+    }
+    left = run(
+        [ddl("conversation_states"), insert, state_retention._DELETE],
+        "SELECT org, namespace, msg_id FROM loom.conversation_states ORDER BY ALL",
+        params,
+    )
+    assert [(r["org"], r["namespace"], r["msg_id"]) for r in left] == [
+        ("o", "a", "late"),
+        ("o", "a", "new"),
+        ("p", "b", "new"),
+        ("q", "c", "kept"),
+    ]
 
 
 # -- ClickHouse-only ---------------------------------------------------------------------------

@@ -571,8 +571,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   tombstone nobody claimed (the projection is its only copy), and sends every head the
   projection lacks. After a ClickHouse restore it takes back each compaction whose summary
   the restore lost, so its turns read live as in ClickHouse-only, tombstones again the
-  turns each kept summary names that hold no tombstone, sends every head again, and runs
-  each removing unsave after the point again.
+  turns that hold no tombstone of each kept summary of a compaction from the point less
+  the margin, sends every head again, and runs each removing unsave after the point
+  again, up to the `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

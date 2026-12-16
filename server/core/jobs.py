@@ -605,11 +605,8 @@ async def enqueue_held(
     lease_s: float,
     conn: Any,
 ) -> Job:
-    """A job of `kind` its writer holds from the start, in `conn`'s transaction: running
-    under a lease of `lease_s`, as a claim would leave it, so the writer does its work
-    once the transaction commits and ends the job itself. Should the writer stop, the job
-    is due again once the lease ends, and a fence cancels it and waits the lease out as
-    for any claimed job."""
+    """A job of `kind` enqueued in `conn`'s transaction already running under a lease of
+    `lease_s`, as a claim leaves it, for the writer to run once it commits."""
     index = _indexed(payload)
     started = time.monotonic()
     job_id = uuid4()

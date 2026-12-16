@@ -41,7 +41,7 @@ _NOW_US = "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint"
 _NEXT = f"GREATEST({_NOW_US}, s.version + 1)"
 _COLUMNS = (
     "s.org, s.namespace, s.thread_id, s.agent, s.msg_id, s.user_id, s.is_saved, s.saved_at, "
-    "s.tombstoned_at, s.summary_msg_id, s.released_by, s.ts, s.version"
+    "s.tombstoned_at, s.summary_msg_id, s.released_by, s.released_ts, s.ts, s.version"
 )
 _KEY = "s.org = $1 AND s.namespace = $2 AND s.thread_id = $3 AND s.agent = $4 AND s.msg_id = $5"
 
@@ -66,7 +66,7 @@ INSERT INTO loom.conversation_states AS s (org, namespace, thread_id, agent, msg
     user_id, is_saved, saved_at, ts, version)
 VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, {_NOW_US})
 ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET is_saved = true,
-    user_id = EXCLUDED.user_id, released_by = '',
+    user_id = EXCLUDED.user_id, released_by = '', released_ts = NULL,
     saved_at = coalesce(s.saved_at, EXCLUDED.saved_at), ts = GREATEST(s.ts, EXCLUDED.ts),
     version = {_NEXT}
 WHERE s.user_id IN ('-', '', EXCLUDED.user_id) AND s.tombstoned_at IS NULL
@@ -85,10 +85,11 @@ UPDATE loom.conversation_states s SET is_saved = false, saved_at = NULL, version
 WHERE {_KEY} AND s.is_saved AND s.user_id = $6
 RETURNING {_COLUMNS}
 """
-# A removing unsave by $6: the head kept, unowned and naming its releaser.
+# A removing unsave by $6: the head kept, unowned and naming its releaser and its `ts` at
+# the release, the bound of the rows the unsave deleted.
 _RELEASE = f"""
 UPDATE loom.conversation_states s SET is_saved = false, saved_at = NULL, user_id = '-',
-    released_by = $6, version = {_NEXT}
+    released_by = $6, released_ts = s.ts, version = {_NEXT}
 WHERE {_KEY} AND s.is_saved AND s.user_id = $6
 RETURNING {_COLUMNS}
 """
@@ -146,6 +147,7 @@ class Head(NamedTuple):
     tombstoned_at: datetime | None
     summary_msg_id: str
     released_by: str
+    released_ts: datetime | None
     ts: datetime
     version: int
 
@@ -155,10 +157,8 @@ class Head(NamedTuple):
 
     @property
     def saver(self) -> str:
-        """The user a publication of the head names, '-' for none: its saver, or the user
-        who released it while no tombstone holds it. A tombstoned released head names
-        nobody, so its releaser's erasure does not fence the tombstone, whose landing
-        deletes the head."""
+        """The user a publication of the head names, '-' for none: its saver, or its
+        releaser while no tombstone holds it."""
         if self.user_id not in ("-", ""):
             return self.user_id
         if self.released_by and self.tombstoned_at is None:
@@ -331,14 +331,17 @@ async def publish(
 
 async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:
     """In the transaction that completes the publications that sent them, delete the
-    unclaimed tombstone heads of `sent`, each still at the version sent: their projection
-    rows have landed and keep the tombstones. A head a later write moved stays. Returns
-    how many."""
-    if not sent:
-        return 0
+    unclaimed tombstone heads of `sent`, each still at the version sent, in statements of
+    at most `pg_publish_insert_rows`: their projection rows have landed and keep the
+    tombstones. A head a later write moved stays. Returns how many."""
     ordered = sorted(set(sent))
-    columns = [[s[i] for s in ordered] for i in range(6)]
-    return int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
+    page = settings.pg_publish_insert_rows
+    deleted = 0
+    for start in range(0, len(ordered), page):
+        part = ordered[start : start + page]
+        columns = [[s[i] for s in part] for i in range(6)]
+        deleted += int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
+    return deleted
 
 
 async def read_by_keys(
@@ -522,7 +525,8 @@ _WRITTEN_BACK = (
 
 async def write_back(conn: Any, heads: Sequence[Head]) -> int:
     """Write each of `heads`, versions the projection holds, where the head is older or
-    missing; returns how many changed. The projection carries no `released_by`."""
+    missing; returns how many changed. The projection carries no release, so a head
+    written back holds none."""
     ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
     if not ordered:
         return 0
@@ -536,9 +540,9 @@ async def write_back(conn: Any, heads: Sequence[Head]) -> int:
             "ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET "
             "user_id = EXCLUDED.user_id, is_saved = EXCLUDED.is_saved, "
             "saved_at = EXCLUDED.saved_at, tombstoned_at = EXCLUDED.tombstoned_at, "
-            "summary_msg_id = EXCLUDED.summary_msg_id, released_by = '', ts = EXCLUDED.ts, "
-            "version = EXCLUDED.version WHERE s.version < EXCLUDED.version RETURNING 1) "
-            "SELECT count(*) FROM written",
+            "summary_msg_id = EXCLUDED.summary_msg_id, released_by = '', released_ts = NULL, "
+            "ts = EXCLUDED.ts, version = EXCLUDED.version WHERE s.version < EXCLUDED.version "
+            "RETURNING 1) SELECT count(*) FROM written",
             *[[getattr(h, f) for h in ordered] for f in _WRITTEN_BACK],
         )
         or 0

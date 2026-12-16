@@ -1503,7 +1503,7 @@ async def _erased_message_residue(
     counts; nothing when it recorded none, or outside a saga."""
     out: dict[str, int] = {}
     for table, pred, extra in erased_message_terms(await erased_messages(org)):
-        with _count_deadline("user"):
+        with _count_deadline("user_id"):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {pred} "
                 "AND user_id != {uid:String}",

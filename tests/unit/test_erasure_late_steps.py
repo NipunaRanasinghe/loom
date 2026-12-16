@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
@@ -553,7 +554,9 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     assert "loom.read_receipts" in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
-def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:
+def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ns_steps = {name for name, _ in saga_steps._LATE_STEPS_NS}
     user_steps = {name for name, _ in saga_steps._LATE_STEPS_USER}
     owners_ns = set(erasure_census.step_owners("namespace"))
@@ -561,9 +564,11 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:
     assert ns_steps <= owners_ns, ns_steps - owners_ns
     assert user_steps <= owners_user, user_steps - owners_user
     assert user_steps <= ns_steps
-    # every census row is owned by a saga step in the scope it is counted in
+    # every census row is owned by a saga step in the scope it is counted in, the rows
+    # counted under the Postgres authority alone included
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     for sub in erasure_census._CENSUS:
-        if sub.ns_step in ns_steps and not sub.pg_only:
+        if sub.ns_step in ns_steps:
             assert sub.table in erasure_census.census_tables("namespace")
             assert (sub.user_step is not None) == (
                 sub.table in erasure_census.census_tables("user_id")

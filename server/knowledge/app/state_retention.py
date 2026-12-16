@@ -1,18 +1,18 @@
 """The retention of conversation message heads under the Postgres authority: a head and
-its projection rows leave once `loom.conversations` holds no row of their message, the
-rule of the conversation offloads (docs/architecture/storage-layout.md, "Conversation
-state").
+its projection rows leave once `loom.conversations` holds no row of their message
+(docs/architecture/storage-layout.md, "Conversation state").
 
 A round walks the namespaces that hold a head or a projection row in (org, namespace)
-order, across as many passes as it needs, and a new round starts at most a day after the
-last one began. In each namespace whose conversation window is set it takes V0, the
-Postgres clock, and C, the oldest `ts` `loom.conversations` still holds below the window's
-cutoff (the cutoff when it holds none). Every head and projection row with `ts < C` and
-`version < V0` governs nothing: its `ts` is the newest of its message's rows, all gone. At
-the round's end one lightweight DELETE takes those rows from the projection for every
-namespace the round swept, then the Postgres heads go namespace by namespace. A row
-written after V0 waits for a later round. The round lives in the process: one that stops
-part way loses what it collected, and the next round collects it again.
+order, across as many passes as it needs, and a new round starts once a day has passed
+since the last one began. In each namespace whose conversation window is set it takes
+V0, the Postgres clock, and C, the oldest `ts` `loom.conversations` still holds below
+the window's cutoff (the cutoff when it holds none). Every head and projection row with
+`ts < C` and `version < V0` governs nothing: its `ts` is the newest of its message's
+rows, all gone. At the round's end one lightweight DELETE takes those rows from the
+projection for every namespace the round swept, then the Postgres heads go namespace by
+namespace. A row written after V0 waits for a later round. The round lives in the
+process: one that stops part way loses what it collected, and the next round collects it
+again.
 """
 
 from __future__ import annotations
@@ -28,9 +28,8 @@ from server.knowledge.app import thread_retention
 from server.knowledge.store import pg_conversation_states as states
 from server.workers import pass_context
 
-# A new round starts at most this long after the last one began: rows past their window
-# cost only storage, and one round a day sends the projection one DELETE a day.
-_ROUND_S = 86_400  # not a setting
+# A new round starts once this long has passed since the last one began.
+_ROUND_S = 86_400  # not a setting: rows past their window cost only storage
 
 # Seams for the tests: the budget's clock and the wall clock.
 _clock = time.monotonic
@@ -53,12 +52,16 @@ SELECT
         AS turn
 """
 
-_PAIR = "indexOf({pairs:Array(Tuple(String, String))}, (org, namespace))"
-_DELETE = f"""
+# Each swept namespace's rows below its cutoff and clock, both looked up by `transform`;
+# the constant bound, the newest cutoff, leaves the newer months unread.
+_DELETE = """
 DELETE FROM loom.conversation_states
-WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
-  AND ts < arrayElement({{cs:Array(DateTime64(3, 'UTC'))}}, {_PAIR})
-  AND version < arrayElement({{vs:Array(UInt64)}}, {_PAIR})
+WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+  AND ts < {newest:DateTime64(3, 'UTC')}
+  AND ts < transform((org, namespace), {pairs:Array(Tuple(String, String))},
+                     {cs:Array(DateTime64(3, 'UTC'))}, toDateTime64(0, 3, 'UTC'))
+  AND version < transform((org, namespace), {pairs:Array(Tuple(String, String))},
+                          {vs:Array(UInt64)}, toUInt64(0))
 SETTINGS lightweight_deletes_sync = 2
 """
 
@@ -129,11 +132,13 @@ async def _finish(ch: Any, swept: list[Swept], batch: int) -> int:
         )
 
     for part in chunks_multi(swept, widths=widths):
+        cutoffs = [s.before_ts.replace(tzinfo=None) for s in part]
         await ch.execute(
             _DELETE,
             params={
                 "pairs": [(s.org, s.namespace) for s in part],
-                "cs": [s.before_ts.replace(tzinfo=None) for s in part],
+                "newest": max(cutoffs),
+                "cs": cutoffs,
                 "vs": [s.before_version for s in part],
             },
         )

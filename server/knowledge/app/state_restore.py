@@ -13,9 +13,9 @@ After a ClickHouse restore the summaries, the turns and the projection rewound a
 the heads. In order: a compaction whose summary the restore lost is taken back (its
 projection tombstones deleted, its claimed heads untombstoned, its unclaimed heads
 deleted), so its turns are live again as in ClickHouse-only; a summary ClickHouse holds
-gets its tombstones again on every turn it names that holds none; every head is sent
-again, and a release after the point removes the turn's unsaved rows again, as the
-removing unsave did.
+of a compaction after the point gets its tombstones again on every turn it names that
+holds none; every head is sent again, and a release after the point removes the turn's
+unsaved rows again, up to the release's `ts`, as the removing unsave did.
 """
 
 from __future__ import annotations
@@ -81,11 +81,14 @@ WHERE (org, namespace, thread_id, agent, msg_id, summary_msg_id)
   AND tombstoned_at IS NOT NULL
 SETTINGS lightweight_deletes_sync = 2
 """
+# The org's summaries of compactions from `since`.
 _SUMMARIES = """
 SELECT namespace, thread_id, agent, msg_id,
        JSONExtract(metadata, 'compacted_from', 'Array(String)') AS replaced
 FROM loom.conversations PREWHERE role = 'system'
 WHERE org = {org:String} AND notEmpty(replaced)
+  AND parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'compacted_at'), 6, 'UTC')
+      >= {since:DateTime64(6, 'UTC')}
 """
 # The turns of `keys` ClickHouse holds unstamped, with their newest ts.
 _TURNS = """
@@ -121,7 +124,9 @@ class Reconciled:
 
     @property
     def rows(self) -> int:
-        return self.written + self.deleted + self.sent + self.undone + self.tombstoned
+        return (
+            self.written + self.deleted + self.sent + self.undone + self.tombstoned + self.released
+        )
 
     def line(self) -> str:
         return (
@@ -151,6 +156,7 @@ def _projected_head(row: dict[str, Any]) -> states.Head:
         tombstoned_at=_aware(row["tombstoned_at"]),
         summary_msg_id=str(row["summary_msg_id"]),
         released_by="",
+        released_ts=None,
         ts=_aware(row["ts"]) or _EPOCH,
         version=int(row["version"]),
     )
@@ -185,7 +191,7 @@ async def reconcile(
         compacted[head.org].append(head)
     for org in sorted({*await _orgs(ch), *compacted}):
         await _undo_lost_compactions(ch, org, compacted[org], since, out)
-        await _tombstone_held_summaries(ch, org, out)
+        await _tombstone_held_summaries(ch, org, since, out)
     await _send(ch, out, missing_only=False, released_since=since_us)
     return out
 
@@ -197,7 +203,7 @@ async def _orgs(ch: Any) -> list[str]:
 
 async def _write_back(ch: Any, org: str, since_us: int, out: Reconciled) -> None:
     """Each of the org's keys' latest projection version from `since_us` into its head."""
-    batch = settings.pg_delivery_batch_rows
+    batch = settings.pg_publish_insert_rows
     after = ("", "", "", "")
     while True:
         with sequential_reads():
@@ -249,7 +255,7 @@ async def _send(
     """Send every head, or each one at a version the projection lacks, then delete the
     unclaimed tombstone heads, which the projection now holds. A release from
     `released_since` removes its turn's unsaved rows again."""
-    batch = settings.pg_delivery_batch_rows
+    batch = settings.pg_publish_insert_rows
     after: states.FullKey | None = None
     while heads := await states.page(after, batch):
         send = list(heads)
@@ -265,15 +271,15 @@ async def _send(
             out.deleted += await states.delete_landed(conn, landed)
         if released_since is not None:
             for head in heads:
-                if head.released_by and head.user_id == "-" and head.version >= released_since:
-                    await _remove_released(ch, head)
+                if head.released_ts is not None and head.version >= released_since:
+                    await _remove_released(ch, head, head.released_ts)
                     out.released += 1
         after = _full(heads[-1])
 
 
-async def _remove_released(ch: Any, head: states.Head) -> None:
-    """Run a removing unsave again: the turn's rows nobody else owns, up to the head's
-    ts, and its vector."""
+async def _remove_released(ch: Any, head: states.Head, released_ts: datetime) -> None:
+    """Run a removing unsave again: the turn's rows nobody else owns, up to the release's
+    `ts`, and its vector."""
     await ch.execute(
         _REMOVE_RELEASED,
         params={
@@ -283,7 +289,7 @@ async def _remove_released(ch: Any, head: states.Head) -> None:
             "tid": head.thread_id,
             "mid": head.msg_id,
             "uid": head.released_by,
-            "ts": to_naive_utc(head.ts),
+            "ts": to_naive_utc(released_ts),
         },
     )
     await conversation_store.tombstone_embeddings(
@@ -335,11 +341,11 @@ async def _undo_lost_compactions(
     out.undone += len(undone)
 
 
-async def _tombstone_held_summaries(ch: Any, org: str, out: Reconciled) -> None:
-    """Tombstone again, under its summary, each turn a summary of the org ClickHouse holds
+async def _tombstone_held_summaries(ch: Any, org: str, since: datetime, out: Reconciled) -> None:
+    """Tombstone again, under its summary, each turn a summary of the org from `since`
     names that holds no tombstone: one read of the org's summaries."""
     with sequential_reads():
-        rows = await ch.query_all(_SUMMARIES, params={"org": org})
+        rows = await ch.query_all(_SUMMARIES, params={"org": org, "since": to_naive_utc(since)})
     # (namespace) -> {(thread_id, agent, msg_id): summary_msg_id}
     named: dict[str, dict[tuple[str, str, str], str]] = defaultdict(dict)
     for r in rows:
