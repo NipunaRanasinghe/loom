@@ -1,17 +1,19 @@
 """Saved-message writes against production ClickHouse statements. Under the Postgres
 authority a save or an unsave of an embedding row inserts a version row of it instead of
-a mutation; both modes leave the same row."""
+a mutation; both modes leave the same row, and a user erasure leaves no version of it. A
+restore writes a head's saved state onto the row whoever owns it."""
 
 from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import pg
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
@@ -44,11 +46,11 @@ _COLUMNS = (
 )
 
 
-def _version(agent: str, user: str, saved: bool, second: int) -> str:
+def _version(agent: str, user: str, saved: bool, second: int, msg_id: str = "m") -> str:
     """One version of the turn's embedding row, inserted in its own part."""
     return (
         f"INSERT INTO loom.conversation_embeddings ({_COLUMNS}) SELECT "
-        f"'o','n','{agent}','c','m','assistant','shared','model',3072,"
+        f"'o','n','{agent}','c','{msg_id}','assistant','shared','model',3072,"
         f"arrayResize([toFloat32(1)],3072),'{user}',{str(saved).lower()},"
         f"toDateTime64('2025-01-01 00:00:0{second}',3,'UTC')"
     )
@@ -162,6 +164,63 @@ async def test_a_removing_unsave_tombstones_and_clears_the_row(heads: bool) -> N
     assert [(r["user_id"], r["is_saved"], r["dated"], r["tombstoned"]) for r in rows] == [
         ("u", False, 0, 1)
     ]
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["saved", "removed"])
+async def test_a_user_erasure_leaves_no_version_of_a_turn_the_user_saved(
+    heads: bool, removed: bool, tmp_path: Path
+) -> None:
+    """A turn appended unowned and saved by u, then removed by u's unsave or not: under
+    the Postgres authority the older unowned version would serve again once u's versions
+    went, so the erasure takes the key whole. Another user's turn stays."""
+    from server.erasure.store import steps_ledgers
+    from server.knowledge.store.conversations import mark_message_saved, unsave_message
+
+    ch = KeptCH(
+        tmp_path,
+        *_SETUP,
+        ddl("conversation_threads"),
+        _version("a", "-", False, 1),
+        _version("a", "v", True, 1, msg_id="other"),
+    )
+    await mark_message_saved(EMBEDDINGS, "o", "n", "a", "c", "m", user_id="u", ch=ch)
+    if removed:
+        await unsave_message(
+            EMBEDDINGS, "o", "n", "a", "c", "m", user_id="u", remove=True, when=WHEN, ch=ch
+        )
+    # A mutation rewrote the unowned version; a version row leaves it, merges off.
+    unowned = await ch.query_all(
+        "SELECT count() AS n FROM loom.conversation_embeddings WHERE user_id = '-'"
+    )
+    assert unowned[0]["n"] == int(heads)
+    await steps_ledgers.delete_conversations_by_user("o", "u", ch=ch)
+    rows = await ch.query_all("SELECT msg_id, user_id FROM loom.conversation_embeddings")
+    assert [(r["msg_id"], r["user_id"]) for r in rows] == [("other", "v")]
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["kept claim", "saved"])
+async def test_a_restore_writes_the_heads_saved_state_onto_a_row_another_user_owns(
+    saved: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a ClickHouse restore the head decides: its saver, flag and saved_at replace
+    those of the restored row, which v saved before the point."""
+    from server.knowledge.store.conversations import write_saved_embeddings
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = _MutationClient()
+    await write_saved_embeddings(
+        "o",
+        "n",
+        "a",
+        "c",
+        "m",
+        user_id="u",
+        is_saved=saved,
+        saved_at=WHEN.replace(tzinfo=None) if saved else None,
+        ch=ch,
+    )
+    rows = run([*_SETUP, _version("a", "v", True, 1), *ch.statements], _FINAL, ch.params)
+    assert [(r["user_id"], r["is_saved"], r["dated"]) for r in rows] == [("u", saved, int(saved))]
 
 
 # The ClickHouse-only statements of a save and of both unsaves of an embedding row, as

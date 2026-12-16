@@ -600,15 +600,15 @@ async def test_a_user_census_counts_the_rows_of_the_keys_its_erasure_took(
 async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its_embeddings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A head written from the point writes its saver's claim and saved flag onto its
-    turn's embedding rows again, and a release runs the removing unsave again; a head from
-    before the point and an unclaimed one write nothing."""
+    """A head written from the point writes its saver, flag and saved_at onto its turn's
+    embedding rows again, one statement a head, and a release runs the removing unsave
+    again; a head from before the point and an unclaimed one write nothing."""
     since = 100
     saved_at = AT - timedelta(minutes=1)
     heads = [
         _head("saved", user_id="u", is_saved=True, saved_at=saved_at, version=since),
         _head("kept", user_id="u", version=since + 1),
-        _head("released", released_by="u", version=since + 2),
+        _head("released", released_by="u", released_ts=AT, version=since + 2),
         _head("older", user_id="u", is_saved=True, saved_at=saved_at, version=since - 1),
         _head("unclaimed", tombstoned_at=AT, version=since + 3),
     ]
@@ -628,6 +628,9 @@ async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its
     async def delete_landed(conn: Any, sent: Any) -> int:
         return len(sent)
 
+    async def mark(pairs: Any) -> None:
+        return None
+
     class _Deletes:
         async def execute(self, sql: str, params: dict[str, Any]) -> None:
             assert sql.lstrip().startswith("DELETE FROM loom.conversations")
@@ -635,11 +638,9 @@ async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its
 
     fake = _Deletes()
 
-    async def mark(
-        table: str, org: str, ns: str, agent: str, tid: str, mid: str, **kw: Any
-    ) -> None:
-        assert table == "loom.conversation_embeddings" and kw["ch"] is fake
-        written.append(("save", mid, kw["user_id"], kw["at"]))
+    async def write(org: str, ns: str, agent: str, tid: str, mid: str, **kw: Any) -> None:
+        assert kw["ch"] is fake
+        written.append(("write", mid, kw["user_id"], (kw["is_saved"], kw["saved_at"])))
 
     async def unsave(
         table: str, org: str, ns: str, agent: str, tid: str, mid: str, **kw: Any
@@ -651,15 +652,16 @@ async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its
     monkeypatch.setattr(loop, "insert", insert)
     monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(states, "delete_landed", delete_landed)
-    monkeypatch.setattr(conversation_store, "mark_message_saved", mark)
+    monkeypatch.setattr(states, "mark", mark)
+    monkeypatch.setattr(conversation_store, "write_saved_embeddings", write)
     monkeypatch.setattr(conversation_store, "unsave_message", unsave)
     out = state_restore.Reconciled()
     await state_restore._send(fake, out, missing_only=False, since=since)
     assert written == [
-        ("save", "saved", "u", saved_at.replace(tzinfo=None)),
-        ("save", "kept", "u", None),
-        ("clear", "kept", "u", None),
+        ("write", "saved", "u", (True, saved_at.replace(tzinfo=None))),
+        ("write", "kept", "u", (False, None)),
         ("delete", "released", "u", None),
         ("remove", "released", "u", None),
     ]
     assert (out.sent, out.resaved, out.released) == (5, 2, 1)
+    assert out.rows == out.sent + out.deleted + out.resaved + out.released

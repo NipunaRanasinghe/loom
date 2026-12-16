@@ -757,26 +757,32 @@ async def test_a_clickhouse_restore_writes_the_later_saved_state_onto_the_embedd
     org = unique_org("states")
     _only(monkeypatch, org)
     since = _now() - timedelta(minutes=2)
-    # The rows as the restore left them, from before the saves and unsaves below.
-    for msg_id, user_id, saved in (("saved", "-", False), ("kept", "u", True), ("gone", "u", True)):
+    # The rows as the restore left them, from before the saves and unsaves below: "taken"
+    # is v's, and v then saves and releases it and u claims it.
+    rows = (("saved", "-", False), ("kept", "u", True), ("gone", "u", True), ("taken", "v", True))
+    for msg_id, user_id, saved in rows:
         _turn(ch_client, org, msg_id, user_id=user_id)
         await _embedding(org, msg_id, user_id=user_id, saved=saved)
     for msg_id in ("saved", "kept", "gone"):
         assert await _save(org, ("t", "a", msg_id), "u")
+    assert await _save(org, ("t", "a", "taken"), "v")
     async with pg.transaction() as conn:
         assert await states.clear_saved(conn, org, NS, ("t", "a", "kept"), user_id="u")
         assert await states.release_saved(conn, org, NS, ("t", "a", "gone"), user_id="u")
+        assert await states.release_saved(conn, org, NS, ("t", "a", "taken"), user_id="v")
+    assert await _save(org, ("t", "a", "taken"), "u")
     done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
-    assert (done.resaved, done.released) == (2, 1)
-    rows = ch_client.query(
+    assert (done.resaved, done.released) == (3, 1)
+    served = ch_client.query(
         "SELECT msg_id, user_id, is_saved, saved_at IS NOT NULL, tombstoned_at IS NOT NULL "
         "FROM loom.conversation_embeddings FINAL WHERE org = {org:String}",
         parameters={"org": org},
     ).result_rows
-    assert {r[0]: tuple(r[1:]) for r in rows} == {
+    assert {r[0]: tuple(r[1:]) for r in served} == {
         "saved": ("u", True, True, False),
         "kept": ("u", False, False, False),
         "gone": ("u", False, False, True),
+        "taken": ("u", True, True, False),
     }
 
 

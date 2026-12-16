@@ -129,12 +129,18 @@ class Reconciled:
     undone: int = 0  # tombstones of compactions whose summary the restore lost
     tombstoned: int = 0  # turns of held summaries tombstoned again
     released: int = 0  # releases after the point run again
-    resaved: int = 0  # saved states after the point written onto the embeddings again
+    resaved: int = 0  # heads after the point written onto their embeddings again
 
     @property
     def rows(self) -> int:
         return (
-            self.written + self.deleted + self.sent + self.undone + self.tombstoned + self.released
+            self.written
+            + self.deleted
+            + self.sent
+            + self.undone
+            + self.tombstoned
+            + self.released
+            + self.resaved
         )
 
     def line(self) -> str:
@@ -142,7 +148,7 @@ class Reconciled:
             f"conversation states: {self.written} written back, {self.sent} sent, "
             f"{self.deleted} deleted, {self.undone} compaction tombstones taken back, "
             f"{self.tombstoned} turns tombstoned again, {self.released} releases run again, "
-            f"{self.resaved} saved states written onto embeddings again"
+            f"{self.resaved} heads written onto embeddings again"
         )
 
 
@@ -332,22 +338,15 @@ def _turn(head: states.Head) -> tuple[str, str, str, str, str]:
 
 
 async def _resave_embeddings(ch: Any, head: states.Head) -> None:
-    """Write a head's saved state onto its turn's embedding rows again, as its saves and
-    unsaves after the point wrote it: claimed by the saver, then cleared when the head
-    holds the claim a flag-clearing unsave kept."""
-    saved_at = to_naive_utc(head.saved_at) if head.saved_at else None
-    await conversation_store.mark_message_saved(
-        _EMBEDDINGS, *_turn(head), user_id=head.user_id, at=saved_at, ch=ch
+    """Write a head's saver, flag and `saved_at` onto its turn's live embedding rows, which
+    rewound with ClickHouse while the head did not."""
+    await conversation_store.write_saved_embeddings(
+        *_turn(head),
+        user_id=head.user_id,
+        is_saved=head.is_saved,
+        saved_at=to_naive_utc(head.saved_at) if head.saved_at else None,
+        ch=ch,
     )
-    if not head.is_saved:
-        await conversation_store.unsave_message(
-            _EMBEDDINGS,
-            *_turn(head),
-            user_id=head.user_id,
-            remove=False,
-            when=naive_utc_now(),
-            ch=ch,
-        )
 
 
 async def _undo_lost_compactions(

@@ -219,8 +219,10 @@ COMMUNITY_ROWS_IN = (
 UID = "user_id = {uid:String}"
 # Under the Postgres authority, the message keys a user erasure took from the heads
 # (`steps_pg.erased_messages`): the rows of the keys the user saved or claimed, whatever
-# user they name; their embeddings, keyed without the agent; and the unowned rows of the
-# keys the user released, up to each release, which the removing unsave had deleted.
+# user they name; their embeddings, keyed without the agent, as are the embedding keys
+# whose latest version names the user (`steps_ledgers.delete_conversations_by_user`); and
+# the unowned rows of the keys the user released, up to each release, which the removing
+# unsave had deleted.
 _MESSAGE_KEY = "(namespace, thread_id, agent, msg_id)"
 ERASED_SAVED = f"{_MESSAGE_KEY} IN {{saved:Array(Tuple(String, String, String, String))}}"
 ERASED_SAVED_EMBEDDINGS = (
