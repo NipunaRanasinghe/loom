@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import CAPTURE_SQL
@@ -608,10 +609,9 @@ async def allowlist_exists(
     *,
     ch: _CHClient | None = None,
 ) -> bool:
-    """True iff a live allowlist row exists for (key_a, key_b). Caller
-    passes canonical (min, max) order; this function trusts that."""
-    if pg.enabled():
-        return await pg_conflict_allowlist.exists(org, namespace, key_a, key_b)
+    """True iff a live ClickHouse allowlist row exists for (key_a, key_b). Caller passes
+    canonical (min, max) order; this function trusts that. The ClickHouse authority's
+    alone: under the Postgres authority `allowlist_remove` learns it from its delete."""
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -631,18 +631,21 @@ async def allowlist_remove(
     namespace: str,
     key_a: str,
     key_b: str,
-    audit_note: str,
-    when: datetime,
     *,
+    reason: str,
+    removed_by: str,
     ch: _CHClient | None = None,
-) -> None:
-    """Soft-delete: set tombstoned_at + append audit_note. Caller
-    passes canonical (min, max) pair. Under the Postgres authority the pair is deleted,
-    with no mutation: no reader reads a removed pair or its note."""
+) -> bool:
+    """Remove the live pair (key_a, key_b), passed in canonical (min, max) order; whether
+    one was there. Under ClickHouse the row is tombstoned with `unallow:<reason>:<by>`
+    appended to its reason; under the Postgres authority it is deleted, with no mutation
+    and no note: no reader reads a removed pair."""
     if pg.enabled():
-        await pg_conflict_allowlist.remove(org, namespace, key_a, key_b)
-        return
+        return await pg_conflict_allowlist.remove(org, namespace, key_a, key_b)
     ch = ch or _default_client()
+    # Checked first: the mutation does not say whether it matched a row.
+    if not await allowlist_exists(org, namespace, key_a, key_b, ch=ch):
+        return False
     await ch.execute(
         """
         ALTER TABLE loom.conflict_allowlist
@@ -657,10 +660,17 @@ async def allowlist_remove(
             "ns": namespace,
             "a": key_a,
             "b": key_b,
-            "ts": when,
-            "note": audit_note,
+            "ts": naive_utc_now(),
+            "note": f"unallow:{reason[:256]}:{removed_by[:128]}",
         },
     )
+    return True
+
+
+def allowlist_unstorable(org: str, namespace: str, key_a: str, key_b: str) -> bool:
+    """Whether the allowlist cannot hold the pair: under the Postgres authority a key
+    Postgres cannot index (`pg.unstorable_key`); ClickHouse holds any."""
+    return pg.enabled() and pg_conflict_allowlist.unstorable_pair(org, namespace, key_a, key_b)
 
 
 async def namespace_write_row(

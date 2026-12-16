@@ -184,22 +184,6 @@ async def session_blocks(
     return await _newest(where, args, scope, limit)
 
 
-async def counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
-    """The blocks per (org, namespace) of `orgs`, of the `org/namespace` pairs `keys` only
-    when given: what an instance export leaves behind."""
-    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
-    where = "org = ANY($1::text[])"
-    if keys is not None:
-        args.append([k for k in keys if not pg.unstorable(k)])
-        where += " AND org || '/' || namespace = ANY($2::text[])"
-    rows = await pg.fetch(
-        f"SELECT org, namespace, count(*) AS n FROM loom.working_memory WHERE {where} "
-        "GROUP BY org, namespace",
-        *args,
-    )
-    return [dict(r) for r in rows]
-
-
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert copied rows, each kept as it is if its block is already stored; the rows
     inserted. Every key and text is storable, and the times naive UTC."""

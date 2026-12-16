@@ -151,8 +151,9 @@ def test_the_boot_runs_the_step_after_the_working_memory_copy() -> None:
     assert isinstance(step, mode_steps.Step)
 
 
-def test_a_page_run_again_inserts_nothing_twice() -> None:
-    # The page's insert may run again after a stop: a stored pair is kept as it is.
+def test_the_copy_statement_keeps_a_stored_pair() -> None:
+    # The page's insert may run again after a stop: a stored pair is kept as it is
+    # (tests/integration/test_conflict_allowlist_pg.py runs a page twice).
     class Recorder:
         sql = ""
 

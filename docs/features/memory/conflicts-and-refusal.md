@@ -379,7 +379,9 @@ Under the Postgres authority the allowlist is a Postgres table, and every confli
 reads it there, so a pair allowed on one replica is read by the next write on any other.
 An allow or a remove is one transaction, and a remove deletes the pair. While an erasure
 of the namespace deletes a page of its rows, an allow or a remove there answers 503 and
-writes nothing.
+writes nothing. The table holds a pair whose org, namespace and two keys take at most
+2,560 bytes in UTF-8, within Postgres's index entry limit; an allow of a longer pair
+answers 422 and writes nothing.
 
 ### What an exception binds
 

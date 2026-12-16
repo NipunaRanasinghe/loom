@@ -54,6 +54,9 @@ log = logging.getLogger(__name__)
 
 # The statuses of a row whose text an allow can bind: served, or on trial.
 _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
+# The key pairs an allow records, each with its two content hashes, or None for an
+# exception by key.
+_Pairs = dict[tuple[str, str], tuple[str, str] | None]
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
@@ -532,12 +535,7 @@ async def _resolve_conflict(
         return unresolved
     target, peers, flagged = sides
     own = str(target.memory_id)  # as stored: the request may spell the id another way
-    if input.decision == "revise":
-        losing, kept = flagged, [own]
-    elif input.decision == "contract":
-        losing, kept = [own], flagged
-    else:  # allow
-        losing, kept = [], [own, *flagged]
+    losing, kept, pairs = _decided(input, own, target, peers, flagged)
 
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
@@ -583,7 +581,7 @@ async def _resolve_conflict(
         # resolve that is unmade, refused or failed allowlists nothing, since a pair
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
-        await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
+        await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     total: int | None = None
     if expected_sha256 is not None:
         # A bulk item: the bulk caller reads no per-item count.
@@ -809,34 +807,39 @@ def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
     return refuses_retirement(row)
 
 
-async def _allow_pairs(
-    input: ConflictsResolveInput,
-    target: Any,
-    peers: dict[str, Any],
-    *,
-    now: datetime,
-    by: str,
-    reason: str,
-) -> None:
-    """Allowlist the target's key against each live peer's: the conflict check skips the
-    pair while both rows hold the text the resolve read. The keys and the texts are the
-    ones on the heads the resolve read before its settle write, so an edit that lands
-    after that read is judged again at its next write.
-
-    A pair is recorded with the hash of each side's value, computed as the write check
-    computes it, unless it stays an exception by key, which applies to any text: two
-    `definition/` keys (a pair of those with hashes is the decision that two definitions
-    both apply, which only that allow writes), a side labelled `high` (no digest of a
-    sensitive value is kept), two peers under one key that hold different text, a live
-    pair that holds no hash, or a live pair bound to other texts that one writer's rows
-    still hold. One row serves every identity's rows under its two keys, so the second
-    pair of texts allowed under one key pair makes it an exception by key until an
-    administrator removes it. A peer that holds no claim (superseded or a duplicate) is
-    left out, so a replaced text never turns the pair into an exception by key."""
+def _decided(
+    input: ConflictsResolveInput, own: str, target: Any, peers: dict[str, Any], flagged: list[str]
+) -> tuple[list[str], list[str], _Pairs]:
+    """The memory ids a decision retires and keeps live, and the key pairs an allow
+    records (`_wanted_pairs`). An allow the allowlist cannot record is refused here,
+    before the settle: settled without its pair, the conflict is flagged again at the
+    next write."""
     from server.memory.store import conflicts as conflicts_repo
 
+    if input.decision == "revise":
+        return flagged, [own], {}
+    if input.decision == "contract":
+        return [own], flagged, {}
+    pairs = _wanted_pairs(target, peers)
+    if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
+        raise ValidationError(
+            "the two memory keys are longer than the allowlist can index, so the allow "
+            "cannot be recorded; nothing was written"
+        )
+    return [], [own, *flagged], pairs
+
+
+def _wanted_pairs(target: Any, peers: dict[str, Any]) -> _Pairs:
+    """The pairs an allow records: the target's key against each live peer's, in (min,
+    max) order, each with the hash of each side's value, computed as the write check
+    computes it, or None when it stays an exception by key, which applies to any text:
+    two `definition/` keys (a pair of those with hashes is the decision that two
+    definitions both apply, which only that allow writes), a side labelled `high` (no
+    digest of a sensitive value is kept), or two peers under one key that hold different
+    text. A peer that holds no claim (superseded or a duplicate) is left out, so a
+    replaced text never turns the pair into an exception by key."""
     target_key = str(getattr(target, "memory_key", "") or "")
-    wanted: dict[tuple[str, str], tuple[str, str] | None] = {}
+    wanted: _Pairs = {}
     for head in peers.values():
         if str(getattr(head, "status", "") or "") not in _CLAIM_STATUSES:
             continue  # the value a later row replaced holds no claim
@@ -849,6 +852,28 @@ async def _allow_pairs(
             None if _by_key_only(first, second) else (_value_sha256(first), _value_sha256(second))
         )
         wanted[pair] = texts if wanted.get(pair, texts) == texts else None
+    return wanted
+
+
+async def _allow_pairs(
+    input: ConflictsResolveInput,
+    wanted: _Pairs,
+    *,
+    now: datetime,
+    by: str,
+    reason: str,
+) -> None:
+    """Allowlist the `wanted` pairs (`_wanted_pairs`): the conflict check skips a pair
+    while both rows hold the text the resolve read. The keys and the texts are the ones
+    on the heads the resolve read before its settle write, so an edit that lands after
+    that read is judged again at its next write.
+
+    A pair also stays an exception by key when the live pair holds no hash, or is bound
+    to other texts that one writer's rows still hold. One row serves every identity's
+    rows under its two keys, so the second pair of texts allowed under one key pair
+    makes it an exception by key until an administrator removes it."""
+    from server.memory.store import conflicts as conflicts_repo
+
     live = await conflicts_repo.allowlist_pairs(
         input.org, input.namespace, [pair for pair, texts in wanted.items() if texts is not None]
     )
@@ -951,23 +976,12 @@ async def handle_conflicts_allowlist_remove(
         if input.memory_key_a < input.memory_key_b
         else (input.memory_key_b, input.memory_key_a)
     )
-    # Check existence first so we return removed=False rather than the
-    # mutation silently no-op'ing.
-    if not await conflicts_repo.allowlist_exists(
+    removed = await conflicts_repo.allowlist_remove(
         input.org,
         input.namespace,
         a,
         b,
-    ):
-        return ConflictsAllowlistRemoveOutput(removed=False)
-    now = naive_utc_now()
-    audit_note = f"unallow:{(input.reason or '')[:256]}:{(input.removed_by or '')[:128]}"
-    await conflicts_repo.allowlist_remove(
-        input.org,
-        input.namespace,
-        a,
-        b,
-        audit_note,
-        now,
+        reason=input.reason or "",
+        removed_by=input.removed_by or "",
     )
-    return ConflictsAllowlistRemoveOutput(removed=True)
+    return ConflictsAllowlistRemoveOutput(removed=removed)

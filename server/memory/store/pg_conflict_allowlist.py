@@ -99,13 +99,14 @@ async def upsert(rows: Sequence[Mapping[str, Any]]) -> None:
         await conn.execute(UPSERT, *_columns(kept))
 
 
-async def remove(org: str, namespace: str, key_a: str, key_b: str) -> None:
-    """Delete the pair under its namespace's refusal locks."""
+async def remove(org: str, namespace: str, key_a: str, key_b: str) -> bool:
+    """Delete the pair under its namespace's refusal locks; whether it was stored."""
     if unstorable_pair(org, namespace, key_a, key_b):
-        return  # no row holds what Postgres cannot store
+        return False  # no row holds what Postgres cannot store
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, _identities([{"org": org, "namespace": namespace}]))
-        await conn.execute(DELETE, org, namespace, key_a, key_b)
+        status = await conn.execute(DELETE, org, namespace, key_a, key_b)
+    return int(status.split()[-1]) > 0
 
 
 async def listed(org: str, namespace: str, limit: int) -> list[dict[str, Any]]:
@@ -144,20 +145,6 @@ async def pairs_of(
     return [dict(r) for r in rows]
 
 
-async def exists(org: str, namespace: str, key_a: str, key_b: str) -> bool:
-    if unstorable_pair(org, namespace, key_a, key_b):
-        return False
-    row = await pg.fetchrow(
-        "SELECT 1 FROM loom.conflict_allowlist "
-        "WHERE org = $1 AND namespace = $2 AND memory_key_a = $3 AND memory_key_b = $4",
-        org,
-        namespace,
-        key_a,
-        key_b,
-    )
-    return row is not None
-
-
 async def peers(org: str, namespace: str, memory_key: str) -> list[dict[str, Any]]:
     """The exceptions that join `memory_key` to another key, through the primary key for
     the first side and `conflict_allowlist_by_key_b` for the second."""
@@ -191,22 +178,6 @@ async def among(org: str, namespace: str, keys: Sequence[str]) -> list[dict[str,
         names,
     )
     return [_row(r) for r in rows]
-
-
-async def counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
-    """The pairs per (org, namespace) of `orgs`, of the `org/namespace` pairs `keys` only
-    when given: what an instance export leaves behind."""
-    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
-    where = "org = ANY($1::text[])"
-    if keys is not None:
-        args.append([k for k in keys if not pg.unstorable(k)])
-        where += " AND org || '/' || namespace = ANY($2::text[])"
-    rows = await pg.fetch(
-        f"SELECT org, namespace, count(*) AS n FROM loom.conflict_allowlist WHERE {where} "
-        "GROUP BY org, namespace",
-        *args,
-    )
-    return [dict(r) for r in rows]
 
 
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:

@@ -40,6 +40,7 @@ class Store:
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
         self.held = False
         self.rows: list[dict[str, Any]] = []
+        self.deleted = 1
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[Any]:
@@ -54,7 +55,7 @@ class Store:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.statements.append((sql, args))
-        return "INSERT 0 1"
+        return f"DELETE {self.deleted}" if sql.startswith("DELETE") else "INSERT 0 1"
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         self.statements.append((sql, args))
@@ -144,7 +145,10 @@ async def test_text_postgres_cannot_store_is_refused_before_any_statement(store:
 
 
 async def test_a_remove_deletes_the_pair_with_no_mutation(store: Store) -> None:
-    await conflicts.allowlist_remove("o", "n", "a", "b", "unallow:why:me", AT, ch=NoClickHouse())
+    removed = await conflicts.allowlist_remove(
+        "o", "n", "a", "b", reason="why", removed_by="me", ch=NoClickHouse()
+    )
+    assert removed
     sql = store.sql()
     assert sql[0] == "BEGIN" and sql[-1] == "COMMIT"
     assert refusals._TRY_SHARED in sql
@@ -153,26 +157,24 @@ async def test_a_remove_deletes_the_pair_with_no_mutation(store: Store) -> None:
     assert not any("ALTER" in s or "tombstoned_at" in s for s in sql)
 
 
-async def test_the_remove_op_checks_then_deletes_the_canonical_pair(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+async def test_the_remove_op_answers_from_the_delete_of_the_canonical_pair(
+    store: Store,
 ) -> None:
-    store.rows = [{"?column?": 1}]
+    # Fails while the op reads the pair first: two removes at once could both answer true.
     out = await conflicts_ops.handle_conflicts_allowlist_remove(
         ConflictsAllowlistRemoveInput(
             org="o", namespace="n", memory_key_a="b", memory_key_b="a", reason="no longer"
         )
     )
     assert out.removed
-    exists, *_, delete = [(s, a) for s, a in store.statements if s not in ("BEGIN", "COMMIT")]
-    assert exists[1] == ("o", "n", "a", "b")
-    assert delete == (pg_conflict_allowlist.DELETE, ("o", "n", "a", "b"))
-    store.statements.clear()
-    store.rows = []
+    sql = store.sql()
+    assert sql[0] == "BEGIN" and sql[-2:] == [pg_conflict_allowlist.DELETE, "COMMIT"]
+    assert store.statements[-2][1] == ("o", "n", "a", "b")
+    store.deleted = 0
     out = await conflicts_ops.handle_conflicts_allowlist_remove(
         ConflictsAllowlistRemoveInput(org="o", namespace="n", memory_key_a="a", memory_key_b="b")
     )
     assert not out.removed
-    assert not [s for s in store.sql() if s.startswith("DELETE")]
 
 
 async def test_the_conflict_checks_peer_read_reads_postgres(store: Store) -> None:
@@ -199,7 +201,7 @@ async def test_the_conflict_checks_peer_read_reads_postgres(store: Store) -> Non
     assert args == ("o", "n", "k")
 
 
-async def test_the_list_pairs_exists_and_dispute_reads_read_postgres(store: Store) -> None:
+async def test_the_list_pairs_and_dispute_reads_read_postgres(store: Store) -> None:
     allowed = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     store.rows = [
         {
@@ -218,37 +220,27 @@ async def test_the_list_pairs_exists_and_dispute_reads_read_postgres(store: Stor
     assert listed[0]["allowed_at"] == allowed.replace(tzinfo=None)
     held = await conflicts.allowlist_pairs("o", "n", [("a", "b")], ch=NoClickHouse())
     assert held == {("a", "b"): ("1", "2")}
-    assert await conflicts.allowlist_exists("o", "n", "a", "b", ch=NoClickHouse())
     got = await definition_exceptions.definition_exceptions(
         "o", "n", ["a", "b", "c"], ch=NoClickHouse()
     )
     assert got[0]["allowed_at"] == allowed.replace(tzinfo=None)
-    listing, pairs, exists, among = store.statements
+    listing, pairs, among = store.statements
     assert "ORDER BY allowed_at DESC" in listing[0] and listing[1] == ("o", "n", 5)
     assert pairs[1] == ("o", "n", ["a"], ["b"])
-    assert exists[1] == ("o", "n", "a", "b")
     assert "memory_key_a = ANY($3::text[]) AND memory_key_b = ANY($3::text[])" in among[0]
     assert among[1] == ("o", "n", ["a", "b", "c"])
 
 
 async def test_a_key_postgres_cannot_store_reads_as_no_pair(store: Store) -> None:
     assert await conflicts.allowlisted_peers("o", "n", "k\x00") == {}
-    assert not await conflicts.allowlist_exists("o", "n", "a\x00", "b")
     assert await conflicts.allowlist_pairs("o", "n", [("a\x00", "b")]) == {}
-    await conflicts.allowlist_remove("o", "n", "a\x00", "b", "", AT)
+    assert not await conflicts.allowlist_remove("o", "n", "a\x00", "b", reason="", removed_by="")
     assert store.statements == []
 
 
-async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(store: Store) -> None:
     from server.cli import instance_export
-    from server.memory.store import pg_working_memory
 
-    async def no_blocks(orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-        return []
-
-    monkeypatch.setattr(pg_working_memory, "counts", no_blocks)
     store.rows = [{"org": "o", "namespace": "n", "n": 3}]
 
     class Counts:
@@ -264,9 +256,15 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
     assert "loom.conflict_allowlist" not in ch.sql[-1]
-    ((sql, args),) = store.statements
-    assert "FROM loom.conflict_allowlist" in sql and args == (["o"], ["o/n", "o/"])
-    assert [(r["kind"], r["n"]) for r in left["rows"]] == [("conflict_allowlist", 3), ("tasks", 1)]
+    # One statement per moved table, the blocks' and the pairs'.
+    (blocks, blocks_args), (pairs, pairs_args) = store.statements
+    assert "FROM loom.working_memory" in blocks and "FROM loom.conflict_allowlist" in pairs
+    assert blocks_args == pairs_args == (["o"], ["o/n", "o/"])
+    assert [(r["kind"], r["n"]) for r in left["rows"]] == [
+        ("conflict_allowlist", 3),
+        ("tasks", 1),
+        ("working_memory", 3),
+    ]
 
 
 async def test_under_clickhouse_only_no_allowlist_call_reaches_postgres(
@@ -282,12 +280,14 @@ async def test_under_clickhouse_only_no_allowlist_call_reaches_postgres(
     class CH:
         def __init__(self) -> None:
             self.sent: list[str] = []
+            self.params: list[dict[str, Any]] = []
 
         async def insert(self, table: str, rows: Any, **_: Any) -> None:
             self.sent.append(f"insert {table}")
 
-        async def execute(self, sql: str, **_: Any) -> None:
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
             self.sent.append(sql)
+            self.params.append(params)
 
         async def query_all(self, sql: str, **_: Any) -> list[Any]:
             self.sent.append(sql)
@@ -295,16 +295,53 @@ async def test_under_clickhouse_only_no_allowlist_call_reaches_postgres(
 
         async def query_one(self, sql: str, **_: Any) -> Any:
             self.sent.append(sql)
-            return None
+            return {"1": 1}  # the pair is live
 
     ch = CH()
     await conflicts.allowlist_insert([_pair()], ch=ch)
-    await conflicts.allowlist_remove("o", "n", "a", "b", "note", AT, ch=ch)
+    assert await conflicts.allowlist_remove(
+        "o", "n", "a", "b", reason="why", removed_by="me", ch=ch
+    )
     await conflicts.allowlisted_peers("o", "n", "a", ch=ch)
     await conflicts.allowlist_pairs("o", "n", [("a", "b")], ch=ch)
-    await conflicts.allowlist_exists("o", "n", "a", "b", ch=ch)
     await conflicts.allowlist_list("o", "n", ch=ch)
     await definition_exceptions.definition_exceptions("o", "n", ["a", "b"], ch=ch)
     assert ch.sent[0] == "insert loom.conflict_allowlist"
-    assert "ALTER TABLE loom.conflict_allowlist" in ch.sent[1]
-    assert all("loom.conflict_allowlist FINAL" in s for s in ch.sent[2:])
+    # The remove reads the live pair, then tombstones it with its note.
+    assert "loom.conflict_allowlist FINAL" in ch.sent[1]
+    assert "ALTER TABLE loom.conflict_allowlist" in ch.sent[2]
+    assert ch.params[0]["note"] == "unallow:why:me"
+    assert all("loom.conflict_allowlist FINAL" in s for s in ch.sent[3:])
+
+
+async def test_under_postgres_curation_tombstone_sends_no_postgres_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The namespace's Postgres pairs are pg_curation.delete's; this step deletes the
+    # ClickHouse rows the boot copy kept.
+    from server.erasure.store import steps_ledgers
+
+    def no_postgres(*_: Any, **__: Any) -> Any:
+        raise AssertionError("curation.tombstone reached Postgres")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for name in ("transaction", "dedicated", "fetch", "fetchrow", "fetchval", "execute"):
+        monkeypatch.setattr(pg, name, no_postgres)
+
+    class CH:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return {"n": 1}  # each table holds a row
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.sent.append(" ".join(sql.split()))
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            # The mutation's row in system.mutations: done.
+            return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
+
+    ch = CH()
+    assert await steps_ledgers.delete_curation_by_namespace("o", "n", ch=ch) == 3
+    assert any(s.startswith("ALTER TABLE loom.conflict_allowlist DELETE") for s in ch.sent)
