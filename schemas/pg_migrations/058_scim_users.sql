@@ -4,12 +4,16 @@
 -- email), so a deactivation keeps the email out of every org. Every text value is stored
 -- escaped (`pg.escape_text`), so a row whose userName, email or subjects hold a NUL or a
 -- lone surrogate is kept: a deactivated row is the only thing that keeps an email with no
--- account out. Copied from ClickHouse at the upgrade's boot (server/core/pg_copy.py), every
--- row, deleted and deactivated ones too. No sweep: as in ClickHouse, rows are kept.
+-- account out. `folded` holds the userName lower-cased by the server, then escaped, for a
+-- match in any case: Postgres's lower() follows the database's locale, which under C folds
+-- ASCII letters alone. Copied from ClickHouse at the upgrade's boot
+-- (server/core/pg_copy.py), every row, deleted and deactivated ones too. No sweep: as in
+-- ClickHouse, rows are kept.
 CREATE TABLE IF NOT EXISTS loom.scim_users (
     org text COLLATE "C" NOT NULL DEFAULT '',
     id text COLLATE "C" NOT NULL,
     user_name text NOT NULL,
+    folded text COLLATE "C" NOT NULL,
     email text NOT NULL,
     emails text NOT NULL DEFAULT '[]',
     addresses text[] NOT NULL DEFAULT '{}',
@@ -22,19 +26,24 @@ CREATE TABLE IF NOT EXISTS loom.scim_users (
     PRIMARY KEY (org, id)
 );
 
--- The indexes key a text by its first 256 characters, and each read compares the whole
--- value too: an index entry holds at most about 2.7 kB, and ClickHouse holds a userName,
--- address or subject of any length, which the copy and SCIM must store all the same.
+-- The indexes key a text by its first 256 characters (`loom.scim_key`, and `loom.scim_keys`
+-- for an array), and each read compares the whole value too: an index entry holds at most
+-- about 2.7 kB, and ClickHouse holds a userName, address or subject of any length, which
+-- the copy and SCIM must store all the same. A read names the same function as its index,
+-- so the bound is written here alone.
+CREATE OR REPLACE FUNCTION loom.scim_key(t text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT left(t, 256) $$;
 CREATE OR REPLACE FUNCTION loom.scim_keys(texts text[]) RETURNS text[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS $$ SELECT ARRAY(SELECT left(t, 256) FROM unnest(texts) AS t) $$;
+    AS $$ SELECT ARRAY(SELECT loom.scim_key(t) FROM unnest(texts) AS t) $$;
 
 -- A userName in any case (a provider's filter, and the check that no other live user holds
 -- it), and the live users in userName order, with their count, for a listing page.
 CREATE INDEX IF NOT EXISTS scim_users_user_name_folded
-    ON loom.scim_users (org, left(lower(user_name), 256)) WHERE NOT deleted;
+    ON loom.scim_users (org, loom.scim_key(folded)) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS scim_users_user_name
-    ON loom.scim_users (org, left(user_name, 256), id) WHERE NOT deleted;
+    ON loom.scim_users (org, loom.scim_key(user_name), id) WHERE NOT deleted;
 -- A listing filtered by an address among the `emails` entries, or among the work ones.
 CREATE INDEX IF NOT EXISTS scim_users_addresses
     ON loom.scim_users USING GIN (loom.scim_keys(addresses));
@@ -42,7 +51,7 @@ CREATE INDEX IF NOT EXISTS scim_users_work_addresses
     ON loom.scim_users USING GIN (loom.scim_keys(work_addresses));
 -- Whether another deactivated user's email reaches a subject a reactivation would let go.
 CREATE INDEX IF NOT EXISTS scim_users_inactive
-    ON loom.scim_users (org, left(email, 256)) WHERE NOT active;
+    ON loom.scim_users (org, loom.scim_key(email)) WHERE NOT active;
 -- The subjects a deleted user's row names, for a restore.
 CREATE INDEX IF NOT EXISTS scim_users_subjects
     ON loom.scim_users USING GIN (loom.scim_keys(subjects));

@@ -223,9 +223,9 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
 async def test_every_read_goes_to_postgres(postgres: _Postgres) -> None:
     alice = scim.user_id("alice@x.io")
     postgres.answers["FROM loom.scim_users WHERE org = $1 AND id = $2"] = _stored("alice@x.io")
-    postgres.answers["lower(user_name) = lower($2)"] = _stored("alice@x.io")
+    postgres.answers["AND folded = $2"] = _stored("alice@x.io")
     postgres.answers["SELECT count(*) FROM loom.scim_users"] = 1
-    postgres.answers["ORDER BY left(user_name, 256), id"] = [_stored("alice@x.io")]
+    postgres.answers["ORDER BY loom.scim_key(user_name), id"] = [_stored("alice@x.io")]
     postgres.answers["SELECT DISTINCT s FROM"] = [{"s": "bob"}]
     postgres.answers["SELECT EXISTS"] = True
     assert (await scim.get(alice) or {})["email"] == "alice@x.io"
@@ -237,10 +237,9 @@ async def test_every_read_goes_to_postgres(postgres: _Postgres) -> None:
     sent = [(sql, args) for sql, args in postgres.sent]
     by_id, folded, count, page, count_all, page_all, deactivated, deleted = sent
     assert by_id[1] == ("", alice)
-    assert "NOT deleted" in folded[0] and folded[1] == ("", "Alice@X.io")
+    assert "NOT deleted" in folded[0] and folded[1] == ("", "alice@x.io")
     # Each index keys a text by its first 256 characters, and the whole value is compared.
-    assert "left(lower(user_name), 256) = left(lower($2), 256)" in folded[0]
-    assert "AND lower(user_name) = lower($2)" in folded[0]
+    assert "loom.scim_key(folded) = loom.scim_key($2) AND folded = $2" in folded[0]
     # The work entries' addresses, on their GIN index; the offset is startIndex less one.
     assert "loom.scim_keys(work_addresses) @> loom.scim_keys(ARRAY[$2]::text[])" in count[0]
     assert "AND work_addresses @> ARRAY[$2]::text[]" in count[0]
@@ -267,9 +266,10 @@ async def test_a_write_stores_every_text_escaped_and_reads_it_back_as_written(
     await scim._write(row)
     ((sql, args),) = postgres.sent
     assert "ON CONFLICT (org, id) DO UPDATE" in sql and "created_at = " not in sql
-    org, uid, user_name, email, emails, addresses, work, subjects, active, deleted = args
+    org, uid, user_name, email, emails, addresses, work, subjects, active, deleted, folded = args
     assert (org, uid, active, deleted) == ("", row["id"], False, False)
     assert user_name == pg.escape_text("Bob\ud800") and email == pg.escape_text("bob\x00@x.io")
+    assert folded == pg.escape_text("bob\ud800") and "folded = EXCLUDED.folded" in sql
     assert addresses == work == [pg.escape_text("bob\x00@x.io")]
     assert subjects == [pg.escape_text("bob\x00"), pg.escape_text("sa:\x01")]
     assert not pg.unstorable([user_name, email, emails, addresses, subjects])
@@ -298,11 +298,18 @@ async def test_a_lookup_escapes_its_parameters(postgres: _Postgres) -> None:
     await scim.deleted_subjects(["b\x00ob"])
     assert await scim.get("not\x00an-id") is None  # an id from the path: no statement
     params = [args for _, args in postgres.sent]
-    assert params[0][1] == pg.escape_text("Al\x00ice")
+    assert params[0][1] == pg.escape_text("al\x00ice")
     assert params[1][1] == pg.escape_text("a\ud800@x.io")
     assert params[3][1] == [pg.escape_text("b\x00ob")]
     assert len(params) == 4
     assert not pg.unstorable([list(p) for p in params])
+
+
+async def test_a_find_folds_a_capital_past_ascii_in_python(postgres: _Postgres) -> None:
+    # Postgres's lower() leaves the É under the C locale; ClickHouse's lowerUTF8 folds it.
+    await scim.find(" ÉLODIE@example.com ")
+    ((sql, args),) = postgres.sent
+    assert args == ("", "élodie@example.com") and "lower(" not in sql
 
 
 async def test_a_failed_deactivation_read_refuses_the_sign_in(postgres: _Postgres) -> None:
@@ -324,7 +331,9 @@ async def test_another_inactive_user_is_read_in_postgres_from_the_accounts_email
     assert ch.statements == [scim._REACHING, scim._REACHING]
     assert ch.params == [{"s": "bob"}, {"s": "bob"}]
     ((sql, args),) = postgres.sent
-    assert "NOT active AND id <> $2 AND left(email, 256) = ANY(loom.scim_keys($3::text[]))" in sql
+    assert (
+        "NOT active AND id <> $2 AND loom.scim_key(email) = ANY(loom.scim_keys($3::text[]))" in sql
+    )
     assert "AND email = ANY($3::text[])" in sql
     assert args == ("", "uid-1", [pg.escape_text("Bob\x00@x.io")])
 
@@ -490,6 +499,7 @@ async def test_the_copy_keeps_every_row_under_the_cells_org_with_its_text_escape
     assert [r["org"] for r in rows] == ["", ""] and "version" not in rows[0]
     bob, carol = rows
     assert bob["user_name"] == pg.escape_text("Bob\ud800")
+    assert bob["folded"] == pg.escape_text("bob\ud800") and carol["folded"] == "carol@x.io"
     assert bob["email"] == pg.escape_text("bob\x00@x.io")
     assert bob["subjects"] == [pg.escape_text("bob\x00")]
     assert (bob["active"], bob["deleted"], carol["deleted"]) == (False, False, True)

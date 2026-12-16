@@ -1,8 +1,10 @@
 """SCIM users under the Postgres authority, on a real Postgres (LOOM_PG_DSN) and ClickHouse
-(LOOM_CH_HOST), each test in a Postgres database of its own: the upgrade's copy moves every
-SCIM user, deactivated and deleted ones too, and stops the boot when a user did not land; a
-deactivated row whose email and userName hold a NUL still keeps that email out and is found
-by its userName in any case; a userName, email or subject longer than an index entry holds
+(LOOM_CH_HOST), each test in a Postgres database of its own, of the C locale, under which
+Postgres's lower() folds ASCII letters alone: the upgrade's copy moves every SCIM user,
+deactivated and deleted ones too, and stops the boot when a user did not land; a deactivated
+row whose email and userName hold a NUL still keeps that email out and is found by its
+userName in any case; a userName with a capital past ASCII is found in another case, and no
+second live user takes it; a userName, email or subject longer than an index entry holds
 is copied, written and found; SCIM's create, patch, deactivation, reactivation and delete
 write Postgres alone; the person check of a SCIM-enforced cell admits a person provisioned
 after the copy and refuses one deactivated after it; `_held_by_another_inactive` answers as
@@ -79,7 +81,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
     monkeypatch.setattr(account_lifecycle, "_stopper", stopped)
     monkeypatch.setattr(settings, "scim_token", "s" * 40)
     authz._ENDED.clear()
-    async with own_database() as dsn:
+    async with own_database(locale="C") as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
@@ -181,7 +183,7 @@ async def test_the_copy_moves_every_user_and_a_deactivated_one_keeps_its_email_o
     carol = f"carol-{u}@example.com"
     rows = [
         _row(alice),
-        _row(bob, user_name=f"Bob\x00-{u}", active=0, subjects=[f"bob-{u}"]),
+        _row(bob, user_name=f"Bób\x00-{u}", active=0, subjects=[f"bob-{u}"]),
         _row(carol, active=0, deleted=1, emails="[]", subjects=[f"carol-{u}\x00"]),
     ]
     seeded.extend(r["id"] for r in rows)
@@ -198,11 +200,11 @@ async def test_the_copy_moves_every_user_and_a_deactivated_one_keeps_its_email_o
     stored = await admin.fetchrow(
         "SELECT org, user_name, email FROM loom.scim_users WHERE id = $1", rows[1]["id"]
     )
-    assert tuple(stored) == ("", f"Bob\x010-{u}", f"bob-{u}\x010@example.com")
+    assert tuple(stored) == ("", f"Bób\x010-{u}", f"bob-{u}\x010@example.com")
     # The deactivated row keeps its email out, deleted ones too; a userName in any case finds it.
     assert await scim.deactivated(bob) and await scim.deactivated(carol)
     assert not await scim.deactivated(alice)
-    assert (await scim.find(f"BOB\x00-{u.upper()}") or {}).get("email") == bob
+    assert (await scim.find(f"BÓB\x00-{u.upper()}") or {}).get("email") == bob
     assert await scim.find(carol) is None
     assert await scim.deleted_subjects([f"carol-{u}\x00", f"bob-{u}"]) == {f"carol-{u}\x00"}
     assert await pg_copy.copy_at_boot(ch, [scim.COPY]) == 0
@@ -281,12 +283,14 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert row["org"] == "" and row["active"] and not row["deleted"]
         assert row["user_name"] == email and row["addresses"] == row["work_addresses"] == [email]
         assert (row["created_at"], row["updated_at"]) == (made["created_at"], made["updated_at"])
-        assert await scim.get(uid) == {k: v for k, v in row.items() if k != "org"}
+        assert row["folded"] == email
+        assert await scim.get(uid) == {k: v for k, v in row.items() if k not in ("org", "folded")}
 
         home = [{"value": f"Home-{u}@example.com", "type": "home"}]
         await scim.update(uid, user_name=f"Dana-{u}", emails=[*json.loads(row["emails"]), *home])
         row = await stored()
         assert row["user_name"] == f"Dana-{u}" and row["updated_at"] > made["updated_at"]
+        assert row["folded"] == f"dana-{u}"
         assert row["addresses"] == [email, f"home-{u}@example.com"]
         assert row["work_addresses"] == [email]
         assert (await scim.find(f"dana-{u.upper()}") or {}).get("id") == uid
@@ -304,6 +308,24 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert await scim.get(uid) is None and await scim.deactivated(email)
         assert await scim.find(f"Dana-{u}") is None
     assert not [q for q in await _logged(tag) if "scim_users" in q]
+
+
+async def test_a_username_with_a_capital_past_ascii_is_found_and_held_in_any_case(
+    admin: Any, ch: Any
+) -> None:
+    await pg_copy.copy_at_boot(ch, [scim.COPY])
+    u = uuid.uuid4().hex[:8]
+    email = f"elodie-{u}@example.com"
+    entry = [{"value": email, "type": "work", "primary": True}]
+    made = await scim.create(f"ÉLODIE-{u}@example.com", email, active=True, emails=entry)
+    assert (await scim.find(f"élodie-{u}@example.com") or {}).get("id") == made["id"]
+    other = f"other-{u}@example.com"
+    entry = [{"value": other, "type": "work", "primary": True}]
+    with pytest.raises(scim.Exists):
+        await scim.create(f"élodie-{u}@example.com", other, active=True, emails=entry)
+    taken = await _create(other)
+    with pytest.raises(scim.Exists):
+        await scim.update(taken["id"], user_name=f"Élodie-{u}@example.com")
 
 
 async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
@@ -424,8 +446,9 @@ async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tup
 
 async def test_the_reads_use_their_indexes(admin: Any) -> None:
     await admin.execute(
-        "INSERT INTO loom.scim_users (org, id, user_name, email, addresses, active, deleted, "
-        "subjects) SELECT '', 'id-' || n, 'User' || n || '@x.io', 'u' || n || '@x.io', "
+        "INSERT INTO loom.scim_users (org, id, user_name, folded, email, addresses, active, "
+        "deleted, subjects) SELECT '', 'id-' || n, 'User' || n || '@x.io', "
+        "'user' || n || '@x.io', 'u' || n || '@x.io', "
         "ARRAY['u' || n || '@x.io'], n % 100 <> 0, n % 1000 = 0, "
         "CASE WHEN n % 1000 = 0 THEN ARRAY['s' || n] ELSE '{}' END "
         "FROM generate_series(1, 20000) AS n"

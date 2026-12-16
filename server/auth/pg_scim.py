@@ -4,10 +4,12 @@ under org '' with the id `scim.user_id` makes, so its users reach every org as i
 ClickHouse. Every text value is stored escaped (`pg.escape_text`) and every lookup escapes
 its parameters the same way, so a userName, email or subject holding a NUL or a lone
 surrogate is kept and found: a deactivated row is what keeps an email with no account out.
-The indexes key a text by its first 256 characters (`loom.scim_keys` for an array), so a
-text of any length is stored as ClickHouse stores it, and each read compares the whole value
-too. A row comes back as the ClickHouse table's, `active` and `deleted` as 0 or 1. Copied
-from ClickHouse at the upgrade's boot."""
+`folded` holds the userName lower-cased by Python, then escaped: Postgres's lower() folds
+ASCII letters alone under the C locale, while ClickHouse folds with lowerUTF8. The indexes
+key a text by its first 256 characters (`loom.scim_key`, `loom.scim_keys` for an array), so
+a text of any length is stored as ClickHouse stores it, and each read compares the whole
+value too. A row comes back as the ClickHouse table's, `active` and `deleted` as 0 or 1.
+Copied from ClickHouse at the upgrade's boot."""
 
 from __future__ import annotations
 
@@ -15,18 +17,32 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
-from server.core.datetimes import as_aware_utc
+from server.core import pg, pg_copy
 
 # The cell's SCIM users are under no org.
 CELL = ""
 _TEXTS = ("user_name", "email", "emails")
 _ARRAYS = ("addresses", "work_addresses", "subjects")
-_COPIED = ("org", "id", *_TEXTS, *_ARRAYS, "active", "deleted", "created_at", "updated_at")
+_COPIED = (
+    "org",
+    "id",
+    *_TEXTS,
+    *_ARRAYS,
+    "active",
+    "deleted",
+    "created_at",
+    "updated_at",
+    "folded",
+)
 _SELECT = (
     "SELECT id, user_name, email, emails, addresses, work_addresses, active::int AS active, "
     "deleted::int AS deleted, subjects, created_at, updated_at FROM loom.scim_users"
 )
+
+
+def _folded(user_name: str) -> str:
+    """`user_name` as the `folded` column holds it, for a match in any case."""
+    return pg.escape_text(user_name.lower())
 
 
 def _escaped(values: Sequence[str]) -> list[str]:
@@ -59,10 +75,9 @@ async def find(user_name: str) -> dict[str, Any] | None:
     """The live user whose userName is `user_name` in any case, on its folded index."""
     row = await pg.fetchrow(
         f"{_SELECT} WHERE org = $1 AND NOT deleted "
-        "AND left(lower(user_name), 256) = left(lower($2), 256) "
-        "AND lower(user_name) = lower($2) LIMIT 1",
+        "AND loom.scim_key(folded) = loom.scim_key($2) AND folded = $2 LIMIT 1",
         CELL,
-        pg.escape_text(user_name),
+        _folded(user_name),
     )
     return None if row is None else _row(row)
 
@@ -85,7 +100,8 @@ async def page(
     total = await pg.fetchval(f"SELECT count(*) FROM loom.scim_users WHERE {where}", *args)
     n = len(args)
     rows = await pg.fetch(
-        f"{_SELECT} WHERE {where} ORDER BY left(user_name, 256), id LIMIT ${n + 1} OFFSET ${n + 2}",
+        f"{_SELECT} WHERE {where} ORDER BY loom.scim_key(user_name), id "
+        f"LIMIT ${n + 1} OFFSET ${n + 2}",
         *args,
         count,
         skip,
@@ -133,7 +149,7 @@ async def inactive_among(uid: str, emails: Sequence[str]) -> bool:
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.scim_users WHERE org = $1 AND NOT active "
-            "AND id <> $2 AND left(email, 256) = ANY(loom.scim_keys($3::text[])) "
+            "AND id <> $2 AND loom.scim_key(email) = ANY(loom.scim_keys($3::text[])) "
             "AND email = ANY($3::text[]))",
             CELL,
             uid,
@@ -177,12 +193,12 @@ async def upsert(row: dict[str, Any]) -> tuple[datetime, datetime]:
     when it was created and when this write landed, on the Postgres clock."""
     stored = await pg.fetchrow(
         "INSERT INTO loom.scim_users (org, id, user_name, email, emails, addresses, "
-        "work_addresses, subjects, active, deleted) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) "
+        "work_addresses, subjects, active, deleted, folded) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "
         "ON CONFLICT (org, id) DO UPDATE SET user_name = EXCLUDED.user_name, "
-        "email = EXCLUDED.email, emails = EXCLUDED.emails, addresses = EXCLUDED.addresses, "
-        "work_addresses = EXCLUDED.work_addresses, active = EXCLUDED.active, "
-        "deleted = EXCLUDED.deleted, subjects = EXCLUDED.subjects, "
+        "folded = EXCLUDED.folded, email = EXCLUDED.email, emails = EXCLUDED.emails, "
+        "addresses = EXCLUDED.addresses, work_addresses = EXCLUDED.work_addresses, "
+        "active = EXCLUDED.active, deleted = EXCLUDED.deleted, subjects = EXCLUDED.subjects, "
         "updated_at = clock_timestamp() RETURNING created_at, updated_at",
         CELL,
         row["id"],
@@ -190,6 +206,7 @@ async def upsert(row: dict[str, Any]) -> tuple[datetime, datetime]:
         *(_escaped(row[name]) for name in _ARRAYS),
         bool(row["active"]),
         bool(row["deleted"]),
+        _folded(row["user_name"]),
     )
     return stored["created_at"], stored["updated_at"]
 
@@ -212,8 +229,9 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
             **{name: _escaped(r[name]) for name in _ARRAYS},
             "active": bool(r["active"]),
             "deleted": bool(r["deleted"]),
-            "created_at": as_aware_utc(r["created_at"]).isoformat(),
-            "updated_at": as_aware_utc(r["updated_at"]).isoformat(),
+            "created_at": pg_copy.json_time(r["created_at"]),
+            "updated_at": pg_copy.json_time(r["updated_at"]),
+            "folded": _folded(r["user_name"]),
         }
         for r in page
     ]
