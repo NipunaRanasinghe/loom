@@ -292,9 +292,10 @@ class ConflictsAllowlistRemoveInput(BaseModel):
     memory_key_a: str
     # The other key of the pair.
     memory_key_b: str
-    # Who revoked it; appended with `reason` to the pair's stored reason.
+    # Who revoked it, kept only under the ClickHouse authority: appended with `reason` to
+    # the removed row's reason, which no read serves. Under Postgres the row is deleted.
     removed_by: str = ""
-    # Why; appended to the pair's stored reason.
+    # Why, kept only under the ClickHouse authority, as `removed_by` is.
     reason: str = ""
 
 

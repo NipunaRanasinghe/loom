@@ -1091,6 +1091,13 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
 
 
+async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The remove reads the live pair, then tombstones it (the case answers the read)."""
+    from server.memory.store import conflicts as C
+
+    await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1116,7 +1123,6 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
-    await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
@@ -3880,6 +3886,15 @@ def cases() -> list[Case]:
             "server.insights.store.audit",
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "allowlist_remove",
+            "server.memory.store.conflicts",
+            _allowlist_remove,
+            {},
+            rows=lambda sql, _p: (
+                [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
         ),
         Case(
             "plane_services",

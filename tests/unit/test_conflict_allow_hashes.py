@@ -24,6 +24,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch as core_ch
 from server.core import pg
+from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_conflicts import ConflictsAllowlistListInput, ConflictsResolveInput
 from server.memory.app import conflicts as cf
@@ -38,7 +39,7 @@ from server.memory.domain.definition_disputes import (
     holds,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
-from server.memory.store import MemoryRow, pg_memory
+from server.memory.store import MemoryRow, pg_conflict_allowlist, pg_memory
 from server.memory.store import conflicts as repo
 from server.memory.store.rows import stored_value_text
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -411,12 +412,46 @@ async def test_under_postgres_the_probe_reads_the_heads_not_loom_memory(
         asked.append(args)
         return world.holds(world.heads, *args[2:])
 
+    # Under Postgres the allowlist is Postgres's too: the world's pairs stand for it.
+    async def pairs_of(org: str, ns: str, pairs: Any) -> list[dict[str, Any]]:
+        return [dict(world.pairs[p]) for p in pairs if p in world.pairs]
+
+    async def upsert(rows: list[dict[str, Any]]) -> None:
+        world.pairs.update({(r["memory_key_a"], r["memory_key_b"]): dict(r) for r in rows})
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "pair_still_held", from_heads)
+    monkeypatch.setattr(pg_conflict_allowlist, "pairs_of", pairs_of)
+    monkeypatch.setattr(pg_conflict_allowlist, "upsert", upsert)
     await _allow(target)
     assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
     assert asked == [("o", "n", A, _sha(MONDAY), B, _sha(FRIDAY))]
     assert not any("loom.memory FINAL" in sql for sql in world.statements)
+
+
+async def test_under_postgres_an_allow_of_keys_too_long_to_index_settles_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the allow settles before its pair is refused: the conflict is settled,
+    the answer is a 422 that says nothing was written, and the next write flags the pair
+    again. ClickHouse holds such a pair, and allows it."""
+    long_a, long_b = "plan/" + "a" * 1300, "plan/" + "b" * 1300
+    world.put(1, long_a, MONDAY, peer=2)
+    target = world.put(2, long_b, FRIDAY, peer=1)
+    settled: list[str] = []
+
+    async def settle(org: str, **_: Any) -> list[dict[str, Any]]:
+        settled.append(org)
+        return []
+
+    monkeypatch.setattr(repo, "settle", settle)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ValidationError, match="longer than the allowlist can index"):
+        await _allow(target)
+    assert settled == [] and world.pairs == {}
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert (await _allow(target)).resolved
+    assert settled == ["o"] and set(world.pairs) == {(long_a, long_b)}
 
 
 async def test_an_allow_of_the_same_two_texts_keeps_the_pair_bound(world: _World) -> None:

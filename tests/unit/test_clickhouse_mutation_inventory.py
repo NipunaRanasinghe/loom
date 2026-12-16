@@ -58,6 +58,8 @@ _EXPECTED_MUTATIONS = Counter(
         # requests are jobs, not waited for: no path of that authority reads it.
         ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "DELETE"): 1,
         ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
+        # conflicts.allowlist_remove's tombstone, under the ClickHouse authority alone: under
+        # the Postgres authority the remove deletes the Postgres row and sends no mutation.
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
         # conversation.compact's tombstone_messages.
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,

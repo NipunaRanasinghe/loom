@@ -546,16 +546,13 @@ async def test_conflicts_allowlist_insert_exists_remove(
 
     assert await conflicts_repo.allowlist_exists(org, ns, key_a, key_b, ch=ch) is True
 
-    await conflicts_repo.allowlist_remove(
-        org,
-        ns,
-        key_a,
-        key_b,
-        "itest-remove",
-        now,
-        ch=ch,
+    assert await conflicts_repo.allowlist_remove(
+        org, ns, key_a, key_b, reason="itest-remove", removed_by="itest", ch=ch
     )
     assert await conflicts_repo.allowlist_exists(org, ns, key_a, key_b, ch=ch) is False
+    assert not await conflicts_repo.allowlist_remove(
+        org, ns, key_a, key_b, reason="", removed_by="", ch=ch
+    )
 
 
 @pytest.mark.asyncio

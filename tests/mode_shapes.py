@@ -128,7 +128,7 @@ _USER_ERASURE = "erasure.request.user_id"
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
+_HEADS = ("document and shared-row heads in Postgres", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -167,7 +167,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
         _SETTINGS,
     ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),

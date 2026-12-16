@@ -1,13 +1,16 @@
 """The recorded pairs memory.definitions.disputes reads: the rows of
 loom.conflict_allowlist that join two of the keys it serves, with the hashes each side
-was recorded on."""
+was recorded on. Under the Postgres authority, Postgres's table
+(`server/memory/store/pg_conflict_allowlist.py`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.store import pg_conflict_allowlist
 
 
 async def definition_exceptions(
@@ -22,6 +25,8 @@ async def definition_exceptions(
     pair count of `keys` bounds the answer; fewer than two keys, no statement."""
     if len(keys) < 2:
         return []
+    if pg.enabled():
+        return await pg_conflict_allowlist.among(org, namespace, keys)
     ch = ch or _default_client()
     return await ch.query_all(
         """

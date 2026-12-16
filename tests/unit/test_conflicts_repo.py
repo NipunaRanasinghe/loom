@@ -355,18 +355,18 @@ async def test_allowlist_insert_skips_empty() -> None:
 @pytest.mark.asyncio
 async def test_allowlist_remove_emits_soft_delete_mutation() -> None:
     ch = StubCH()
-    await allowlist_remove(
-        "clickhouse",
-        "ns",
-        "a",
-        "b",
-        "unallow:x",
-        datetime(2026, 5, 17, tzinfo=UTC),
-        ch=ch,
-    )
+    ch.query_one_returns.append({"1": 1})
+    assert await allowlist_remove("clickhouse", "ns", "a", "b", reason="x", removed_by="me", ch=ch)
     sql, params = ch.execute_calls[0]
     assert "ALTER TABLE loom.conflict_allowlist" in sql
     assert "tombstoned_at = {ts:DateTime}" in sql
     assert "reason = concat(reason, ' | ', {note:String})" in sql
     assert params["a"] == "a"
-    assert params["note"] == "unallow:x"
+    assert params["note"] == "unallow:x:me"
+
+
+@pytest.mark.asyncio
+async def test_allowlist_remove_of_no_live_pair_sends_no_mutation() -> None:
+    ch = StubCH()
+    assert not await allowlist_remove("clickhouse", "ns", "a", "b", reason="", removed_by="", ch=ch)
+    assert ch.execute_calls == []

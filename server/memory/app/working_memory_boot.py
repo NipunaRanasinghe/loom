@@ -12,22 +12,14 @@ address it; a text it cannot store is copied with U+FFFD in its place.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
-from server.core import boot_copies, mode_steps
+from server.core import boot_copies, mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_working_memory import DEFAULT_CHAR_LIMIT, MAX_CHAR_LIMIT
 from server.memory.store import pg_working_memory
 
 log = logging.getLogger("loom.memory.working_memory_boot")
-
-_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
-
-
-def _storable_text(text: str) -> str:
-    """`text` with U+FFFD for each NUL and lone surrogate."""
-    return _UNSTORABLE.sub("\ufffd", text)
 
 
 def _copied(row: dict[str, Any]) -> dict[str, Any]:
@@ -35,7 +27,7 @@ def _copied(row: dict[str, Any]) -> dict[str, Any]:
     limit = int(row["char_limit"]) or DEFAULT_CHAR_LIMIT
     return {
         **row,
-        "content": _storable_text(str(row["content"])),
+        "content": boot_copies.storable_text(str(row["content"])),
         "char_limit": min(limit, MAX_CHAR_LIMIT),
         # A block copied at version 0, the placeholder's (`pg_working_memory`), would read
         # as missing.
@@ -44,17 +36,10 @@ def _copied(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """The step, refused while the erasure ledger holds a namespace list it cannot read or a
-    scope type it does not know: left out, that org's blocks would be hidden for good. The
-    boot makes every open step before it runs one, so no step has acted yet. A session scope
-    it cannot read reaches no block, nor does any speaker scope (`Unfinished`)."""
-    if unfinished.orgs:
-        raise RuntimeError(
-            "the erasure ledger holds an unfinished erasure whose namespace list cannot be "
-            f"read or whose scope type is unknown, of org(s) {sorted(unfinished.orgs)!r}; "
-            "correct it before this build serves (docs/operations/upgrades.md, the full "
-            "stop from 1.4)"
-        )
+    """The step, refused by `boot_copies.refuse_unreadable` while the ledger holds a scope
+    it cannot read. A session scope it cannot read reaches no block, nor does any speaker
+    scope (`Unfinished`)."""
+    boot_copies.refuse_unreadable(unfinished.orgs)
 
     async def page(after: Any) -> mode_steps.Page:
         rows, last = await boot_copies.walk(
@@ -73,7 +58,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
                 "working-memory copy: %d block(s) whose key Postgres cannot store left out",
                 len(kept) - len(storable),
             )
-        if replaced := sum(1 for r in storable if _UNSTORABLE.search(str(r["content"]))):
+        if replaced := sum(1 for r in storable if pg.unstorable(str(r["content"]))):
             log.warning(
                 "working-memory copy: %d block(s) copied with U+FFFD for text Postgres "
                 "cannot store",

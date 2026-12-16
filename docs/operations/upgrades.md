@@ -819,8 +819,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
    `namespaces` array. While an unfinished row holds a scope type the new build does not
    know, or a namespace list that does not read so, the new build's first boot stops before
-   it copies the working-memory blocks, its log naming the row's org, and nothing serves
-   until the row is corrected: correct it before step 3.
+   it copies the working-memory blocks and the conflict allowlist, its log naming the row's
+   org, and nothing serves until the row is corrected: correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -898,8 +898,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
    naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states and the learnings queue). The working-memory blocks' copy takes
-   about five minutes for a million live blocks; count them on ClickHouse with
+   size the sync states and the learnings queue). The copy of the working-memory blocks and
+   the conflict allowlist pairs takes about five minutes for a million live rows; count
+   them on ClickHouse with
+   `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
    copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
    gives their number, and with both stores on one host it copied 1,000,000 rows in 34

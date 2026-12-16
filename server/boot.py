@@ -537,6 +537,12 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+def _conflict_allowlist(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import conflict_allowlist_boot
+
+    return conflict_allowlist_boot.mode_step(ch, unfinished)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -577,6 +583,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    # The live conflict-allowlist pairs; the ClickHouse table is kept.
+    "heads_copied:conflict_allowlist": _conflict_allowlist,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
 }

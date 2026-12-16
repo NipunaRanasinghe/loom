@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fourteen steps:
+     the start runs them first. N names fifteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,13 +6552,14 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
-     and `heads_copied:document_uploaders`, the document catalog's and upload records'
-     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     compiler-tier batches still to apply (rule 408), `heads_copied:conflict_allowlist`,
+     which copies the live conflict allowlist pairs and keeps the ClickHouse table (rule
+     419), and `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
+     document catalog's and upload records' copies (rule 417). A step may be added only by a
+     release whose upgrade is a full stop: a process of the build before it would run sagas
+     while the step copies. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no
+     step and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8165,6 +8166,30 @@ those tables in ClickHouse as before.
      serves the status the tags hold until N runs again. The erasure step erases no table;
      the hypothesis versions it writes hold an experiment key in a tag and no text. The
      mixed-version gate does not check this rule.
+
+419. **The conflict allowlist lives in Postgres under the Postgres authority**
+     (`loom.conflict_allowlist`, Postgres migration `088_conflict_allowlist.sql`; the
+     one-time step `heads_copied:conflict_allowlist`): N's allows (`conflicts.resolve`) and
+     removes (`conflicts.allowlist_remove`) write the pairs' Postgres rows alone, each in
+     one transaction under the namespace's refusal locks, and N's reads of the pairs read
+     Postgres. No allow, remove, listing, conflict check or dispute read of N touches
+     ClickHouse's `loom.conflict_allowlist`, which N keeps: N's erasure deletes a
+     namespace's Postgres pairs with the step `pg_curation.delete` and still tombstones
+     their ClickHouse rows with `curation.tombstone`, and an org's deletion deletes both.
+     N's first boot copies each live ClickHouse pair into Postgres and keeps the ClickHouse
+     rows. N-1 writes and reads the pairs in ClickHouse alone, so beside N each build would
+     miss the other's allows and removes: N is the first release after 1.4, whose upgrade is
+     a full stop, so no N-1 process runs beside N. Under the ClickHouse authority N writes
+     and reads `loom.conflict_allowlist` in ClickHouse with the statements N-1 runs, and
+     runs no step. A rollback is the full stop's restore; N-1 ignores the Postgres table. A
+     remove of N deletes the Postgres row alone and leaves the ClickHouse row live, so an
+     N-1 started without the restore serves the pairs as they stood at the upgrade: a pair N
+     allowed is flagged again, a pair an operator removed under N is silently allowed again,
+     and a namespace N erased stays erased. `tests/unit/test_conflict_allowlist_pg.py` and
+     `tests/unit/test_conflict_allowlist_boot_copy.py` check the writes, the reads and the
+     copy, and `tests/integration/test_conflict_allowlist_pg.py` and
+     `tests/integration/test_boot_copies_ch.py` check them on live stores; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

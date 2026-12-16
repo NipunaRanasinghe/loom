@@ -36,8 +36,8 @@ Revoke an allow decision; the pair will re-flag on future writes.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_key_a` | `str` | required | One key of the allowed pair; the order of the two keys does not matter. |
 | `memory_key_b` | `str` | required | The other key of the pair. |
-| `removed_by` | `str` | `''` | Who revoked it; appended with `reason` to the pair's stored reason. |
-| `reason` | `str` | `''` | Why; appended to the pair's stored reason. |
+| `removed_by` | `str` | `''` | Who revoked it, kept only under the ClickHouse authority: appended with `reason` to the removed row's reason, which no read serves. |
+| `reason` | `str` | `''` | Why, kept only under the ClickHouse authority, as `removed_by` is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

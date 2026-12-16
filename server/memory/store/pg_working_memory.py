@@ -25,10 +25,6 @@ from server.memory.store.rows import next_version, version_over
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 KEY = (*IDENTITY, "block_key")
 COLUMNS = (*KEY, "content", "char_limit", "created_at", "updated_at", "version")
-# Postgres refuses a btree entry over 2,704 bytes; the key's columns stay within this bound,
-# which leaves room for the entry's headers.
-# not a setting: Postgres's btree entry limit fixes it
-_KEY_MAX_BYTES = 2560
 
 # The version of the placeholder a write inserts for a missing block, which no committed row
 # holds: a copied block is stored at version 1 at least.
@@ -60,11 +56,8 @@ Change = Callable[[dict[str, Any] | None], tuple[str, int]]
 
 def unstorable_key(identity: Mapping[str, Any], block_key: str) -> bool:
     """Whether Postgres cannot store or index the block's key: a NUL or a lone surrogate in
-    one of its columns, or a key over `_KEY_MAX_BYTES`. No row holds such a key."""
-    parts = _key(identity, block_key)
-    if pg.unstorable(parts):
-        return True
-    return sum(len(p.encode()) for p in parts) > _KEY_MAX_BYTES
+    one of its columns, or a key over `pg.KEY_MAX_BYTES`. No row holds such a key."""
+    return pg.unstorable_key(_key(identity, block_key))
 
 
 def _key(identity: Mapping[str, Any], block_key: str) -> list[str]:
@@ -189,22 +182,6 @@ async def session_blocks(
         args.append(agent)
         where += f" AND agent = ${len(args)}"
     return await _newest(where, args, scope, limit)
-
-
-async def counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
-    """The blocks per (org, namespace) of `orgs`, of the `org/namespace` pairs `keys` only
-    when given: what an instance export leaves behind."""
-    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
-    where = "org = ANY($1::text[])"
-    if keys is not None:
-        args.append([k for k in keys if not pg.unstorable(k)])
-        where += " AND org || '/' || namespace = ANY($2::text[])"
-    rows = await pg.fetch(
-        f"SELECT org, namespace, count(*) AS n FROM loom.working_memory WHERE {where} "
-        "GROUP BY org, namespace",
-        *args,
-    )
-    return [dict(r) for r in rows]
 
 
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:

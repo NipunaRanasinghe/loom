@@ -391,6 +391,14 @@ exception by key. `conflicts.allowlist_remove` with the two keys withdraws it. E
 the namespace removes it; erasing a user's data leaves it and its two digests, which
 name no user.
 
+Under the Postgres authority the allowlist is a Postgres table, and every conflict check
+reads it there, so a pair allowed on one replica is read by the next write on any other.
+An allow or a remove is one transaction, and a remove deletes the pair. While an erasure
+of the namespace deletes a page of its rows, an allow or a remove there answers 503 and
+writes nothing. The table holds a pair whose org, namespace and two keys take at most
+2,560 bytes in UTF-8, within Postgres's index entry limit; an allow of a longer pair
+answers 422 and writes nothing.
+
 ### What an exception binds
 
 An `allow` is a decision about two texts. For each pair it records the content hash of

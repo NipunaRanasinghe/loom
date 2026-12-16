@@ -595,6 +595,13 @@ _LEFT_BEHIND = (
     ("dataset_approvals", "loom.datasets FINAL", "approved_at IS NOT NULL"),
 )
 
+# The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
+# each with its Postgres table, which holds no tombstone.
+_PG_LEFT_BEHIND = {
+    "working_memory": "loom.working_memory",
+    "conflict_allowlist": "loom.conflict_allowlist",
+}
+
 
 async def _left_behind(
     ch: Any, orgs: list[str], only: dict[str, list[str]] | None
@@ -618,10 +625,9 @@ async def _left_behind(
         params=p,
     )
     from server.core import pg
-    from server.memory.store import pg_working_memory
 
-    # Under the Postgres authority the working-memory blocks are Postgres's.
-    moved = {"working_memory"} if pg.enabled() else set()
+    # Under the Postgres authority these kinds are counted in Postgres.
+    moved = _PG_LEFT_BEHIND if pg.enabled() else {}
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
@@ -629,11 +635,29 @@ async def _left_behind(
         if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    for kind, table in moved.items():
+        counted = await _pg_counts(table, orgs, None if only is None else keys)
+        rows += [{"kind": kind, **r} for r in counted]
     if moved:
-        blocks = await pg_working_memory.counts(orgs, None if only is None else keys)
-        rows += [{"kind": "working_memory", **r} for r in blocks]
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
+
+
+async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
+    `org/namespace` pairs `keys` only when given."""
+    from server.core import pg
+
+    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
+    where = "org = ANY($1::text[])"
+    if keys is not None:
+        args.append([k for k in keys if not pg.unstorable(k)])
+        where += " AND org || '/' || namespace = ANY($2::text[])"
+    rows = await pg.fetch(
+        f"SELECT org, namespace, count(*) AS n FROM {table} WHERE {where} GROUP BY org, namespace",
+        *args,
+    )
+    return [dict(r) for r in rows]
 
 
 async def export(

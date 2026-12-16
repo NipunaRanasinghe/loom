@@ -4,8 +4,9 @@ an unmerged later version or tombstone, and 200 namespaces of one block after it
 partition read comes from the parts' metadata, each probe and page opens only the parts
 between its bounds and reads about its own rows, whichever namespace they are in, and the
 walk takes every live block once at its last version (server/core/boot_copies.py). A probe
-bounded below alone would open the 200 later parts on every page. In-process; skips
-without LOOM_CH_HOST."""
+bounded below alone would open the 200 later parts on every page. On a table of
+loom.conflict_allowlist's shape, with no partition key, the walk reads no partition list
+and each page reads about its own rows. In-process; skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -140,3 +141,76 @@ async def test_each_page_reads_its_own_rows_and_the_walk_takes_each_live_block_o
         assert max(parts[:-1]) <= 2 and parts[-1] == SMALL, (kind, parts)
         # Each read adds at most a few granules per part to its page's rows.
         assert max(int(r["read_rows"]) for r in reads[kind]) < stored // 5, kind
+
+
+# loom.conflict_allowlist's shape: no partition key.
+PAIR_KEY = ("org", "namespace", "memory_key_a", "memory_key_b")
+PAIRS_DDL = """
+CREATE TABLE {table}
+(
+    org LowCardinality(String),
+    namespace LowCardinality(String),
+    memory_key_a String,
+    memory_key_b String,
+    reason String,
+    tombstoned_at Nullable(DateTime),
+    allowed_at UInt64
+)
+ENGINE = ReplacingMergeTree(allowed_at)
+ORDER BY (org, namespace, memory_key_a, memory_key_b)
+SETTINGS index_granularity = 1024
+"""
+
+
+async def test_an_unpartitioned_table_is_walked_a_page_at_a_time(ch_client: Any) -> None:
+    # Fails when a page of a table with no partition key reads the rest of the table, or
+    # when the walk loses a key: the probe is bounded below alone, and its block size keeps
+    # what it reads of each part to about a page.
+    table = f"loom.it_walk_pairs_{uuid.uuid4().hex[:10]}"
+    ch_client.command(PAIRS_DDL.format(table=table))
+    ch_client.command(f"SYSTEM STOP MERGES {table}")
+    org = f"walk{uuid.uuid4().hex[:8]}"
+    columns = [*PAIR_KEY, "reason", "tombstoned_at", "allowed_at"]
+
+    def row(i: int, version: int, tombstoned: Any = None) -> list[Any]:
+        return [org, f"n{i % 40:02d}", f"a{i:06d}", f"b{i:06d}", "x" * 100, tombstoned, version]
+
+    gone = datetime(2026, 1, 1)
+    ch_client.insert(table, [row(i, 1) for i in range(LARGE)], column_names=columns)
+    later = [row(i, 2, None if i % 30 else gone) for i in range(0, LARGE, 3)]
+    ch_client.insert(table, later, column_names=columns)
+    live = {(f"a{i:06d}", 2 if i % 3 == 0 else 1) for i in range(LARGE) if i % 30}
+    ch = get_client()
+    await ch.connect()
+    tag = f"it-walk-pairs-{uuid.uuid4().hex[:8]}"
+    seen: list[tuple[str, int]] = []
+    pages = 0
+    try:
+        after = None
+        while True:
+            with query_tag(f"{tag}-{pages:03d}"):
+                rows, after = await boot_copies.walk(
+                    ch, table, PAIR_KEY, ("memory_key_a", "allowed_at"), after,
+                    live="tombstoned_at IS NULL",
+                )  # fmt: skip
+            pages += 1
+            seen += [(r["memory_key_a"], int(r["allowed_at"])) for r in rows]
+            if after is None:
+                break
+        await ch.execute("SYSTEM FLUSH LOGS query_log")
+        logged = await ch.query_all(
+            "SELECT query, read_rows FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String})",
+            params={"tag": tag},
+        )
+    finally:
+        await ch.disconnect()
+        ch_client.command(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    assert sorted(seen) == sorted(live)
+    stored = LARGE + LARGE // 3
+    assert stored // 1100 < pages <= stored // boot_copies.PAGE + 1
+    assert not [r for r in logged if "count() AS n" in r["query"]]
+    assert len(logged) == 2 * pages
+    # Each read adds at most a few granules per part to its page's rows.
+    assert max(int(r["read_rows"]) for r in logged) < stored // 5
