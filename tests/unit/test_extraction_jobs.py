@@ -259,7 +259,7 @@ async def test_an_error_spends_an_attempt_and_keeps_the_request(
     assert postgres[1] == ("fetchval", "UPDATE", ("o", JOB_ID, 4, attempts + 1))
     assert "summary = jsonb_set" in pg_jobs._SPENT and "payload" not in pg_jobs._SPENT
     wait = () if failed else (float(q.backoff_s(attempts + 1)),)
-    assert postgres[2] == ("fetchrow", "UPDATE", ("o", JOB_ID, 4, "boom??", *wait))
+    assert postgres[2] == ("fetchrow", "UPDATE", ("o", JOB_ID, 4, "boom??", *wait, None))
 
 
 async def test_a_hold_defers_its_identity_s_other_jobs_in_its_transaction(
