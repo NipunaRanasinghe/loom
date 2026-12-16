@@ -278,10 +278,11 @@ async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     mirror is counted as it stands, with no barrier: a stale row holds as many bytes."""
     db = ch_names.database()
     held: dict[str, float] = {}
-    for t in await ch.query_all(_ORG_TABLES_SQL, {"db": db}):
-        per_row = int(t["bytes"]) / int(t["rows"])
-        table = f"{ch_names.quote(db)}.{ch_names.quote(str(t['table']))}"
-        with pg_mirrors.source_read():
+    tables = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    with pg_mirrors.source_read():
+        for t in tables:
+            per_row = int(t["bytes"]) / int(t["rows"])
+            table = f"{ch_names.quote(db)}.{ch_names.quote(str(t['table']))}"
             for r in await ch.query_all(f"SELECT org, count() AS n FROM {table} GROUP BY org"):
                 org = _org(str(r["org"]))
                 held[org] = held.get(org, 0.0) + int(r["n"]) * per_row

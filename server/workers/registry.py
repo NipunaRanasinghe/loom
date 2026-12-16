@@ -1417,8 +1417,8 @@ NOT_PICKS: dict[str, str] = {
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
     "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
-    "server.core.pg_mirrors._CLAIM": "sends security mirror rows; a refused org's left owed "
-    "would keep a stale row that admits what its head took away",
+    "server.core.pg_mirrors._CLAIM": "sends security mirror rows; a refused org's rows, left "
+    "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",

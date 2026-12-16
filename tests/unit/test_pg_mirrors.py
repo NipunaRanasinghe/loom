@@ -299,6 +299,9 @@ async def test_a_statement_that_names_no_mirror_is_not_guarded(
         "ALTER TABLE loom.test_grants REPLACE PARTITION 'a' FROM loom.test_roles",
         "ALTER TABLE loom.test_grants MOVE PARTITION 'a' TO TABLE loom.test_roles",
         "ALTER TABLE loom.test_grants CLEAR COLUMN active IN PARTITION 'a'",
+        "ALTER TABLE loom.test_grants MODIFY SETTING x = 1, DELETE WHERE org = 'a'",
+        "ALTER TABLE loom.test_grants ON CLUSTER c MODIFY COMMENT 'c', (DROP PARTITION 'a')",
+        "ALTER TABLE loom.test_staging MOVE PARTITION 'a' TO TABLE `loom`.`test_grants`",
     ],
 )
 async def test_a_write_to_a_mirror_outside_its_sender_raises(table: _Deliveries, sql: str) -> None:
@@ -324,7 +327,10 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
     "sql",
     [
         "ALTER TABLE loom.test_grants MODIFY TTL toDateTime(at) + INTERVAL 1 DAY",
+        "ALTER TABLE loom.test_grants MODIFY SETTING a = 1, b = 2",
+        "ALTER TABLE loom.test_grants ADD COLUMN x UInt8 DEFAULT f(a, deleted)",
         "CREATE TABLE IF NOT EXISTS loom.test_grants (org String) ENGINE = MergeTree ORDER BY org",
+        "CREATE TABLE loom.test_copy AS loom.test_grants",
         "DESCRIBE TABLE `loom_cell7`.`test_grants`",
         "desc loom.test_grants",
         "SHOW CREATE TABLE loom.test_grants",
@@ -341,9 +347,25 @@ async def test_ddl_and_writes_to_other_tables_pass_unchanged(table: _Deliveries,
     assert await pg_mirrors.guard(sql, None, None) is None
 
 
-async def test_an_insert_select_reading_a_mirror_waits_on_the_barrier(table: _Deliveries) -> None:
-    sql = "INSERT INTO loom.memory SELECT * FROM loom.test_grants WHERE org = 'a'"
-    with pg_mirrors.reading(pg_mirrors.orgs(["a"])):
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO loom.memory SELECT * FROM loom.test_grants WHERE org = 'a'",
+        "CREATE TABLE loom.test_copy ENGINE = MergeTree ORDER BY org AS SELECT * FROM loom.test_grants",
+        "CREATE TABLE loom.test_copy ENGINE = Memory AS (WITH g AS (SELECT 1) SELECT * FROM loom.test_grants)",
+        "CREATE MATERIALIZED VIEW loom.test_view ENGINE = Memory POPULATE AS SELECT * FROM loom.test_grants",
+        "CREATE TABLE loom.test_copy CLONE AS loom.test_grants",
+        "ALTER TABLE loom.test_staging ATTACH PARTITION 'a' FROM loom.test_grants",
+        "ALTER TABLE loom.test_staging REPLACE PARTITION 'a' FROM loom.test_grants",
+    ],
+)
+async def test_a_statement_copying_a_mirror_s_rows_elsewhere_waits_on_the_barrier(
+    table: _Deliveries, sql: str
+) -> None:
+    table.owe("a", TABLE, ("u1",))
+    with pg_mirrors.reading(pg_mirrors.orgs(["a"])), pytest.raises(pg_mirrors.MirrorBehindError):
+        await pg_mirrors.guard(sql, None, None)
+    with pg_mirrors.reading(pg_mirrors.orgs(["b"])):
         assert await pg_mirrors.guard(sql, None, None) == {"select_sequential_consistency": 1}
 
 

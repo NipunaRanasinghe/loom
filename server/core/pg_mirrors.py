@@ -133,30 +133,55 @@ def named(sql: str) -> list[str]:
 
 _IDENT = r'[\w`"]+(?:\s*\.\s*[\w`"]+)?'
 _ON_CLUSTER = r"(?:\s+ON\s+CLUSTER\s+\S+)?"
-# The table a statement writes or removes rows of: INSERT, DELETE, a lightweight UPDATE,
-# TRUNCATE, or an ALTER whose command is a mutation or moves partitions. Other DDL
-# (`ALTER ... MODIFY`, CREATE, EXCHANGE) is not a write.
+# The table a statement writes or removes rows of: INSERT, DELETE, a lightweight UPDATE
+# or TRUNCATE. ALTER is matched apart (`_ALTER`); other DDL (CREATE, EXCHANGE) is not a write.
 _WRITE_TARGET = re.compile(
     LEADING_COMMENTS + rf"(?:INSERT\s+INTO(?:\s+TABLE)?\s+(?P<insert>{_IDENT})"
     rf"|DELETE\s+FROM\s+(?P<delete>{_IDENT})"
     rf"|UPDATE\s+(?P<update>{_IDENT}){_ON_CLUSTER}\s+SET\b"
-    rf"|TRUNCATE(?:\s+TEMPORARY)?(?:\s+TABLE)?(?:\s+IF\s+EXISTS)?\s+(?P<truncate>{_IDENT})"
-    rf"|ALTER\s+TABLE\s+(?P<alter>{_IDENT}){_ON_CLUSTER}\s+(?:UPDATE|DELETE|CLEAR\s+COLUMN"
-    r"|(?:DROP|DETACH|ATTACH|REPLACE|MOVE)\s+PART(?:ITION)?)\b)",
+    rf"|TRUNCATE(?:\s+TEMPORARY)?(?:\s+TABLE)?(?:\s+IF\s+EXISTS)?\s+(?P<truncate>{_IDENT}))",
     re.IGNORECASE,
 )
-# Statements that read no table rows. Any other statement naming a mirror reads its rows,
-# whatever it starts with (a parenthesised SELECT included).
+_ALTER = re.compile(
+    LEADING_COMMENTS + rf"ALTER\s+TABLE\s+(?P<table>{_IDENT}){_ON_CLUSTER}\s+(?P<commands>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+# An ALTER command, first or after a comma, that changes or removes the table's rows.
+_ALTER_WRITE = re.compile(
+    r"(?:^|,)\s*\(?\s*(?:UPDATE|DELETE|CLEAR\s+COLUMN"
+    r"|(?:DROP|DETACH|ATTACH|REPLACE|MOVE)\s+PART(?:ITION)?)\b",
+    re.IGNORECASE,
+)
+# The table `MOVE PARTITION ... TO TABLE` moves rows into.
+_TO_TABLE = re.compile(rf"\bTO\s+TABLE\s+({_IDENT})", re.IGNORECASE)
+# Statements that read no table rows, unless they fill a table from the rows they name
+# (`_COPIES_ROWS`). Any other statement naming a mirror reads its rows, whatever it starts
+# with (a parenthesised SELECT included).
 _NO_ROWS = re.compile(
     LEADING_COMMENTS + r"(?:ALTER|ATTACH|CHECK|CREATE|DESC|DESCRIBE|DETACH|DROP|EXCHANGE"
     r"|EXISTS|EXPLAIN|GRANT|KILL|OPTIMIZE|RENAME|REVOKE|SHOW|SYSTEM)\b",
     re.IGNORECASE,
 )
+_COPIES_ROWS = re.compile(
+    r"\bPOPULATE\b|\bCLONE\s+AS\b|\bAS\s*[(\s]*(?:SELECT|WITH)\b", re.IGNORECASE
+)
 
 
-def _write_target(sql: str) -> str | None:
+def _write_targets(sql: str) -> list[str]:
+    """The tables `sql` writes or removes rows of."""
     m = _WRITE_TARGET.match(sql)
-    return None if m is None else next(g for g in m.groups() if g)
+    if m is not None:
+        return [next(g for g in m.groups() if g)]
+    m = _ALTER.match(sql)
+    if m is None:
+        return []
+    commands = m["commands"]
+    altered = [m["table"]] if _ALTER_WRITE.search(commands) else []
+    return altered + _TO_TABLE.findall(commands)
+
+
+def _reads_no_rows(sql: str) -> bool:
+    return _NO_ROWS.match(sql) is not None and _COPIES_ROWS.search(sql) is None
 
 
 # -- scopes -----------------------------------------------------------------------------
@@ -247,12 +272,13 @@ async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> di
     found = named(sql)
     if not found:
         return extra
-    target = _write_target(sql)
-    if target is not None and named(target):
+    targets = _write_targets(sql)
+    written = [t for t in targets if named(t)]
+    if written:
         if not _publishing.get():
-            raise MirrorWriteRefused(f"{target} is written by its mirror sender alone")
+            raise MirrorWriteRefused(f"{written[0]} is written by its mirror sender alone")
         return extra
-    if target is None and _NO_ROWS.match(sql):
+    if not targets and _reads_no_rows(sql):
         return extra
     await _barrier(found)
     return {**(extra or {}), "select_sequential_consistency": 1}
@@ -499,8 +525,9 @@ async def send_pass(
         run.gone += len(gone)
     sending = [heads[k] for k in keys if k in heads]
     by_partition = operator.itemgetter(mirror.partition) if mirror.partition else None
+    send = _Send(deadline, quorum, held)
     for block in partition_blocks(sending, by_partition):
-        await _send_block(mirror, block, claims, _Send(deadline, quorum, held), run)
+        await _send_block(mirror, block, claims, send, run)
     return run
 
 
