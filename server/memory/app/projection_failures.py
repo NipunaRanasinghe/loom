@@ -325,50 +325,67 @@ def _row_from_ch(row: dict[str, Any]) -> ProjectionFailureRow:
 _STATUS = {"ready": "active", "running": "active", "done": "resolved", "failed": "abandoned"}
 
 
-def _recorded(payload: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields of a failure its job's payload and summary hold."""
-    return {
-        "projection": str(summary.get("projection") or ""),
-        "source_operation": str(summary.get("source_operation") or ""),
-        "error_type": str(summary.get("error_type") or ""),
-        "source_resource_id": str(payload.get("source_resource_id") or ""),
-        "memory_keys": [str(k) for k in payload.get("memory_keys") or []],
-        "error_message": str(payload.get("error_message") or ""),
-        "payload": dict(next(iter(payload.get("users", {}).values()), None) or {}),
-    }
+def _active(
+    failure_id: object,
+    org: str,
+    namespace: str,
+    agent: str,
+    payload: Mapping[str, Any],
+    summary: Mapping[str, Any],
+) -> ProjectionFailureRow:
+    """The active failure a `projection_repair` job's payload and summary hold."""
+    return ProjectionFailureRow(
+        failure_id=str(failure_id),
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        projection=str(summary.get("projection") or ""),
+        source_operation=str(summary.get("source_operation") or ""),
+        source_resource_id=str(payload.get("source_resource_id") or ""),
+        memory_keys=[str(k) for k in payload.get("memory_keys") or []],
+        error_type=str(summary.get("error_type") or ""),
+        error_message=str(payload.get("error_message") or ""),
+        payload=dict(next(iter(payload.get("users", {}).values()), None) or {}),
+    )
 
 
 def _failure_of(row: Mapping[str, Any]) -> ProjectionFailureRow:
     """A listed `projection_repair` job as the failure it holds: an abandoned one's reason
     appended to its message, as the ClickHouse row's is."""
-    recorded = _recorded(row["payload"], row["summary"])
-    state = str(row["state"])
-    if state == "failed":
-        recorded["error_message"] += ABANDONED_SEP + str(row["last_error"] or "")
-    finished = row["finished_at"]
-    return ProjectionFailureRow(
-        failure_id=str(row["id"]),
+    base = _active(
+        row["id"],
         org=str(row["org"]),
         namespace=str(row["namespace"]),
         agent=str(row["agent"]),
+        payload=row["payload"],
+        summary=row["summary"],
+    )
+    state = str(row["state"])
+    message = base.error_message
+    if state == "failed":
+        message += ABANDONED_SEP + str(row["last_error"] or "")
+    finished = row["finished_at"]
+    return replace(
+        base,
         status=_STATUS[state],
         created_at=to_naive_utc(row["created_at"]),
         resolved_at=to_naive_utc(finished) if state == "done" and finished else None,
-        **recorded,
+        error_message=message,
     )
 
 
 def _claimed(job: jobs.Job) -> ProjectionFailureRow:
     """A claimed job as the active failure its run retries, the job on it. No creation
     time: a job's grace is its due time (`_new_job`, `pg_repairs.due_now`)."""
-    return ProjectionFailureRow(
-        failure_id=str(job.id),
+    base = _active(
+        job.id,
         org=job.org,
         namespace=job.namespace,
         agent=job.agent,
-        job=job,
-        **_recorded(job.payload, job.summary),
+        payload=job.payload,
+        summary=job.summary,
     )
+    return replace(base, job=job)
 
 
 def _failure_id(text: str) -> uuid.UUID | None:

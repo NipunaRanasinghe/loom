@@ -51,10 +51,10 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         rows = await pf.carried_failures(ch, after, taken) if taken else []
         carried: list[jobs.Carried] = []
         for row in rows:
-            copied = pf.carried_job(row)
-            job = copied.job
+            carried_row = pf.carried_job(row)
+            job = carried_row.job
             if not unfinished.covers(job.org, job.namespace, job.user_id, job.session_id):
-                carried.append(copied)
+                carried.append(carried_row)
 
         async def insert(conn: Any) -> int:
             copied = await jobs.copy(conn, carried)
