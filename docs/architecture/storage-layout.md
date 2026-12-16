@@ -714,10 +714,10 @@ them, and write version rows of the `conversation_embeddings` rows.
   ClickHouse-only keeps the mutations. The census and `conversation_search` keep matching
   the row's own `user_id`. A version row leaves the older versions as they were, naming '-'
   for a turn saved from unowned, so the saver's erasure first deletes every version of each
-  key whose latest version names the saver, and only then the saver's rows. After a
-  ClickHouse restore `loom reconcile` writes each head from the point onto its turn's live
-  embedding rows as a version row of the head's saver, flag and `saved_at`, with no owner
-  check: the head decides.
+  key whose latest version names the saver while an older one names another user, and only
+  then the saver's rows. After a ClickHouse restore `loom reconcile` writes each head from
+  the point onto its turn's live embedding rows as a version row of the head's saver, flag
+  and `saved_at`, with no owner check: the head decides.
 - **Threads.** Postgres `conversation_threads` holds one head per
   `(org, namespace, thread_id)`, changed in place (`server/knowledge/store/pg_threads.py`):
   a write sets only its own fields and finds no row once the thread is erased, and the

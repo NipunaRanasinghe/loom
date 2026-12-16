@@ -132,14 +132,21 @@ async def delete_conversations_by_namespace(
     return await _delete_many(_conversation_tables(), org, NS_EQ, {"ns": namespace}, ch)
 
 
-# The embedding keys whose latest version names the user. FINAL reads only the keys with a
-# row of the user, and the user test applies after it.
+# The embedding keys whose latest version names the user while an older one names another
+# user, which the by-user delete would leave to serve again. A key whose every version
+# names the user goes with the by-user delete, and a merge folds a key's versions into one,
+# so the set is empty after merges. FINAL reads only the keys with rows of both, and the
+# user test applies after it.
 _USER_EMBEDDING_KEYS = """
 SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings FINAL
 WHERE org = {org:String}
   AND (namespace, embedding_model, thread_id, msg_id) IN (
       SELECT namespace, embedding_model, thread_id, msg_id FROM loom.conversation_embeddings
-      WHERE org = {org:String} AND user_id = {uid:String})
+      WHERE org = {org:String} AND user_id != {uid:String}
+        AND (namespace, embedding_model, thread_id, msg_id) IN (
+            SELECT namespace, embedding_model, thread_id, msg_id
+            FROM loom.conversation_embeddings
+            WHERE org = {org:String} AND user_id = {uid:String}))
   AND user_id = {uid:String}
 """
 
@@ -164,11 +171,12 @@ async def delete_conversations_by_user(
 
 
 async def _delete_user_embedding_keys(org: str, user_id: str, ch: _CHClient | None) -> int:
-    """Every version of each embedding key whose latest version names the user. Under the
-    Postgres authority a save or an unsave adds a version row and leaves the older ones,
-    which name whoever owned the row before ('-' for a turn the user saved from unowned):
-    deleting only the user's versions would serve such a row again. Runs before the
-    by-user delete, so a step cut off between the two still finds the keys again."""
+    """Every version of each embedding key whose latest version names the user while an
+    older one names another user. Under the Postgres authority a save or an unsave adds a
+    version row and leaves the older ones, which name whoever owned the row before ('-' for
+    a turn the user saved from unowned): deleting only the user's versions would serve such
+    a row again. Runs before the by-user delete, so a step cut off between the two still
+    finds the keys again."""
     ch = ch or _default_client()
     with sequential_reads():
         rows = await ch.query_all(_USER_EMBEDDING_KEYS, params={"org": org, "uid": user_id})

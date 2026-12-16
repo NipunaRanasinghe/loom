@@ -172,7 +172,8 @@ async def test_a_user_erasure_leaves_no_version_of_a_turn_the_user_saved(
 ) -> None:
     """A turn appended unowned and saved by u, then removed by u's unsave or not: under
     the Postgres authority the older unowned version would serve again once u's versions
-    went, so the erasure takes the key whole. Another user's turn stays."""
+    went, so the erasure takes the key whole. u's own turn goes with the by-user delete,
+    and another user's turn stays."""
     from server.erasure.store import steps_ledgers
     from server.knowledge.store.conversations import mark_message_saved, unsave_message
 
@@ -181,6 +182,7 @@ async def test_a_user_erasure_leaves_no_version_of_a_turn_the_user_saved(
         *_SETUP,
         ddl("conversation_threads"),
         _version("a", "-", False, 1),
+        _version("a", "u", False, 1, msg_id="own"),
         _version("a", "v", True, 1, msg_id="other"),
     )
     await mark_message_saved(EMBEDDINGS, "o", "n", "a", "c", "m", user_id="u", ch=ch)
@@ -196,6 +198,26 @@ async def test_a_user_erasure_leaves_no_version_of_a_turn_the_user_saved(
     await steps_ledgers.delete_conversations_by_user("o", "u", ch=ch)
     rows = await ch.query_all("SELECT msg_id, user_id FROM loom.conversation_embeddings")
     assert [(r["msg_id"], r["user_id"]) for r in rows] == [("other", "v")]
+
+
+def test_the_user_erasure_key_read_finds_only_a_turn_saved_from_unowned() -> None:
+    """The key read finds the turn u saved from unowned. It leaves out the turns whose every
+    version names u, which the by-user delete takes whole, and a turn whose latest version
+    names v."""
+    from server.erasure.store.steps_ledgers import _USER_EMBEDDING_KEYS
+
+    setup = [
+        *_SETUP,
+        _version("a", "-", False, 1, msg_id="saved"),
+        _version("a", "u", True, 2, msg_id="saved"),
+        _version("a", "u", False, 1, msg_id="own"),
+        _version("a", "u", True, 1, msg_id="own-saved"),
+        _version("a", "u", True, 2, msg_id="own-saved"),
+        _version("a", "u", True, 1, msg_id="taken"),
+        _version("a", "v", True, 2, msg_id="taken"),
+    ]
+    rows = run(setup, _USER_EMBEDDING_KEYS, {"org": "o", "uid": "u"})
+    assert [r["msg_id"] for r in rows] == ["saved"]
 
 
 @pytest.mark.parametrize("saved", [False, True], ids=["kept claim", "saved"])
