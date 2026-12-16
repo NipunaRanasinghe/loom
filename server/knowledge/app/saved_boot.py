@@ -13,10 +13,11 @@ their key holds, sends those heads' projection rows and marks their namespaces, 
 the page's last thread. The release that brings the heads is a full stop, so nothing else
 writes while the copy runs, and a stop before the commit leaves no head: the page is read
 again and sent again, which the projection keeps at a later version. A message whose head
-Postgres cannot store (`pg_conversation_states.unheadable`: a NUL in its key or its saver,
-or a key too long for the indexes) gets its projection row and no head. The messages in
-the scope of an erasure not completed are left out, so the saga, when it resumes, meets
-none the copy brought back. The rows are not cleared: they are the messages.
+Postgres cannot store (`pg_conversation_states.headless`: a NUL in its key or its saver, or
+a key too long for the indexes) gets its projection row and no head, and its saver's unsave
+writes the next version there (`state_saves.unsave`). The messages in the scope of an
+erasure not completed are left out, so the saga, when it resumes, meets none the copy
+brought back. The rows are not cleared: they are the messages.
 
 A boot copies only as many saved rows as fit its share of the startup budget
 (`SAVED_BOOT_COPY_MAX_ROWS`); more are copied by the command with every process stopped
@@ -61,7 +62,7 @@ class Copied:
     pages: int = 0
     heads: int = 0
     # Saved messages whose head Postgres cannot store: a projection row, no head.
-    unstorable: int = 0
+    headless: int = 0
     # Saved messages in the scope of an erasure not completed.
     left_out: int = 0
 
@@ -131,7 +132,7 @@ async def copy_at_boot(ch: Any) -> Copied:
             "copied %d saved conversation messages into Postgres; %d whose head Postgres "
             "cannot store kept in ClickHouse alone; %d left out for an erasure not completed",
             copied.heads,
-            copied.unstorable,
+            copied.headless,
             copied.left_out,
         )
     return copied
@@ -156,11 +157,14 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
                 rows, last = await conversation_repo.saved_page(after, PAGE_ROWS, ch=ch)
                 kept = [r for r in rows if not left_out.covers(r)]
                 version = await states.clock_us(conn)
-                heads = [_head(r, version) for r in kept]
-                headless = [h for h in heads if _unheadable(h)]
-                inserted = await states.insert_copied(
-                    conn, [h for h in heads if not _unheadable(h)]
-                )
+                headless: list[states.Head] = []
+                stored: list[states.Head] = []
+                for head in (_head(r, version) for r in kept):
+                    if states.headless(head.org, head.namespace, head.key, head.user_id):
+                        headless.append(head)
+                    else:
+                        stored.append(head)
+                inserted = await states.insert_copied(conn, stored)
                 sent = headless + inserted
                 await pg_publish_jobs.insert(
                     state_publish.PROJECTION, [state_publish.head_row(h) for h in sent]
@@ -172,16 +176,12 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
                     await states.advance_copy(conn, last)
             copied.pages += 1
             copied.heads += len(inserted)
-            copied.unstorable += len(headless)
+            copied.headless += len(headless)
             copied.left_out += len(rows) - len(kept)
             if say is not None:
                 say(copied)
             if last is None:
                 return copied
-
-
-def _unheadable(head: states.Head) -> bool:
-    return states.unheadable(head.org, head.namespace, head.key, head.user_id)
 
 
 def _head(row: dict[str, Any], version: int) -> states.Head:

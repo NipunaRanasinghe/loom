@@ -646,14 +646,15 @@ tombstone heads; save and unsave write saved heads and version rows of the
   their own check (live, and `user_id` nobody's or the saver's); a flag-clearing unsave
   clears the head (`clear_saved`); a removing unsave deletes the rows the claim covered,
   those whose `user_id` is nobody's or the saver's, by lightweight `DELETE`, then
-  releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). A save or
-  an unsave of a key whose head Postgres cannot store answers 422. Each holds
-  `saved_message_write_lock` and publishes as the tombstones do. The point reads of one
-  key's saved state (`saved_message_owner`, `message_state`) read its head, so a save's
-  replay decides from it. An append that finds its key saved claims the head for its own
-  row, which raises the head's `ts`. Compaction reads the heads of the turns it read
-  before it writes and leaves out a saved or tombstoned one, so a save whose publication
-  is pending holds too, and gives a candidate its head's saver.
+  releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). A save of a
+  key whose head Postgres cannot store answers 422; an unsave of one reads its saver from
+  the projection and writes its unsaved version there in a waited insert, as a tombstone of
+  such a key does. Each holds `saved_message_write_lock` and publishes as the tombstones do.
+  The point reads of one key's saved state (`saved_message_owner`, `message_state`) read its
+  head, so a save's replay decides from it. An append that finds its key saved claims the
+  head for its own row, which raises the head's `ts`. Compaction reads the heads of the
+  turns it read before it writes and leaves out a saved or tombstoned one, so a save whose
+  publication is pending holds too, and gives a candidate its head's saver.
   - **The copy.** The first boot under the Postgres authority copies the saved state the
     rows hold into heads (`server/knowledge/app/saved_boot.py`): a walk in
     `(org, namespace, thread_id)` order, each page cut at a thread boundary, read by key
@@ -663,9 +664,10 @@ tombstone heads; save and unsave write saved heads and version rows of the
     key's latest saved row, its first `saved_at` and the newest `ts` of its live rows. Every
     booting process walks to the end before it serves; past 1,000,000 saved rows the boot
     refuses and `loom knowledge copy-saved` runs the walk. A key Postgres cannot store
-    (`pg_conversation_states.unheadable`: a NUL in its key or its saver, or a key past the
-    bytes the indexes take) gets its projection row alone, and the messages in the scope of
-    an erasure not completed are left out. The rows are not cleared.
+    (`pg_conversation_states.headless`: a NUL in its key or its saver, or a key past the
+    bytes the indexes take) gets its projection row alone, which its saver's unsave
+    supersedes, and the messages in the scope of an erasure not completed are left out. The
+    rows are not cleared.
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
   `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping column
   as in `sql_v1_conversations`, or an export) on `conversations` is rewritten onto the
@@ -692,12 +694,15 @@ tombstone heads; save and unsave write saved heads and version rows of the
   ClickHouse-only's second statement then reads the page's threads whole for the counts and
   last turns the caller asks for. The exports and the term-statistics rebuild join the
   tombstones with a `LEFT JOIN` that spills to disk (`grace_hash`).
-  `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text,
-  renders it under Postgres and fails on a statement over `conversations` that names a
-  moved column outside the builders, and on a function of a reader's module that tests
-  `tombstoned_at` on `conversations` outside the builders, but for the ClickHouse-only
-  branches and saved-message readers it names. It reads the literal text, so a statement
-  that names the table through a variable is not seen.
+  `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text and
+  renders it under Postgres. It fails on a statement over `conversations` that tests
+  `tombstoned_at`, or reads `is_saved`, `saved_at` or `user_id` from the row, outside the
+  builders (a name the statement defines reads as its alias outside its own expression), but
+  for the readers it names that keep the row's own columns, and the thread list's selected
+  `user_id`, which its outer read replaces. It also fails on a function of a reader's module
+  that tests `tombstoned_at` on `conversations` outside the builders, but for the
+  ClickHouse-only branches and saved-message readers it names. It reads the literal text, so
+  a statement that names the table through a variable is not seen.
 - **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
   `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
   projection's versions per key under the same grants, a key any version tombstones left

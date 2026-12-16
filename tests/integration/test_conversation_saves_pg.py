@@ -4,7 +4,8 @@ server/knowledge/app/saved_boot.py, server/knowledge/domain/turn_saves.py): a sa
 once in the saved listing, the thread and the user's reads while the rows keep what their
 writer wrote; an unsave hides it at once; an undo page leaves a saved turn out; the export
 carries the saver; and the first boot copies the rows' saved state into heads, a key
-Postgres cannot store and an unfinished erasure's scope included."""
+Postgres cannot store, which its saver can unsave, and an unfinished erasure's scope
+included."""
 
 from __future__ import annotations
 
@@ -270,7 +271,7 @@ async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client
         erasure,
     )
     copied = await saved_boot.copy_at_boot(ch.get_client())
-    assert copied.unstorable >= 3 and copied.left_out >= 1
+    assert copied.headless >= 3 and copied.left_out >= 1
 
     heads = await states.read_by_keys(
         [(org, NS, ("t", "a", m)) for m in ("m0", "m2", "m3")] + [(org, NS, ("t2", "a", "m5"))]
@@ -308,6 +309,46 @@ async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client
     after = _projection(ch_client, org)
     assert after[("t", "m0")][1] == projected[("t", "m0")][1]
     assert after[("t", "m2")][1] == projected[("t", "m2")][1]
+
+
+async def test_a_copied_save_with_no_head_is_unsaved_in_the_projection(
+    stores: str, ch_client: Any
+) -> None:
+    """A save the copy put in the projection alone, for a key Postgres cannot store, is its
+    saver's to unsave: the unsave reads the saver there and writes its version there,
+    clearing or releasing it; another user's unsave writes nothing."""
+    org = unique_org("saves")
+    t0 = _now() - timedelta(minutes=5)
+    saved = {"is_saved": True, "saved_at": t0}
+    _rows(
+        ch_client,
+        [
+            {"org": org, "msg_id": "nul\x00id", "ts": t0, "user_id": "u", **saved},
+            {"org": org, "msg_id": "m3", "ts": t0, "user_id": "u\x00v", **saved},
+            {"org": org, "thread_id": LONG, "msg_id": LONG, "ts": t0, "user_id": LONG, **saved},
+        ],
+    )
+    await saved_boot.copy_at_boot(ch.get_client())
+    nul, nul_saver, long = ("t", "a", "nul\x00id"), ("t", "a", "m3"), (LONG, "a", LONG)
+    assert await state_saves.headless_saver(org, NS, nul) == "u"
+    assert await state_saves.headless_saver(org, NS, nul_saver) == "u\x00v"
+
+    assert await state_saves.unsave(org, NS, nul, user_id="v", remove=False) == []
+    assert all(n == 1 for n, _ in _projection(ch_client, org).values())
+
+    for key, user, remove in ((nul, "u", False), (nul_saver, "u\x00v", True), (long, LONG, False)):
+        assert await state_saves.unsave(org, NS, key, user_id=user, remove=remove) == []
+        latest = await states.latest_version(org, NS, key)
+        assert latest is not None and not latest.is_saved and latest.saved_at is None
+        assert latest.user_id == ("-" if remove else user)
+        assert await state_saves.headless_saver(org, NS, key) is None
+    assert all(n == 2 for n, _ in _projection(ch_client, org).values())
+    assert (
+        await conversation_repo.list_saved_messages(
+            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
+        )
+        == []
+    )
 
 
 async def test_a_copy_cut_short_goes_on_from_its_last_committed_page(

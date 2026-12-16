@@ -20,7 +20,8 @@ from server.knowledge.app import conversations as app
 from server.knowledge.app import saved_boot, state_publish, state_saves
 from server.knowledge.store import conversations as repo
 from server.knowledge.store import pg_conversation_states
-from server.knowledge.store.pg_conversation_states import Head, unheadable
+from server.knowledge.store.pg_conversation_states import Head, headless
+from server.workers import pg_publish_jobs
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.session_reach_fakes import everyone
 from tests.unit.test_conversation_live_reads import Recorder
@@ -193,20 +194,24 @@ async def test_a_save_of_a_key_postgres_cannot_store_answers_422(
     assert store.appends == [] and store.marked == [] and heads.claims == []
 
 
-# Three ids of 256 four-byte characters, the longest the wire takes: with the org, the
-# namespace and the agent they pass the index entry Postgres takes.
+# An id of 256 four-byte characters, the longest the wire takes, and two of 200: with the
+# org, the namespace and the agent they pass the index entry Postgres takes.
 LONG = "\U0001f600" * 256
+SHORTER = "\U0001f600" * 200
 
 
 @pytest.mark.asyncio
 async def test_a_save_of_a_key_too_long_for_postgres_answers_422(monkeypatch, heads) -> None:
+    """The refusal names the longest part of the key, here the user."""
     store = _Store(monkeypatch, [_stored(unsaved=1)], _embedding())
-    data = {**_save_input().model_dump(), "conversation_id": LONG, "message_id": LONG}
+    data = {"conversation_id": SHORTER, "message_id": SHORTER, "user_id": LONG}
 
     with pytest.raises(ValidationError) as refused:
-        await app.handle_conversation_save_message(type(_save_input())(**{**data, "user_id": LONG}))
+        await app.handle_conversation_save_message(
+            type(_save_input())(**{**_save_input().model_dump(), **data})
+        )
 
-    assert refused.value.extra["field"] == "message_id"
+    assert refused.value.extra["field"] == "user_id"
     assert store.appends == [] and store.marked == [] and heads.claims == []
 
 
@@ -257,32 +262,143 @@ async def test_an_unsave_replay_answers_pending_until_its_publication_lands(
 
 
 @pytest.mark.asyncio
-async def test_an_unsave_of_a_key_postgres_cannot_store_answers_422(monkeypatch, heads) -> None:
-    calls = _stub_unsave(monkeypatch, owner="u-1", recording=False)
-    data = _unsave_input().model_dump()
-    data["message_id"] = "m\x00"
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"message_id": "m\x00"},
+        {"user_id": "u\x00"},
+        {"conversation_id": SHORTER, "message_id": SHORTER, "user_id": LONG},
+    ],
+    ids=["nul-key", "nul-saver", "too-long"],
+)
+async def test_an_unsave_of_a_key_with_no_head_reads_its_saver_from_the_projection(
+    monkeypatch, heads, data
+) -> None:
+    """The boot copy put the save in the projection alone: the unsave reads its saver there,
+    not from a head, and then writes as every unsave does."""
+    calls = _stub_unsave(monkeypatch, owner=None, recording=False)
+    unsave = type(_unsave_input())(**{**_unsave_input().model_dump(), **data})
+    asked = []
 
-    with pytest.raises(ValidationError) as refused:
-        await app.handle_conversation_unsave_message(type(_unsave_input())(**data))
-    assert refused.value.extra["field"] == "message_id" and calls == [] and heads.unsaves == []
+    async def headless_saver(org, namespace, key):
+        asked.append(key)
+        return unsave.user_id
+
+    monkeypatch.setattr(state_saves, "headless_saver", headless_saver)
+
+    out = await app.handle_conversation_unsave_message(unsave)
+
+    key = (unsave.conversation_id, unsave.agent, unsave.message_id)
+    assert out.found is True and asked == [key]
+    assert len(calls) == 2 and heads.unsaves == [("o", "n", key, unsave.user_id, True)]
+
+
+def _saved_headless(**fields: Any) -> Head:
+    return Head(
+        org="o",
+        namespace="n",
+        thread_id="c-1",
+        agent="client",
+        msg_id="m\x00",
+        user_id="u-1",
+        is_saved=True,
+        saved_at=AT,
+        tombstoned_at=None,
+        summary_msg_id="",
+        released_by="",
+        released_ts=None,
+        ts=AT,
+        version=5,
+    )._replace(**fields)
+
+
+class _Projection:
+    """state_saves' headless unsave with the projection's latest version `latest`: the rows
+    it inserted and the namespaces it marked. Postgres is never opened."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, latest: Head | None) -> None:
+        self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        self.marked: list[set[tuple[str, str]]] = []
+
+        async def latest_version(org, namespace, key):
+            return latest
+
+        async def clock_us(conn=None):
+            return 9
+
+        async def insert(table, rows):
+            self.inserted.append((table, rows))
+
+        async def mark(pairs):
+            self.marked.append(set(pairs))
+
+        def transaction():
+            raise AssertionError("a key with no head reached Postgres")
+
+        monkeypatch.setattr(pg_conversation_states, "latest_version", latest_version)
+        monkeypatch.setattr(pg_conversation_states, "clock_us", clock_us)
+        monkeypatch.setattr(pg_conversation_states, "mark", mark)
+        monkeypatch.setattr(pg_publish_jobs, "insert", insert)
+        monkeypatch.setattr(pg, "transaction", transaction)
 
 
 @pytest.mark.asyncio
-async def test_an_unsave_of_a_key_too_long_for_postgres_answers_422(monkeypatch, heads) -> None:
-    calls = _stub_unsave(monkeypatch, owner="u-1", recording=False)
-    data = _unsave_input().model_dump()
-    data.update(conversation_id=LONG, message_id=LONG, user_id=LONG)
+@pytest.mark.parametrize("remove", [False, True], ids=["clearing", "removing"])
+async def test_an_unsave_of_a_key_with_no_head_writes_its_version_into_the_projection(
+    monkeypatch, remove
+) -> None:
+    """The saved version unsaved at a later version, in the same partition (`ts`), keeping the
+    claim or, removing, naming nobody, as a published head of either reads."""
+    saved = _saved_headless()
+    projection = _Projection(monkeypatch, saved)
 
-    with pytest.raises(ValidationError) as refused:
-        await app.handle_conversation_unsave_message(type(_unsave_input())(**data))
-    assert refused.value.extra["field"] == "message_id" and calls == [] and heads.unsaves == []
+    held = await state_saves.unsave("o", "n", saved.key, user_id="u-1", remove=remove)
+
+    assert held == []
+    [(table, [row])] = projection.inserted
+    assert table == state_publish.PROJECTION
+    unsaved = saved._replace(
+        user_id="-" if remove else "u-1", is_saved=False, saved_at=None, version=9
+    )
+    assert row == state_publish.head_row(unsaved)
+    assert projection.marked == [{("o", "n")}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "latest",
+    [None, _saved_headless(user_id="u-2"), _saved_headless(is_saved=False, tombstoned_at=AT)],
+    ids=["none", "another-users", "tombstoned"],
+)
+async def test_an_unsave_of_a_key_with_no_head_the_user_has_not_saved_writes_nothing(
+    monkeypatch, latest
+) -> None:
+    """A tombstone is never followed by a live version, and another user's save stays."""
+    projection = _Projection(monkeypatch, latest)
+
+    held = await state_saves.unsave(
+        "o", "n", ("c-1", "client", "m\x00"), user_id="u-1", remove=True
+    )
+
+    assert held == [] and projection.inserted == [] and projection.marked == []
+
+
+@pytest.mark.asyncio
+async def test_the_saver_of_a_key_with_no_head_is_its_latest_saved_version(monkeypatch) -> None:
+    for latest, saver in [
+        (_saved_headless(), "u-1"),
+        (_saved_headless(is_saved=False), None),
+        (None, None),
+    ]:
+        _Projection(monkeypatch, latest)
+        assert await state_saves.headless_saver("o", "n", ("c-1", "client", "m\x00")) == saver
 
 
 def test_a_key_or_saver_postgres_cannot_store_has_no_head() -> None:
-    assert not unheadable("o", "n", KEY, "u-1")
-    assert unheadable("o", "n", KEY, "u\x00")
-    assert unheadable("o", "n", ("c-1", "client", "m\x00"), "u-1")
-    assert unheadable("o", "n", ("c-1", "client", "m" * 2600), "u-1")
+    assert not headless("o", "n", KEY, "u-1")
+    assert headless("o", "n", KEY, "u\x00")
+    assert headless("o", "n", ("c-1", "client", "m\x00"), "u-1")
+    assert headless("o", "n", ("c-1", "client", "m" * 2600), "u-1")
 
 
 # --- the boot copy ------------------------------------------------------------------------

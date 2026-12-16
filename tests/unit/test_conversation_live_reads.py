@@ -423,18 +423,47 @@ async def test_postgres_reads_tombstones_through_the_builders(
 # A read of a turn's saved state or of its user from loom.conversations' own columns: a
 # selected, grouped or tested `is_saved`, `saved_at` or `user_id`. An `AS user_id` naming a
 # column read through `turn_saves` is none, and neither is an unqualified name the SELECT
-# itself defines, which reads that expression.
+# itself defines, outside the expression that defines it: ClickHouse reads the column there,
+# as in `argMax(user_id, ts) AS user_id`.
 _STATE_COLUMN = re.compile(r"(?<![.\w])(?P<q>\w+\.)?\b(?P<c>is_saved|saved_at|user_id)\b")
+# A select-list item that defines a name, and the tokens that split the list.
+_DEFINES = re.compile(r"(?s)(?P<expr>.*)\bAS (?P<name>\w+)\s*")
+_LIST_TOKENS = re.compile(r"[(),]|\bFROM\b")
+
+
+def _select_list(select: str) -> tuple[str, list[str], str]:
+    """The text before the SELECT, the items of its list split at its top-level commas, and
+    the text from its FROM on."""
+    start = re.search(r"\bSELECT\b", select)
+    if start is None:
+        return select, [], ""
+    depth, item, items = 0, start.end(), []
+    for m in _LIST_TOKENS.finditer(select, start.end()):
+        if m[0] in "()":
+            depth += 1 if m[0] == "(" else -1
+        elif depth == 0:
+            items.append(select[item : m.start()])
+            item = m.end()
+            if m[0] == "FROM":
+                return select[: start.start()], items, select[m.start() :]
+    items.append(select[item:])
+    return select[: start.start()], items, ""
+
+
+def _columns(text: str) -> list[re.Match[str]]:
+    """The state columns `text` names, but for a name an `AS` gives."""
+    return [m for m in _STATE_COLUMN.finditer(text) if not text[: m.start()].endswith("AS ")]
 
 
 def _reads_a_column(select: str) -> bool:
+    head, items, tail = _select_list(select)
     defined = set(re.findall(r"\bAS (\w+)", select))
-    for m in _STATE_COLUMN.finditer(select):
-        if select[: m.start()].endswith("AS "):
-            continue
-        if m["q"] or m["c"] not in defined:
+    for item in items:
+        aliased = _DEFINES.fullmatch(item)
+        expr, name = (aliased["expr"], aliased["name"]) if aliased else (item, "")
+        if any(m["q"] or m["c"] == name or m["c"] not in defined for m in _columns(expr)):
             return True
-    return False
+    return any(m["q"] or m["c"] not in defined for m in _columns(f"{head}\n{tail}"))
 
 
 _STATE_BUILDERS = ("saved_sql", "user_is_sql", "saved_by_sql", "state_join", "user_column")
@@ -444,11 +473,14 @@ OWN_COLUMNS = {
     # state and adds its saver (`conversations._with_head`).
     "message_state": "the head replaces the rows' saved state",
     "embedding_state": "conversation_embeddings' own saved state (A8)",
-    # The page is read as ClickHouse-only reads it, and an outer read replaces each row's
-    # `user_id` with the message's (`turn_saves.user_column`).
-    "list_thread.agent": "the outer read replaces the row's user_id",
-    "list_thread.any_agent": "the outer read replaces the row's user_id",
 }
+# Builders whose page is read as ClickHouse-only reads it, under an outer read that replaces
+# each row's `user_id` with the message's (`turn_saves.user_column`): only the selected
+# `user_id` of their statements over loom.conversations is the row's.
+REPLACED_USER = ("list_thread.agent", "list_thread.any_agent")
+_REPLACES_USER = re.compile(
+    rf"SELECT c\.\* REPLACE \({_OPEN}[^{_CLOSE}]*{_CLOSE} AS user_id\) FROM \("
+)
 
 
 @pytest.fixture
@@ -462,10 +494,20 @@ def marked_states(monkeypatch: pytest.MonkeyPatch, marked: None) -> None:
         monkeypatch.setattr(turn_saves, name, wrapped)
 
 
-def state_tests(sql: str) -> list[str]:
+def state_tests(sql: str, *, replaced_user: bool = False) -> list[str]:
     """The SELECTs of `sql` over loom.conversations that still read a row's saved state or
-    user once the builders' text is taken out."""
-    return [s for s in _selects(_unmarked(sql)) if _CONVERSATIONS.search(s) and _reads_a_column(s)]
+    user once the builders' text is taken out; `replaced_user` leaves out a `user_id` of
+    their select lists, which an outer read replaces."""
+    selects = [s for s in _selects(_unmarked(sql)) if _CONVERSATIONS.search(s)]
+    if replaced_user:
+        selects = [_without_listed_user(s) for s in selects]
+    return [s for s in selects if _reads_a_column(s)]
+
+
+def _without_listed_user(select: str) -> str:
+    head, items, tail = _select_list(select)
+    kept = [item for item in items if item.strip() != "user_id"]
+    return f"{head}SELECT {','.join(kept)} {tail}"
 
 
 def test_the_check_finds_a_saved_or_user_read() -> None:
@@ -482,6 +524,22 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     assert not state_tests(marked)
     column = f"SELECT {_OPEN}if(s.u != '', s.u, user_id){_CLOSE} AS user_id FROM loom.conversations"
     assert not state_tests(column)
+    # A name read inside the expression that defines it is the column.
+    for own in (
+        "argMax(user_id, ts) AS user_id",
+        "max(saved_at) AS saved_at",
+        "user_id AS user_id",
+    ):
+        assert state_tests(f"SELECT {own} FROM loom.conversations GROUP BY k")
+    assert state_tests("SELECT k, any(is_saved) AS is_saved FROM loom.conversations GROUP BY k")
+
+
+def test_a_replaced_user_is_only_the_selected_one() -> None:
+    page = "SELECT msg_id, user_id, ts FROM loom.conversations WHERE org = 'o'"
+    assert state_tests(page) and not state_tests(page, replaced_user=True)
+    for read in ("AND user_id = {u:String}", "AND is_saved"):
+        assert state_tests(f"{page} {read}", replaced_user=True)
+    assert state_tests(page.replace("user_id", "c.user_id"), replaced_user=True)
 
 
 @pytest.mark.asyncio
@@ -490,7 +548,10 @@ async def test_postgres_reads_saved_state_through_the_builders(
     name: str, monkeypatch: pytest.MonkeyPatch, marked_states: None
 ) -> None:
     sent = await _sent(name, monkeypatch, heads=True)
-    assert [b for sql in sent for b in state_tests(sql)] == []
+    replaced = name in REPLACED_USER
+    if replaced:
+        assert all(_REPLACES_USER.search(sql) for sql in sent)
+    assert [b for sql in sent for b in state_tests(sql, replaced_user=replaced)] == []
 
 
 @pytest.mark.parametrize("name", sorted(OWN_COLUMNS))

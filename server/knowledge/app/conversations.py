@@ -1019,8 +1019,6 @@ async def handle_conversation_unsave_message(
 
     _conversation_read_scope()
     key = (input.conversation_id, input.agent, input.message_id)
-    if pg.enabled():
-        state_saves.refuse_headless(input.org, input.namespace, key, input.user_id)
     async with conversation_repo.saved_message_write_lock(
         input.org, input.namespace, input.conversation_id
     ):
@@ -1034,13 +1032,19 @@ async def handle_conversation_unsave_message(
 
 async def _unsave_message(input: ConversationUnsaveMessageInput) -> ConversationUnsaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store import pg_conversation_states as states
 
     key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
+    turn = (key.thread_id, key.agent, key.msg_id)
     now = naive_utc_now()
-    with traced("ch.query.conversation_saved_owner"):
-        owner = await conversation_repo.saved_message_owner(
-            key.org, key.namespace, key.agent, key.thread_id, key.msg_id
-        )
+    if pg.enabled() and states.headless(key.org, key.namespace, turn, input.user_id):
+        # No head: the boot copy put the save in the projection alone.
+        owner = await state_saves.headless_saver(key.org, key.namespace, turn)
+    else:
+        with traced("ch.query.conversation_saved_owner"):
+            owner = await conversation_repo.saved_message_owner(
+                key.org, key.namespace, key.agent, key.thread_id, key.msg_id
+            )
     if owner is None:
         owner = await conversation_repo.saved_message_owner(
             key.org,
@@ -1075,11 +1079,7 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
             )
     if pg.enabled():
         held = await state_saves.unsave(
-            key.org,
-            key.namespace,
-            (key.thread_id, key.agent, key.msg_id),
-            user_id=input.user_id,
-            remove=not recording,
+            key.org, key.namespace, turn, user_id=input.user_id, remove=not recording
         )
         # The unsave's last write: a send that does not land answers PUBLICATION_PENDING.
         await state_publish.send(held)

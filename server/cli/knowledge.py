@@ -236,7 +236,7 @@ def _cmd_copy_saved(args: argparse.Namespace) -> int:
         )
         print(
             f"the copy has ended: {copied.heads} saved messages copied by this run, "
-            f"{copied.unstorable} kept in ClickHouse alone with a head Postgres cannot store, "
+            f"{copied.headless} kept in ClickHouse alone with a head Postgres cannot store, "
             f"{copied.left_out} left out for an erasure not completed"
         )
         return 0

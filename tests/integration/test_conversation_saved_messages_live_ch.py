@@ -100,12 +100,25 @@ async def _saved_hits(
 
 
 async def _rows(ch: Any, table: str, namespace: str) -> list[dict[str, Any]]:
-    # An embedding row's latest version, which every reader takes: under the Postgres
-    # authority a save or an unsave adds a version row and leaves the older one.
+    """The rows of m-1 as their readers see them. Under the Postgres authority a transcript
+    row's saved state, user and tombstone are its key's latest versions in the projection
+    (`turn_saves`, `turn_liveness`), and a save or an unsave adds an embedding version row
+    beside the older one, so an embedding row is its latest version."""
+    from server.core import pg
+    from server.knowledge.domain import turn_liveness, turn_saves
+
+    where = "org = 'itest-org' AND namespace = {ns:String} AND msg_id = 'm-1'"
+    if table == "loom.conversations" and pg.enabled():
+        return await ch.query_all(
+            f"SELECT run_id, {turn_saves.user_column()} AS user_id,"
+            f" states.{turn_saves.SAVED} AS is_saved, {turn_liveness.joined_tombstoned_column()}"
+            f" FROM loom.conversations{turn_liveness.gone_join(where)}"
+            f"{turn_saves.state_join(where)} WHERE {where}",
+            params={"ns": namespace},
+        )
     final = " FINAL" if table == "loom.conversation_embeddings" else ""
     return await ch.query_all(
-        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table}{final} "
-        "WHERE org = 'itest-org' AND namespace = {ns:String} AND msg_id = 'm-1'",
+        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table}{final} WHERE {where}",
         params={"ns": namespace},
     )
 
@@ -476,12 +489,8 @@ async def test_a_save_during_summary_generation_survives_compaction(
         )
     )
     assert result.compacted
-    row = await ch.query_one(
-        "SELECT is_saved, tombstoned_at FROM loom.conversations "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND msg_id = 'm-1'",
-        params={"org": request.org, "ns": namespace},
-    )
-    assert row == {"is_saved": True, "tombstoned_at": None}
+    rows = await _rows(ch, "loom.conversations", namespace)
+    assert [(r["is_saved"], r["tombstoned_at"]) for r in rows] == [(True, None)]
     assert [hit.message_id for hit in await _saved_hits(namespace)] == [request.message_id]
 
 
@@ -630,7 +639,9 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
 ) -> None:
     import asyncio
 
-    from server.knowledge.app import conversations
+    from server.core import pg
+    from server.core.datetimes import naive_utc_now
+    from server.knowledge.app import conversations, state_publish, state_saves
     from server.knowledge.store import conversations as repo
 
     recording = True
@@ -643,6 +654,7 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
 
     monkeypatch.setattr(repo, "namespace_logging_enabled", logging_enabled)
     if peer:
+        ts = naive_utc_now()
         await repo.append(
             repo.MessageInsert(
                 org="itest-org",
@@ -654,9 +666,15 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
                 content=content,
                 user_id="peer-user",
                 run_id="peer-run",
-                is_saved=True,
+                ts=ts,
+                is_saved=not pg.enabled(),
             )
         )
+        if pg.enabled():
+            # Under the Postgres authority the peer copy's save is its head.
+            key = ("c-1", "peer", "m-1")
+            held = await state_saves.claim("itest-org", namespace, key, ts=ts, user_id="peer-user")
+            await state_publish.send(held or [])
     written, embedding, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     real_append, real_embed = repo.append, conversations._embed_turn
     calls = 0

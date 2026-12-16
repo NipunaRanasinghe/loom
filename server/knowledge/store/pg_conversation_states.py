@@ -16,7 +16,8 @@ projection's ReplacingMergeTree(version) orders the versions as Postgres committ
 
 Each write enqueues its publication in its own transaction (`publish`): one job per
 thread and saver, so a user's erasure cancels exactly the jobs of that user's heads. A
-caller never passes a key Postgres cannot store (`pg.unstorable`).
+caller never passes a Postgres statement a key Postgres cannot store (`pg.unstorable`);
+`latest_version` reads such a key's state from ClickHouse.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import cell_ch, jobs, pg, unconfirmed
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import get_client, own_write_reads, sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND
 from server.settings import settings
@@ -186,7 +188,7 @@ def key_too_long(org: str, namespace: str, key: Key, user_id: str) -> bool:
     return sum(len(part.encode()) for part in (org, namespace, *key, user_id)) > _KEY_MAX_BYTES
 
 
-def unheadable(org: str, namespace: str, key: Key, user_id: str) -> bool:
+def headless(org: str, namespace: str, key: Key, user_id: str) -> bool:
     """Whether Postgres cannot store a head of `key` saved by `user_id`: text it cannot
     store, or a key too long for its indexes."""
     return pg.unstorable((org, namespace, *key, user_id)) or key_too_long(
@@ -300,6 +302,39 @@ async def tombstoned(org: str, namespace: str, key: Key) -> bool:
             "a ClickHouse replica did not answer the conversation tombstone check; retry"
         )
     return any(answers.values())
+
+
+async def latest_version(org: str, namespace: str, key: Key) -> Head | None:
+    """The key's latest version in ClickHouse's `loom.conversation_states`, read
+    sequentially, as a head with no release (the projection carries none): all the saved
+    state a key with no head has."""
+    thread_id, agent, msg_id = key
+    with own_write_reads():
+        row = await get_client().query_one(
+            "SELECT user_id, is_saved, saved_at, tombstoned_at, summary_msg_id, ts, version "
+            "FROM loom.conversation_states WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND thread_id = {tid:String} AND agent = {agent:String} AND msg_id = {mid:String} "
+            "ORDER BY version DESC LIMIT 1",
+            params={"org": org, "ns": namespace, "tid": thread_id, "agent": agent, "mid": msg_id},
+        )
+    if row is None:
+        return None
+    return Head(
+        org=org,
+        namespace=namespace,
+        thread_id=thread_id,
+        agent=agent,
+        msg_id=msg_id,
+        user_id=str(row["user_id"]),
+        is_saved=bool(row["is_saved"]),
+        saved_at=as_aware_utc(row["saved_at"]),
+        tombstoned_at=as_aware_utc(row["tombstoned_at"]),
+        summary_msg_id=str(row["summary_msg_id"]),
+        released_by="",
+        released_ts=None,
+        ts=as_aware_utc(row["ts"]),
+        version=int(row["version"]),
+    )
 
 
 async def clear_saved(

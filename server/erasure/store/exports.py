@@ -273,7 +273,6 @@ async def export_conversations(
         # the org's tombstones. A user's turns are its own and those it claims
         # (`turn_saves`), so its saved state is read from its claims alone.
         bound = "org = {org:String}"
-        saves = bound
         if column == "namespace":
             bound = saves = bound + " AND namespace = {scope:String}"
         else:
