@@ -80,8 +80,12 @@ class _Postgres:
         self.answers: dict[str, Any] = {}
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+        for name in ("fetch", "fetchrow", "fetchval", "execute", "connection"):
             monkeypatch.setattr(pg, name, getattr(self, name))
+
+    @contextlib.asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        yield _Connection(self)
 
     def _answer(self, sql: str, args: tuple[Any, ...]) -> Any:
         self.sent.append((sql, args))
@@ -104,6 +108,27 @@ class _Postgres:
         return "\n".join(s for s, _ in self.sent)
 
 
+class _Connection:
+    """One connection of `_Postgres`: its transaction, reads and cursor go to the fake."""
+
+    def __init__(self, fake: _Postgres) -> None:
+        self.fake = fake
+
+    def transaction(self, **options: Any) -> contextlib.nullcontext[None]:
+        self.fake.sent.append((f"BEGIN {options}", ()))
+        return contextlib.nullcontext()
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        return await self.fake.fetchval(sql, *args)
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        return await self.fake.fetchrow(sql, *args)
+
+    async def cursor(self, sql: str, *args: Any, prefetch: int = 0) -> AsyncIterator[Any]:
+        for row in await self.fake.fetch(sql, *args):
+            yield row
+
+
 @pytest.fixture
 def snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process's revocation snapshot, put back after the test."""
@@ -113,6 +138,7 @@ def snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         ("_revoked_before", {}),
         ("_cut_off", {}),
         ("_recent", []),
+        ("_pg", revocation._Snapshot()),
         ("_loaded", False),
         ("_loaded_at", 0.0),
     ):
@@ -142,9 +168,11 @@ def no_postgres(monkeypatch: pytest.MonkeyPatch, snapshot: None) -> _Recorder:
 
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch, snapshot: None) -> _Postgres:
-    """The Postgres authority, with a strict ClickHouse recorder as every module's client."""
+    """The Postgres authority, with a strict ClickHouse recorder as every module's client,
+    and the snapshot a serving process has installed (empty here)."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Recorder(strict=True))
+    revocation._install(revocation._Snapshot())
     fake = _Postgres()
     fake.install(monkeypatch)
     return fake
@@ -264,23 +292,37 @@ def test_clickhouse_only_admits_every_registration(
 # -- the Postgres authority ----------------------------------------------------------------
 
 
+def _read(key: str, seq: int = 0, **row: Any) -> dict[str, Any]:
+    """A row of the full read or the delta, as Postgres returns it for the revocation `key`."""
+    kind, stored = pg_revocation.split(key)
+    return {
+        "source": "revoked_tokens",
+        "kind": kind,
+        "key": stored,
+        "issued_before": None,
+        "expires_at": datetime(2105, 12, 31, tzinfo=UTC),
+        "version": 1,
+        "seq": seq,
+        **row,
+    }
+
+
 async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
     postgres: _Postgres,
 ) -> None:
-    postgres.answers["FROM loom.revoked_tokens WHERE expires_at"] = [
-        {"kind": "scim", "key": pg.escape_text("bob\x00x"), "issued_before": None, "version": 3},
-        {
-            "kind": "cutoff",
-            "key": "carol",
-            "issued_before": datetime(2026, 1, 1, tzinfo=UTC),
-            "version": 5,
-        },
-        {"kind": "", "key": "fam-1", "issued_before": None, "version": 0},
+    postgres.answers["SELECT coalesce((SELECT seq FROM loom.revocation_seq), 0)"] = 0
+    postgres.answers["expires_at > clock_timestamp() UNION ALL"] = [
+        _read(SCIM_PREFIX + "bob\x00x", version=3),
+        _read(CUTOFF_PREFIX + "carol", issued_before=datetime(2026, 1, 1, tzinfo=UTC)),
+        _read("fam-1", source="oauth_state", kind="", version=0),
     ]
     await revocation.refresh()
     assert revocation.loaded()
-    (sql, _), *rest = postgres.sent
-    assert rest == [] and "UNION ALL" in sql and "record_type = 'revocation_owed'" in sql
+    begin, counter, read, again = (sql for sql, _ in postgres.sent)
+    # The counter and every row at one snapshot, then the counter again for the delta.
+    assert begin == "BEGIN {'isolation': 'repeatable_read', 'readonly': True}"
+    assert "loom.revocation_seq" in counter and again == counter
+    assert "UNION ALL" in read and "record_type = 'revocation_owed'" in read
     assert revocation.is_revoked("bob\x00x")  # SCIM's key, its NUL kept
     assert revocation.is_revoked("fam-1")  # an owed revocation
     before = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
@@ -291,15 +333,15 @@ async def test_the_refresh_reads_revocations_and_owed_ones_from_postgres(
 async def test_a_failed_refresh_keeps_the_snapshot_until_it_goes_stale(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    postgres.answers["FROM loom.revoked_tokens"] = [
-        {"kind": "subject_or_jti", "key": "tok-1", "issued_before": None, "version": 1}
-    ]
+    postgres.answers["SELECT coalesce((SELECT seq FROM loom.revocation_seq), 0)"] = 0
+    postgres.answers["FROM loom.revoked_tokens"] = [_read("tok-1")]
     await revocation.refresh()
 
     async def down(*_: Any) -> Any:
         raise ConnectionError("Postgres went away")
 
     monkeypatch.setattr(pg, "fetch", down)
+    monkeypatch.setattr(pg, "fetchval", down)
     await revocation.refresh()
     assert revocation.is_revoked("tok-1") and revocation.loaded()
     monkeypatch.setattr(revocation, "_loaded_at", revocation._loaded_at - 10_000)
@@ -316,6 +358,8 @@ async def test_a_revocation_and_a_cutoff_are_written_to_postgres(postgres: _Post
     assert row["expires_at"] == datetime(2105, 12, 31) and row["revoked_at"].tzinfo is None
     (sql, args), *_ = postgres.sent
     assert "ON CONFLICT (kind, key) DO UPDATE" in sql and "GREATEST(EXCLUDED.version" in sql
+    # The next revocation seq, taken in the write's own statement.
+    assert sql.startswith(pg_revocation.NEXT_SEQ) and "seq = EXCLUDED.seq" in sql
     assert args[:2] == ("subject_or_jti", "tok-1")
 
     postgres.sent.clear()
@@ -328,7 +372,7 @@ async def test_a_revocation_and_a_cutoff_are_written_to_postgres(postgres: _Post
     assert not covered and written["jti"] == key
     (read, read_args), (write, write_args) = postgres.sent
     assert "SELECT" in read and read_args == ("org_admin", pg.escape_text("acme/bob\x00"))
-    assert write.startswith("INSERT INTO loom.revoked_tokens") and write_args[0] == "org_admin"
+    assert "INSERT INTO loom.revoked_tokens" in write and write_args[0] == "org_admin"
 
 
 async def test_revoked_outright_asks_postgres_for_both_keys_and_an_owed_session(
@@ -399,7 +443,8 @@ async def test_oauth_state_is_read_and_written_in_postgres(
     assert (got["org"], got["upstream_refresh"], got["generation"]) == ("acme", "idp-token", 2)
     await store.owe_revocation("fam-1", "replay")
     sql, args = postgres.sent[-1]
-    assert "VALUES ('', 'revocation_owed', $1, $2, $3)" in sql and args[:2] == ("fam-1", "replay")
+    assert "VALUES ('', 'revocation_owed', $1, $2, $3, (SELECT seq FROM s))" in sql
+    assert sql.startswith(pg_revocation.NEXT_SEQ) and args[:2] == ("fam-1", "replay")
     postgres.answers["GROUP BY family"] = [{"family": "fam-1", "at": 1_700_000_000}]
     assert await oauth_store.session_families("bob@x.io") == {"fam-1": 1_700_000_000}
     # Whole seconds down, as ClickHouse's DateTime keeps them.

@@ -959,8 +959,15 @@ settings:
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
   # against it, so a revocation takes effect on other processes within this TTL (at once
-  # on the one that wrote it). [restart]
+  # on the one that wrote it). Under the Postgres authority each refresh reads only the
+  # revocations written since the last. [restart]
   # jwt_revocation_cache_ttl_seconds: 30.0
+
+  # Under the Postgres authority, seconds between a process's full reads of the
+  # revocations, which drop a revocation no stored row holds any more; the refreshes
+  # between them read only what was written since. Unused under ClickHouse-only, whose
+  # every refresh reads them in full. [live]
+  # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
   # failing) every bearer is refused with a retryable 503. A subject's cached grants are

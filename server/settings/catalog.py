@@ -544,10 +544,16 @@ class AuthSettings(BaseModel):
     # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
     jwt_leeway_seconds: int = Field(default=30, le=300)
 
-    # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both
-    # jti and sub against it, so a revocation takes effect on other processes
-    # within this TTL (at once on the one that wrote it).
+    # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
+    # against it, so a revocation takes effect on other processes within this TTL (at once
+    # on the one that wrote it). Under the Postgres authority each refresh reads only the
+    # revocations written since the last.
     jwt_revocation_cache_ttl_seconds: float = 30.0
+    # Under the Postgres authority, seconds between a process's full reads of the
+    # revocations, which drop a revocation no stored row holds any more; the refreshes
+    # between them read only what was written since. Unused under ClickHouse-only, whose
+    # every refresh reads them in full.
+    jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
     # (refreshes keep failing) every bearer is refused with a retryable 503.
     # A subject's cached grants are trusted as long when a re-read fails.

@@ -166,7 +166,14 @@ Loom mints carries a `jti`; an outside token without one is identified by its di
 subject under their org, `<org>/user:<id>`
 (`server.core.principals.end_user_revocation_subject`), since `user:<id>` names one person
 per org. Each process loads a snapshot at boot and refreshes it on its own loop every
-`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (30 s).
+`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (30 s). Under the Postgres authority a refresh reads
+only the revocations written since the last one: each write takes the next value of the one
+`loom.revocation_seq` row, locked to its commit, so the seqs have no gaps and commit in
+order, and the refresh reads past the last seq it applied. It must find the row it last read
+at that seq unchanged; when the counter fell back, or another row holds that seq (a failover
+lost commits and new writes took their seqs), it reads every revocation again, as it does at
+boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A full read keeps the
+revocations the process writes while it runs.
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling

@@ -3630,7 +3630,13 @@
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
           "type": "number",
-          "description": "Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it)."
+          "description": "Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it). Under the Postgres authority each refresh reads only the revocations written since the last."
+        },
+        "jwt_revocation_full_read_seconds": {
+          "default": 3600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Under the Postgres authority, seconds between a process's full reads of the revocations, which drop a revocation no stored row holds any more; the refreshes between them read only what was written since. Unused under ClickHouse-only, whose every refresh reads them in full."
         },
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,

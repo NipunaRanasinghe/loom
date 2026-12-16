@@ -174,7 +174,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
     "revoked_tokens": {
-        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        # Under Postgres `refresh` reads by delta instead (`_refresh_postgres`).
+        "server/auth/revocation.py:_read_snapshot": "ch_only",
         "server/auth/revocation.py:revoked_outright": (
             "pg:server.auth.pg_revocation.revoked_outright"
         ),
@@ -217,7 +218,8 @@ MOVED: dict[str, dict[str, str]] = {
             "pg:server.auth.pg_oauth_store.owe_revocation"
         ),
         "server/auth/oauth_store.py:_copy_page": "copy",
-        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        # Under Postgres `refresh` reads by delta instead (`_refresh_postgres`).
+        "server/auth/revocation.py:_read_snapshot": "ch_only",
         "server/auth/revocation.py:revoked_outright": (
             "pg:server.auth.pg_revocation.revoked_outright"
         ),

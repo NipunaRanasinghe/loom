@@ -16,7 +16,7 @@ The table is ReplacingMergeTree ORDER BY jti: the newest row per key governs.
 - Every process that verifies tokens holds its own snapshot: `load_at_boot`
   fills it, and `start_refresh_loop` re-reads it each
   `jwt_revocation_cache_ttl_seconds`.
-- `is_revoked` is a frozenset/dict lookup — no I/O, safe from sync verify.
+- `is_revoked` is a set/dict lookup — no I/O, safe from sync verify.
 
 Failure semantics: until the first successful read `loaded()` is False and
 `verify_token` refuses every token (503, retryable) — an empty set would let
@@ -28,20 +28,25 @@ token is refused again (503) until a refresh lands.
 Under the Postgres authority the revocations are rows of `loom.revoked_tokens` in
 Postgres, and owed revocations rows of its `loom.oauth_state` (`server.auth.pg_revocation`),
 copied from ClickHouse at the upgrade's boot (`COPY`); a Postgres outage then stales the
-snapshot as a ClickHouse one does under ClickHouse-only, which keeps its tables.
+snapshot as a ClickHouse one does under ClickHouse-only, which keeps its tables. Each write
+there takes the next revocation seq, so a refresh reads only the rows past the last seq it
+applied and changes the snapshot in place (`_refresh_postgres`), and reads it whole at boot
+and every `jwt_revocation_full_read_seconds`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncIterator, Set
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg, pg_copy, readiness
 
@@ -90,12 +95,12 @@ def revocation_expiry(expires_at: datetime | None) -> datetime:
     return min(expires_at, _LATEST_EXPIRY)
 
 
-# Last-known-good revocation set. Replaced wholesale by `refresh`;
-# read by `is_revoked` without a lock since frozenset is immutable and
-# the global rebind is atomic on CPython.
-_revoked_jtis: frozenset[str] = frozenset()
+# Last-known-good revocation set, read by `is_revoked` without a lock. Under ClickHouse-only
+# `refresh` rebinds it to a new frozenset, which is atomic on CPython; under Postgres these
+# four name the containers of `_pg`, which each refresh changes in place on the event loop.
+_revoked_jtis: Set[str] = frozenset()
 # _revoked_jtis lower-cased, rebound with it (revoked_outright_any_case).
-_revoked_folded: frozenset[str] = frozenset()
+_revoked_folded: Set[str] = frozenset()
 # Keys revoked only for tokens issued before the cutoff (unix seconds);
 # replaced together with `_revoked_jtis` on every refresh.
 _revoked_before: dict[str, int] = {}
@@ -129,6 +134,98 @@ _RECENT_S = 300.0  # far longer than a read takes
 _loaded = False
 # time.monotonic() of the last successful refresh; 0.0 = never.
 _loaded_at = 0.0
+
+# `_LATEST_EXPIRY` in unix seconds: a revocation that expires there never lapses.
+_NEVER = _LATEST_EXPIRY.replace(tzinfo=UTC).timestamp()
+
+
+class Revocation(NamedTuple):
+    """A stored revocation as the Postgres mode's snapshot applies it
+    (`server.auth.pg_revocation`)."""
+
+    table: str  # `revoked_tokens`, or `oauth_state` for an owed revocation
+    key: str  # the revocation key, its prefix joined back, or the owed session's family
+    cutoff: int | None  # `issued_before` in unix seconds; None revokes outright
+    expires: float  # unix seconds
+    version: int  # 0 for an owed revocation
+    seq: int  # 0 for a row copied at the upgrade's boot
+
+
+class _Snapshot:
+    """The Postgres mode's revocations, changed one row at a time: each key's version, the
+    outright keys with a count of the keys each lower-cased spelling stands for, the
+    cutoffs, and each lapsing key's expiry with a heap of them, so a key leaves at its
+    expiry with no read. `seq` is the last revocation seq read into it and `anchor` the row
+    that held it (`_read_delta`)."""
+
+    def __init__(self) -> None:
+        self.versions: dict[str, int] = {}
+        self.outright: set[str] = set()
+        self.folded: dict[str, int] = {}
+        self.before: dict[str, int] = {}
+        self.cut_off: dict[str, int] = {}
+        self.lapsing: dict[str, float] = {}
+        self.heap: list[tuple[float, str]] = []
+        self.seq = 0
+        self.anchor: Revocation | None = None
+        self.read_at = time.monotonic()
+
+    def apply(self, row: Revocation) -> None:
+        """Make `row` its key's state, unless the key holds a later version: a row a read
+        brings never undoes a newer one this process wrote."""
+        if row.version < self.versions.get(row.key, 0):
+            return
+        self._drop(row.key)
+        if row.expires <= time.time():
+            return
+        self.versions[row.key] = row.version
+        if row.key.startswith(CUTOFF_PREFIX):
+            self.cut_off[row.key.removeprefix(CUTOFF_PREFIX)] = row.cutoff or 0
+        elif row.cutoff is None:
+            self.outright.add(row.key)
+            spelling = row.key.lower()
+            self.folded[spelling] = self.folded.get(spelling, 0) + 1
+        else:
+            self.before[row.key] = row.cutoff
+        if row.expires < _NEVER:
+            self.lapsing[row.key] = row.expires
+            heapq.heappush(self.heap, (row.expires, row.key))
+
+    def _drop(self, key: str) -> None:
+        self.versions.pop(key, None)
+        self.lapsing.pop(key, None)
+        if key.startswith(CUTOFF_PREFIX):
+            self.cut_off.pop(key.removeprefix(CUTOFF_PREFIX), None)
+        elif key in self.outright:
+            self.outright.discard(key)
+            spelling = key.lower()
+            self.folded[spelling] -= 1
+            if not self.folded[spelling]:  # no other outright key folds to it
+                del self.folded[spelling]
+        else:
+            self.before.pop(key, None)
+
+    def lapse(self, now: float) -> None:
+        """Drop each key whose expiry has passed. A heap entry an apply replaced since is
+        skipped: its key's expiry is another."""
+        while self.heap and self.heap[0][0] <= now:
+            expires, key = heapq.heappop(self.heap)
+            if self.lapsing.get(key) == expires:
+                self._drop(key)
+
+
+# Under Postgres, the snapshot each refresh changes in place and each full read replaces.
+_pg = _Snapshot()
+# This process's writes while a full read is in flight, laid over its snapshot at the
+# install; None while none is.
+_queued: list[Revocation] | None = None
+# One refresh at a time in a process: a full read and a delta applying rows at once would
+# lose what the delta applied to the snapshot the full read replaces.
+_refreshing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+# not a setting: the rows a delta read returns at a time, past the one it starts from
+_DELTA_PAGE = 10_000
 
 
 def loaded() -> bool:
@@ -237,9 +334,13 @@ async def revoked_outright(jti: str) -> bool:
 
 
 async def refresh() -> None:
-    """Re-read the revocation set from its store and replace the in-memory copy."""
+    """Re-read the revocation set from its store and replace the in-memory copy; under
+    Postgres, apply what was written since the last read (`_refresh_postgres`)."""
     global _revoked_jtis, _revoked_folded, _revoked_before, _cut_off, _loaded, _loaded_at
     try:
+        if pg.enabled():
+            await _refresh_postgres()
+            return
         rows = await _read_snapshot()
         full: set[str] = set()
         before: dict[str, int] = {}
@@ -288,10 +389,6 @@ async def _read_snapshot() -> list[dict[str, Any]]:
     revocation lasts."""
     from server.core.ch import get_client
 
-    if pg.enabled():
-        from server.auth import pg_revocation
-
-        return await pg_revocation.snapshot()
     return await get_client().query_all(
         """
         SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL
@@ -302,6 +399,86 @@ async def _read_snapshot() -> list[dict[str, Any]]:
         WHERE record_type = 'revocation_owed' AND expires_at > toUInt32(now())
         """,
     )
+
+
+async def _refresh_postgres() -> None:
+    """Apply the rows written since the last read, in place. At boot, every
+    `jwt_revocation_full_read_seconds`, and whenever those rows cannot be trusted, read
+    every revocation into a new snapshot instead, then the rows written since it."""
+    global _loaded_at
+
+    loop = asyncio.get_running_loop()
+    async with _refreshing.setdefault(loop, asyncio.Lock()):
+        _pg.lapse(time.time())
+        if _loaded and not _full_read_due() and await _read_delta():
+            _loaded_at = time.monotonic()
+            return
+        await _read_in_full()
+        # When these cannot be trusted either, the next refresh finds the same and reads in
+        # full again.
+        await _read_delta()
+
+
+def _full_read_due() -> bool:
+    from server.settings import settings
+
+    return time.monotonic() - _pg.read_at >= float(settings.jwt_revocation_full_read_seconds)
+
+
+async def _read_delta() -> bool:
+    """Apply the rows of seq `_pg.seq` on, a page at a time; False, applying none, when
+    they cannot be trusted. Each page must start with the row the snapshot holds at that
+    seq, as it was read: after a failover that lost commits the counter falls back, or new
+    writes take the lost seqs and another row holds this one. That row also leaves its seq
+    when its key is written again or swept, which costs this process one full read."""
+    from server.auth import pg_revocation
+
+    snap = _pg
+    if snap.anchor is None:
+        # No row holds the snapshot's seq (none written since the copy, or swept): a moved
+        # counter cannot be checked.
+        return await pg_revocation.counter() == snap.seq
+    while True:
+        counter, rows = await pg_revocation.delta(snap.seq, _DELTA_PAGE + 1)
+        if counter < snap.seq or not rows or rows[0] != snap.anchor:
+            return False
+        for row in rows[1:]:
+            snap.apply(row)
+        snap.seq, snap.anchor = rows[-1].seq, rows[-1]
+        if len(rows) <= _DELTA_PAGE:
+            return True
+
+
+async def _read_in_full() -> None:
+    """Read every revocation into a new snapshot at one Postgres snapshot, lay over it the
+    writes this process made meanwhile, and install it in one step."""
+    global _queued, _loaded, _loaded_at
+    from server.auth import pg_revocation
+
+    new = _Snapshot()
+    _queued = []  # before the read takes its snapshot: a write it lacks is queued
+    try:
+        new.seq, new.anchor = await pg_revocation.full_read(new.apply)
+        for row in _queued:
+            new.apply(row)
+        _install(new)
+        _loaded, _loaded_at = True, time.monotonic()
+    finally:
+        _queued = None
+
+
+def _install(new: _Snapshot) -> None:
+    global _pg, _revoked_jtis, _revoked_folded, _revoked_before, _cut_off
+    _pg = new
+    _revoked_jtis, _revoked_folded = new.outright, new.folded.keys()
+    _revoked_before, _cut_off = new.before, new.cut_off
+
+
+def _remember_postgres(row: Revocation) -> None:
+    """Apply a row this process wrote now, and to a full read in flight when it installs."""
+    _pg.apply(row)
+    if _queued is not None:
+        _queued.append(row)
 
 
 def _cutoff_seconds(raw: Any) -> int | None:
@@ -524,6 +701,10 @@ async def stored(key: str) -> dict[str, Any] | None:
 def revoked_here(jti: str) -> None:
     """Refuse `jti` in this process now, for a revocation written elsewhere
     (an owed one) that the next snapshot will carry."""
+    if pg.enabled():
+        # The owed row, which the next delta reads at the same version, brings its expiry.
+        _remember_postgres(Revocation("oauth_state", jti, None, _NEVER, 0, 0))
+        return
     _apply_locally(jti, None)
 
 
@@ -531,6 +712,19 @@ def remember_row(row: dict[str, Any]) -> None:
     """Apply a committed or retained row without advancing the full snapshot's age."""
     global _cut_off
 
+    if pg.enabled():
+        expires = row["expires_at"]  # naive UTC, as the stored rows read
+        _remember_postgres(
+            Revocation(
+                "revoked_tokens",
+                str(row["jti"]),
+                _cutoff_seconds(row["issued_before"]),
+                expires.replace(tzinfo=UTC).timestamp(),
+                int(row["version"]),
+                0,
+            )
+        )
+        return
     key = str(row["jti"])
     cutoff = _cutoff_seconds(row["issued_before"])
     version = int(row["version"])

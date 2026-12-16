@@ -2026,8 +2026,8 @@ def _clickhouse_preflight_passes() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_revocations_left_behind() -> Iterator[None]:
-    """A test's revocations stay in it: the process snapshot and the recent
-    local writes a later refresh would lay over its read."""
+    """A test's revocations stay in it: the process snapshot (the Postgres mode's too) and
+    the recent local writes a later refresh would lay over its read."""
     from server.auth import revocation
 
     saved = (
@@ -2035,6 +2035,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     )
     revocation._recent.clear()
     yield
@@ -2043,6 +2044,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     ) = saved
     revocation._recent.clear()
 

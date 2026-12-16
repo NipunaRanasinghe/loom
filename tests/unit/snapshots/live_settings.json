@@ -110,6 +110,7 @@
  "identity_provider_keys_stale_s",
  "identity_provider_timeout_s",
  "insights_agents_connected_ttl_s",
+ "jwt_revocation_full_read_seconds",
  "knowledge_bm25_corpus_ttl_s",
  "knowledge_chunk_size",
  "knowledge_chunk_stride",

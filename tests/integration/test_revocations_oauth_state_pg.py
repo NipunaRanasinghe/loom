@@ -67,6 +67,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
         ("_revoked_before", {}),
         ("_cut_off", {}),
         ("_recent", []),
+        ("_pg", revocation._Snapshot()),
         ("_loaded", False),
         ("_loaded_at", 0.0),
     ):
@@ -102,6 +103,7 @@ def _forget_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         ("_revoked_before", {}),
         ("_cut_off", {}),
         ("_recent", []),
+        ("_pg", revocation._Snapshot()),
         ("_loaded", False),
     ):
         monkeypatch.setattr(revocation, name, empty)

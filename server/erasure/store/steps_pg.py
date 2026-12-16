@@ -984,6 +984,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "token ids and subjects revoked, with who revoked them and why; swept 10 days past "
         "expiry, no memory content."
     ),
+    "loom.revocation_seq": (
+        "the seq the last token revocation write took, which every revocation row stores; "
+        "no tenant data."
+    ),
     "loom.oauth_state": (
         "registered OAuth clients, sessions' refresh grants (who signed in, to which "
         "namespaces, an identity provider token sealed with the root secret, optional "
