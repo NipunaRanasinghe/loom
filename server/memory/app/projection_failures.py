@@ -326,7 +326,7 @@ _STATUS = {"ready": "active", "running": "active", "done": "resolved", "failed":
 
 
 def _active(
-    failure_id: object,
+    failure_id: uuid.UUID,
     org: str,
     namespace: str,
     agent: str,
