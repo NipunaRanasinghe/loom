@@ -22,18 +22,18 @@ WRITERS = {
     "server/identity/app/account_admin.py:link_account": "posts",
     "server/identity/app/claim_release.py:_release": "posts",  # release_claim, after
     "server/identity/app/namespace.py:delete_namespace": "posts",
-    "server/identity/app/namespace.py:handle_namespace_register": "posts",  # an active flip
+    "server/identity/app/namespace.py:_write_registered": "posts",  # an active flip
     "server/identity/app/namespace_snapshot.py:handle_namespace_restore": "posts",
     "server/cli/instance_import.py:_insert_admitted": "reindex",
-    "server/cli/instance_import.py:_land": "reindex",
+    "server/cli/instance_import.py:_narrow": "reindex",
     "server/cli/instance_import.py:_links": "reindex",
     "server/identity/app/collection_budgets.py:handle_collection_budget_set": "carries",
     "server/identity/app/collections.py:_give_title": "carries",
     "server/identity/app/conversation_logging.py:set_conversation_logging": "carries",
     "server/identity/app/password_link.py:set_password": "carries",
     "server/identity/app/registration.py:_write": "carries",
-    "server/code/app/repo_admin.py:handle_code_repo_set_access": "carries",
-    "server/code/app/index/registry.py:_write_row": "no_email",
+    "server/code/app/repo_admin.py:_write_directory_access": "carries",
+    "server/code/app/index/registry.py:_write_again": "no_email",
     "server/code/app/index/registry.py:insert_first_row": "no_email",
     "server/cli/hygiene.py:_adopt_run": "no_email",
     "server/identity/app/agent_claim.py:_write": "no_email",
@@ -89,6 +89,9 @@ def test_a_posting_writer_posts() -> None:
         "server/auth/sso_links.py:_write": ["server/auth/sso_links.py:link"],
         "server/identity/app/claim_release.py:_release": [
             "server/identity/app/claim_release.py:release_claim"
+        ],
+        "server/identity/app/namespace.py:_write_registered": [
+            "server/identity/app/namespace.py:handle_namespace_register"
         ],
     }
     for key, how in WRITERS.items():

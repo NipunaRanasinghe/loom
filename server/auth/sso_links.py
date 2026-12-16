@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import aliases
-from server.core import grant_cache
+from server.core import grant_cache, pg_mirrors, pg_registry
 from server.core.ch import get_client
 from server.core.versions import next_version
 
@@ -77,10 +77,24 @@ async def env_scope() -> Scope:
     )
 
 
+# The registry columns these reads and `env_scope`'s predicate name. Each read decides
+# with every org's accounts, so under the Postgres authority an org that owes the mirror a
+# row is read from the head instead (`pg_registry.patching`), until sso_links moves too.
+_ACCOUNT_COLUMNS = (
+    "org",
+    "namespace",
+    "owner_email",
+    "contact_email",
+    "created_at",
+    "password_hash",
+    "active",
+    "tags",
+)
+
 # Active password accounts naming an email and not linked to it.
 _UNLINKED = f"""
     SELECT org, namespace, owner_email, contact_email, created_at, password_hash
-    FROM loom.namespaces FINAL
+    FROM {{source}}
     WHERE active = 1 AND password_hash != '' AND {{where}}{{rows}}
       AND (contact_email, org, namespace) NOT IN (
           SELECT email, org, namespace FROM {TABLE} FINAL WHERE linked = 1{{links}}
@@ -99,10 +113,19 @@ async def unlinked_accounts(
     if not email:  # accounts with no email are nobody's to link
         return []
     seen = await scope(org, platform_org=platform_org)
-    return await get_client().query_all(
-        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=seen.links),
-        params={"email": email, **seen.params},
-    )
+    unlinked = "contact_email = $2 AND active AND password_hash <> ''"
+    with pg_registry.patching(_ACCOUNT_COLUMNS, unlinked, email) as patch:
+        params = {"email": email, **seen.params}
+        source = await patch.source(params)
+        return await get_client().query_all(
+            _UNLINKED.format(
+                source=source,
+                where="contact_email = {email:String}",
+                rows=seen.rows,
+                links=seen.links,
+            ),
+            params=params,
+        )
 
 
 async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]:
@@ -111,10 +134,14 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
     where = "endsWith(contact_email, {suffix:String})"
     if org:
         where += " AND org = {org:String}"
-    return await get_client().query_all(
-        _UNLINKED.format(where=where, rows="", links=""),
-        params={"suffix": "@" + domain.strip().lower().lstrip("@"), "org": org},
-    )
+    suffix = "@" + domain.strip().lower().lstrip("@")
+    at_domain = "active AND password_hash <> '' AND right(contact_email, char_length($2)) = $2"
+    with pg_registry.patching(_ACCOUNT_COLUMNS, at_domain, suffix) as patch:
+        params: dict[str, Any] = {"suffix": suffix, "org": org}
+        source = await patch.source(params)
+        return await get_client().query_all(
+            _UNLINKED.format(source=source, where=where, rows="", links=""), params=params
+        )
 
 
 async def reached_by_sso(emails: list[str]) -> set[str]:
@@ -123,17 +150,21 @@ async def reached_by_sso(emails: list[str]) -> set[str]:
     if not emails:
         return set()
     seen = await env_scope()
-    rows = await get_client().query_all(
-        f"""
-        SELECT contact_email AS email FROM loom.namespaces FINAL
-        WHERE active = 1 AND password_hash = '' AND contact_email IN {{emails:Array(String)}}
-              {seen.rows}
-        UNION DISTINCT
-        SELECT email FROM {TABLE} FINAL
-        WHERE linked = 1 AND email IN {{emails:Array(String)}}{seen.links}
-        """,
-        params={"emails": emails, **seen.params},
-    )
+    reached = "active AND password_hash = '' AND contact_email = ANY($2::text[])"
+    with pg_registry.patching(_ACCOUNT_COLUMNS, reached, emails) as patch:
+        params = {"emails": emails, **seen.params}
+        source = await patch.source(params)
+        rows = await get_client().query_all(
+            f"""
+            SELECT contact_email AS email FROM {source}
+            WHERE active = 1 AND password_hash = '' AND contact_email IN {{emails:Array(String)}}
+                  {seen.rows}
+            UNION DISTINCT
+            SELECT email FROM {TABLE} FINAL
+            WHERE linked = 1 AND email IN {{emails:Array(String)}}{seen.links}
+            """,
+            params=params,
+        )
     return {r["email"] for r in rows}
 
 
@@ -163,12 +194,13 @@ async def link_live(
     async with AsyncExitStack() as held:
         for org, namespace in sorted(set(accounts)):
             await held.enter_async_context(account_change(org, namespace))
-        rows = await get_client().query_all(
-            "SELECT org, namespace FROM loom.namespaces FINAL WHERE active = 1 "
-            "AND contact_email = {email:String} "
-            "AND (org, namespace) IN {accounts:Array(Tuple(String, String))}",
-            params={"email": email.strip().lower(), "accounts": accounts},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs({org for org, _ in accounts})):
+            rows = await get_client().query_all(
+                "SELECT org, namespace FROM loom.namespaces FINAL WHERE active = 1 "
+                "AND contact_email = {email:String} "
+                "AND (org, namespace) IN {accounts:Array(Tuple(String, String))}",
+                params={"email": email.strip().lower(), "accounts": accounts},
+            )
         found = {(r["org"], r["namespace"]) for r in rows}
         live = [a for a in accounts if a in found]
         await link(email, live, linked_by, issuer=issuer)
@@ -198,7 +230,7 @@ async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]
     )
     params = {"org": org, "owner": owner, "email": email.strip().lower()}
     query = "SELECT namespace FROM loom.namespaces FINAL WHERE " + where
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         candidates = await ch.query_all(query, params=params)
         if not candidates:
             return
@@ -251,17 +283,21 @@ async def reaching(email: str, *, org: str = "", platform_org: str = "") -> list
     `org` for its connection, else in the deployment IdP's view (`env_scope`), in
     `platform_org` alone when one is named."""
     seen = await scope(org, platform_org=platform_org)
-    rows = await get_client().query_all(
-        f"""
-        SELECT org, namespace FROM loom.namespaces FINAL
-        WHERE contact_email = {{email:String}} AND active = 1{seen.rows}
-          AND (password_hash = '' OR (org, namespace) IN (
-              SELECT org, namespace FROM {TABLE} FINAL
-              WHERE email = {{email:String}} AND linked = 1{seen.links}
-          ))
-        """,
-        params={"email": email.strip().lower(), **seen.params},
-    )
+    email = email.strip().lower()
+    with pg_registry.patching(_ACCOUNT_COLUMNS, "contact_email = $2 AND active", email) as patch:
+        params = {"email": email, **seen.params}
+        source = await patch.source(params)
+        rows = await get_client().query_all(
+            f"""
+            SELECT org, namespace FROM {source}
+            WHERE contact_email = {{email:String}} AND active = 1{seen.rows}
+              AND (password_hash = '' OR (org, namespace) IN (
+                  SELECT org, namespace FROM {TABLE} FINAL
+                  WHERE email = {{email:String}} AND linked = 1{seen.links}
+              ))
+            """,
+            params=params,
+        )
     return [(r["org"], r["namespace"]) for r in rows]
 
 

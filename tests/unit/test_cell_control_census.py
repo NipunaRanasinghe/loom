@@ -253,6 +253,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
+    # The namespace registry mirror's twin, filled from the head and exchanged for it by
+    # `loom reconcile`.
+    "server/core/pg_registry.py": {
+        ("rebuild_mirror", "CREATE TABLE", "{twin}"): 1,
+        ("rebuild_mirror", "DROP TABLE IF EXISTS", "{twin}"): 2,
+    },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,

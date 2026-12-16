@@ -25,6 +25,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core import pg_mirrors
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
@@ -670,20 +671,21 @@ async def _repo_directory_state(
         # The three independent reads leave together (policies, maintainers, the
         # caller's aliases); a delegated token's own aliases follow, and the grants
         # read waits on both.
-        rows, maintained_now, subs = await asyncio.gather(
-            ch.query_all(
-                """
-                SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
-                       ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                       toString(classification) AS classification
-                FROM loom.namespaces FINAL
-                WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
-                """,
-                params={"keys": keys},
-            ),
-            _maintained_entries(ch, keys),
-            _spellings(subject),
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs(k[0] for k in keys)):
+            rows, maintained_now, subs = await asyncio.gather(
+                ch.query_all(
+                    """
+                    SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
+                           ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+                           toString(classification) AS classification
+                    FROM loom.namespaces FINAL
+                    WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
+                    """,
+                    params={"keys": keys},
+                ),
+                _maintained_entries(ch, keys),
+                _spellings(subject),
+            )
         # After the creator's, so the alias reads stay a few at a time.
         own_subs = subs if same else await _spellings(own_subject)
         for r in rows:

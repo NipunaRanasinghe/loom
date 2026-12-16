@@ -28,6 +28,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from server.core import pg
 from server.observability.instance import stamps
 from server.observability.state_inputs import SliceKey, state_inputs
 from server.settings import settings
@@ -352,6 +353,8 @@ def _slice_step(client: Any, walk: Walk, text: str, now: int) -> SliceKey | None
     where = slices.slice_bounds_where(org, after, upto, params)
     sql = slice_sql(where, bounded_below=after is not None, bounded_above=upto is not None)
     *counts, emptied, live = client.query(sql, parameters=params).result_rows[0]
+    if pg.enabled() and counts[-2]:
+        counts = _registered_again(client, sql, params, counts)
     _add(walk, SLICE_COUNTS, counts)
     gap = _gap(after, upto)
     if gap != "0" or emptied:
@@ -371,6 +374,20 @@ def _slice_step(client: Any, walk: Walk, text: str, now: int) -> SliceKey | None
         passed += walk.passed
     walk.agent, walk.passed, walk.live = (upto[0], upto[1]), passed, int(live)
     return upto
+
+
+def _registered_again(
+    client: Any, sql: str, params: dict[str, Any], counts: list[Any]
+) -> list[Any]:
+    """`counts` with the registry counts read again once a mirror delivery under way has
+    had `pg_mirror_wait_s` to land: the gauges' client reads the registry's mirror outside
+    the guard, and a namespace registered a moment ago is not unregistered. A name stays
+    counted when both reads count it."""
+    time.sleep(float(settings.pg_mirror_wait_s))
+    again = client.query(sql, parameters=params).result_rows[0]
+    first, end = len(SLICE_COUNTS) - 2, len(SLICE_COUNTS)
+    lower = (min(a, b) for a, b in zip(counts[first:], again[first:end], strict=True))
+    return [*counts[:first], *lower]
 
 
 # One row a step. Its times and version are the server's clock: the gauges' client does

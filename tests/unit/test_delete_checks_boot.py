@@ -149,6 +149,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(pg, "transaction", db.transaction)
         monkeypatch.setattr(pg, "migration_session", db.session)
         monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+        # The one step these fakes hold: the boot runs no other.
+        step = delete_checks_boot.STEP
+        monkeypatch.setattr(boot, "MODE_STEPS", {step: boot.MODE_STEPS[step]})
         monkeypatch.setattr(pg_ledger, "uncompleted_scopes", scopes)
         monkeypatch.setattr(delete_checks_boot, "_PAGE", 2)
         monkeypatch.setattr(settings, "ch_read_your_writes", False)

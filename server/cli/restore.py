@@ -364,6 +364,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
+    await _rebuild_namespaces_mirror(ch, steps)
     if store == "clickhouse":
         # No rows: a revision held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -423,6 +424,19 @@ async def _reconcile(
         )
         return 1
     return 0
+
+
+async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The registry's head is the authority whichever store went back: its mirror is
+    rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
+    head's copy copies it first."""
+    from server.boot import COPY_NAMESPACES
+    from server.core import mode_steps, pg_registry
+
+    with _timed(steps, "namespaces_mirror") as step:
+        await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
+        step.rows = await pg_registry.rebuild_mirror(ch)
+    print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
 async def _erasures(

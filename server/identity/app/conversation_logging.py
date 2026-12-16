@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from server.auth.authz import row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.auth.own_namespace import caller_owns, creator_owns
+from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.identity.store import namespaces as namespaces_repo
 from server.operations.base import Role
@@ -65,21 +67,28 @@ async def set_conversation_logging(org: str, namespace: str, enabled: bool) -> i
 
             refuse_sso_name(namespace)
         now = naive_utc_now_seconds()
-        row = (
-            dict(existing)
-            if existing is not None
-            else {
-                "org": org,
-                "namespace": namespace,
-                "active": True,
-                "visibility": "private",
-                "created_at": now,
-            }
-        )
         set_at = int(time.time() * 1000)
-        row["conversation_logging_enabled"] = enabled
-        row["conversation_logging_set_at"] = set_at
-        row["updated_at"] = now
-        with identity_write(org):
-            await ch.insert("loom.namespaces", [row])
+
+        def switched(held: dict[str, Any] | None) -> dict[str, Any]:
+            row = (
+                dict(held)
+                if held is not None
+                else {
+                    "org": org,
+                    "namespace": namespace,
+                    "active": True,
+                    "visibility": "private",
+                    "created_at": now,
+                }
+            )
+            row["conversation_logging_enabled"] = enabled
+            row["conversation_logging_set_at"] = set_at
+            row["updated_at"] = now
+            return row
+
+        if pg.enabled():
+            await pg_registry.change(org, namespace, switched)
+        else:
+            with identity_write(org):
+                await ch.insert("loom.namespaces", [switched(existing)])
     return set_at

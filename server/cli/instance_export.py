@@ -21,6 +21,7 @@ from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.core import pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -235,10 +236,20 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
 
     emails = [k for k in keys if is_email(k)]
     naming: dict[str, list[tuple[bool, set[str]]]] = {}
-    for part in chunks(emails):
-        for r in await ch.query_all(_NAMING, params={"emails": part}):
-            subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-            naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
+    found: list[Mapping[str, Any]] = []
+    if pg.enabled():
+        # Folded here: Postgres' lower() under the "C" collation folds ASCII letters only.
+        wanted_emails = set(emails)
+        named = pg_registry.walk(("contact_email", "owner_email", "active"), "contact_email <> ''")
+        async for head in named:
+            if (email := str(head["contact_email"]).lower()) in wanted_emails:
+                found.append({**head, "email": email})
+    else:
+        for part in chunks(emails):
+            found += await ch.query_all(_NAMING, params={"emails": part})
+    for r in found:
+        subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
+        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
     reached = set().union(*(s for rows in naming.values() for _, s in rows))
     revoked = await revoked_among(ch, sorted(set(keys) | reached))
     gone = {str(r["subject"]) for r in revoked}
@@ -676,7 +687,12 @@ async def _export(
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
-    rows = [r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)]
+    if pg.enabled():
+        rows = [r async for r in pg_registry.walk(pg_registry.NAMES, "org = ANY($1::text[])", orgs)]
+    else:
+        rows = [
+            r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
+        ]
     grants = [
         r
         async for r in stream_rows(

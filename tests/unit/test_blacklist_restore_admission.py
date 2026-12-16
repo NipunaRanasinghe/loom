@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import ch as ch_module
-from server.core import grant_cache, pg
+from server.core import grant_cache, pg, pg_registry
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
@@ -66,7 +66,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     async def changed(org, _subjects, _kind):  # the grant's generation and policy bump
         await bump(org)
 
+    registry_write = AsyncMock()  # the registry's head, which moves no policy generation
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "write", registry_write)
     monkeypatch.setattr(grant_cache, "_changed_in_postgres", changed)
     monkeypatch.setattr(pg_memory, "policy_generations", generations)
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
@@ -114,6 +116,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     assert generation == (6 if change == "commit" else 5)
     assert len(committed) == (count if change == "none" else 0)
     assert publish.await_count == (1 if change == "none" and count else 0)
+    assert [row["namespace"] for row in registry_write.await_args.args[0]] == ["n"]
     assert any(args[0] == "loom.namespace_grants" for args, _ in ch.insert.call_args_list)
     assert not any(args[0] == "loom.acl_versions" for args, _ in ch.insert.call_args_list)
 

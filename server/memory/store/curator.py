@@ -23,7 +23,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import org_registry
+from server.core import org_registry, pg_mirrors, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -646,16 +646,18 @@ async def opted_in(
     `refused` orgs' namespaces wait and take no slot."""
     params: dict[str, Any] = {"lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
-    rows = await (ch or _default_client()).query_all(
-        f"""
-        SELECT org, namespace, toString(curator_mode) AS mode
-        FROM loom.namespaces FINAL
-        WHERE {_OPTED_IN}{left_out}
-        ORDER BY org, namespace
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+    with pg_registry.skipping() as registry:  # an org owing a delivery waits for a later pass
+        left_out += await registry.term(params)
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT org, namespace, toString(curator_mode) AS mode
+            FROM loom.namespaces FINAL
+            WHERE {_OPTED_IN}{left_out}
+            ORDER BY org, namespace
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
     return [{k: str(r[k]) for k in ("org", "namespace", "mode")} for r in rows]
 
 
@@ -663,9 +665,10 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
     """The mode a scheduled pass may read (org, namespace) under: the word its registry
     row holds, or `off` for a namespace that set none, is not active or is not of kind
     `memory`."""
-    row = await (ch or _default_client()).query_one(
-        _PASS_MODE_SQL, params={"org": org, "ns": namespace}
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await (ch or _default_client()).query_one(
+            _PASS_MODE_SQL, params={"org": org, "ns": namespace}
+        )
     return str(row["mode"]) if row else MODE_OFF
 
 

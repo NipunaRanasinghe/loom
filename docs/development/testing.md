@@ -200,7 +200,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   environment too, so the standby health test skips. Export `LOOM_PG_DSN` for pytest, not
   only in `.env`: the fixtures read the environment. A run whose settings say
   `LOOM_STORAGE_AUTHORITY=postgres` and whose environment has no `LOOM_PG_DSN` stops at
-  start with an error that says so. A server given a longer
+  start with an error that says so. A server run with `LOOM_BACKGROUND_WORKERS=off`
+  holds no mirror sender, so beside it run `python dev/ci_mirror_sender.py` with the same
+  environment, as CI does: a namespace registry write answers once its mirror row is in
+  ClickHouse. A server given a longer
   `LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
   `LOOM_CH_TIMEOUT_WRITE_S` needs it in pytest's environment too: the raw-HTTP `call`
   fixtures that redact derive their timeout from them

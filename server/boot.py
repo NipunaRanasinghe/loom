@@ -167,20 +167,25 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
+    from server.core import pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        rows = await get_client().query_all(
-            """
-            SELECT namespace FROM loom.namespaces FINAL
-            WHERE startsWith(namespace, {prefix:String})
-              AND kind NOT IN ('collection', 'personal') AND active
-            ORDER BY namespace
-            LIMIT 20
-            """,
-            params={"prefix": COLLECTION_PREFIX},
-        )
+        # A row that owes the mirror its delivery is reported at the next boot.
+        with pg_registry.skipping() as skip:
+            params: dict[str, Any] = {"prefix": COLLECTION_PREFIX}
+            left_out = await skip.term(params)
+            rows = await get_client().query_all(
+                f"""
+                SELECT namespace FROM loom.namespaces FINAL
+                WHERE startsWith(namespace, {{prefix:String}})
+                  AND kind NOT IN ('collection', 'personal') AND active{left_out}
+                ORDER BY namespace
+                LIMIT 20
+                """,
+                params=params,
+            )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
         return []
@@ -471,6 +476,17 @@ def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
     return uploads_boot.mode_step(ch, unfinished)
 
 
+# The registry's rows into its Postgres head (`server.core.pg_registry`).
+COPY_NAMESPACES = "head_copied:namespaces"
+
+
+def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its registry steps on the head."""
+    from server.core import pg_registry
+
+    return pg_registry.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -480,6 +496,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
+    COPY_NAMESPACES: _copy_namespaces,
 }
 
 

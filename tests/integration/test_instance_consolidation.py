@@ -33,7 +33,7 @@ from server.core import pg
 from server.core.ch import get_client
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.store.entity_identity import decision_rows, insert_decision_rows
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
@@ -98,8 +98,8 @@ async def _account(
 ) -> None:
     """A password account, or one single sign-on made (no password, JIT's tag)."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    await ch.insert(
-        "loom.namespaces",
+    await register_rows(
+        ch,
         [
             {
                 "org": org,

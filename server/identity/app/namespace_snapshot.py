@@ -9,7 +9,7 @@ from typing import Any
 
 from server.auth import identity_index
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, org_quota
+from server.core import grant_cache, org_quota, pg, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
@@ -283,34 +283,39 @@ async def handle_namespace_restore(
             # A reactivated account's row of the router's email-to-org index, before it.
             async with identity_index.bounded():
                 await identity_index.account_reactivated(target_existing, input.org)
-                with identity_write(input.org):
-                    await ch.insert(
-                        "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
+                if pg.enabled():
+                    await pg_registry.change(
+                        input.org,
+                        input.target_namespace,
+                        lambda held: held and {**held, "active": True},
                     )
+                else:
+                    with identity_write(input.org):
+                        await ch.insert(
+                            "loom.namespaces",
+                            [{**target_existing, "active": True, "updated_at": now}],
+                        )
             await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
         elif target_existing is None:
-            with identity_write(input.org):
-                await ch.insert(
-                    "loom.namespaces",
-                    [
-                        {
-                            "org": input.org,
-                            "namespace": input.target_namespace,
-                            "owner_email": caller,
-                            "description": (
-                                f"Restored from {payload.org}/{payload.source_namespace}"
-                            ),
-                            "tags": [],
-                            "active": True,
-                            "conflict_threshold": None,
-                            "retention_days": 0,
-                            "warm_days": 0,
-                            "visibility": "private",
-                            "created_at": now,
-                            "updated_at": now,
-                        }
-                    ],
-                )
+            created = {
+                "org": input.org,
+                "namespace": input.target_namespace,
+                "owner_email": caller,
+                "description": f"Restored from {payload.org}/{payload.source_namespace}",
+                "tags": [],
+                "active": True,
+                "conflict_threshold": None,
+                "retention_days": 0,
+                "warm_days": 0,
+                "visibility": "private",
+                "created_at": now,
+                "updated_at": now,
+            }
+            if pg.enabled():
+                await pg_registry.write([created])
+            else:
+                with identity_write(input.org):
+                    await ch.insert("loom.namespaces", [created])
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and

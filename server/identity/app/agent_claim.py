@@ -23,7 +23,12 @@ from fastapi.responses import Response
 
 from server.auth import oauth, revocation, service_accounts
 from server.auth.attempts import client_address
-from server.auth.claim_codes import CLAIMED_TAG, UNCLAIMED_SQL, verify_claim_code_off_loop
+from server.auth.claim_codes import (
+    CLAIMED_TAG,
+    UNCLAIMED_SQL,
+    is_unclaimed,
+    verify_claim_code_off_loop,
+)
 from server.auth.grant_claims import account_change
 from server.auth.login import LoginBusy, LoginThrottled, throttled, verify_as_unknown
 from server.auth.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hash_password_off_loop
@@ -31,7 +36,7 @@ from server.auth.self_signup import (
     AGENT_DESCRIPTION,
     AGENT_DESCRIPTION_UNCLAIMED,
 )
-from server.core import write_deadline
+from server.core import pg, pg_registry, write_deadline
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import (
@@ -261,7 +266,15 @@ def _retry_later(namespace: str, error: str) -> Response:
 
 async def _proven(namespace: str, code: str) -> tuple[str, str] | None:
     """(org, stored hash) of the unclaimed `namespace` the code verifies, or None."""
-    rows = await namespaces.unclaimed_rows(namespace, UNCLAIMED_SQL)
+    if pg.enabled():
+        named = await pg_registry.select(
+            ("org", "namespace", "password_hash", "owner_email", "contact_email", "tags"),
+            "namespace = $1 AND active ORDER BY org",
+            namespace,
+        )
+        rows = [r for r in named if is_unclaimed(r)]
+    else:
+        rows = await namespaces.unclaimed_rows(namespace, UNCLAIMED_SQL)
     if not rows:
         await verify_as_unknown(code)  # timed like a wrong code
         return None
@@ -394,14 +407,20 @@ async def _write(row: dict[str, Any], password_hash: str) -> None:
     from server.auth.authz import identity_write
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    description = str(row["description"])
-    if description == AGENT_DESCRIPTION_UNCLAIMED:
-        description = AGENT_DESCRIPTION
-    with identity_write(row["org"]):
-        await get_client().insert(
-            "loom.namespaces",
-            [namespaces.claimed_row(row, password_hash, CLAIMED_TAG, description, now)],
+
+    def claimed(held: dict[str, Any]) -> dict[str, Any]:
+        description = str(held["description"])
+        if description == AGENT_DESCRIPTION_UNCLAIMED:
+            description = AGENT_DESCRIPTION
+        return namespaces.claimed_row(held, password_hash, CLAIMED_TAG, description, now)
+
+    if pg.enabled():
+        await pg_registry.change(
+            str(row["org"]), str(row["namespace"]), lambda held: held and claimed(held)
         )
+        return
+    with identity_write(row["org"]):
+        await get_client().insert("loom.namespaces", [claimed(row)])
 
 
 async def _audit(org: str, namespace: str, *, confirmed: bool = True) -> None:

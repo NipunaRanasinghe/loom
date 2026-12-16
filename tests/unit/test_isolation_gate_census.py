@@ -81,8 +81,8 @@ def test_every_mode_is_a_check_with_auth_on() -> None:
     assert servers["name"] == "tenant isolation (${{ matrix.mode }})"
     assert servers["env"]["LOOM_AUTH_REQUIRED"] == "true"
     assert "LOOM_AUTH_REQUIRED" not in str(servers["steps"])
-    (postgres,) = [step for step in servers["steps"] if step.get("if") == "matrix.postgres"]
-    assert "LOOM_STORAGE_AUTHORITY=postgres" in postgres["run"]
+    postgres = [step["run"] for step in servers["steps"] if step.get("if") == "matrix.postgres"]
+    assert any("LOOM_STORAGE_AUTHORITY=postgres" in run for run in postgres)
     assert jobs[LITE]["name"] == "tenant isolation (chdb)"
 
 

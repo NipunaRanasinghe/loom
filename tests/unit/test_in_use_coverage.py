@@ -162,6 +162,7 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
+    "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal": "each row beside its revision, which the in-use check reads",

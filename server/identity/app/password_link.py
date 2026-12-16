@@ -24,6 +24,7 @@ from server.auth import oauth, sso_links
 from server.auth.grant_claims import account_change
 from server.auth.oauth_store import token_id
 from server.auth.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+from server.core import pg, pg_registry
 from server.core.ch import get_client
 from server.identity.store import namespaces
 from server.observability import audit
@@ -32,9 +33,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-# The SSO accounts (no password) naming an email, active, in one org.
+# The SSO accounts (no password) naming an email, active, in one org or, for '', any.
 _SSO_ACCOUNTS = """
-    SELECT org, namespace FROM loom.namespaces FINAL
+    SELECT org, namespace FROM {namespaces}
     WHERE contact_email = {email:String} AND active = 1 AND password_hash = ''
       AND ({org:String} = '' OR org = {org:String})
     ORDER BY org, namespace
@@ -45,7 +46,15 @@ async def sso_accounts(email: str, org: str = "") -> list[dict[str, Any]]:
     email = email.strip().lower()
     if not email:  # agents' rows name no email: "" would match each of them
         return []
-    return await get_client().query_all(_SSO_ACCOUNTS, params={"email": email, "org": org})
+    params: dict[str, Any] = {"email": email, "org": org}
+    with pg_registry.patching(
+        ("org", "namespace", "contact_email", "active", "password_hash"),
+        "contact_email = $2 AND active AND password_hash = '' AND ($3 = '' OR org = $3)",
+        email,
+        org,
+    ) as registry:
+        sql = _SSO_ACCOUNTS.replace("{namespaces}", await registry.source(params))
+        return await get_client().query_all(sql, params=params)
 
 
 async def make_link(email: str, accounts: list[dict[str, Any]], *, by: str) -> str:
@@ -154,15 +163,26 @@ async def set_password(request: Request) -> Response:
         # last the spend, so a failed write leaves the link to retry.
         await sso_links.link(email, accounts, "password-link")
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-        # Insert-as-replace carrying every other column forward.
-        with identity_write(org):
-            await get_client().insert(
-                "loom.namespaces",
-                [
-                    {**r, "password_hash": password_hash, "updated_at": max(now, r["updated_at"])}
-                    for r in rows
-                ],
+        if pg.enabled():
+            await pg_registry.change_all(
+                org,
+                [ns for _, ns in accounts],
+                lambda held: held and {**held, "password_hash": password_hash},
             )
+        else:
+            # Insert-as-replace carrying every other column forward.
+            with identity_write(org):
+                await get_client().insert(
+                    "loom.namespaces",
+                    [
+                        {
+                            **r,
+                            "password_hash": password_hash,
+                            "updated_at": max(now, r["updated_at"]),
+                        }
+                        for r in rows
+                    ],
+                )
         await audit.emit(
             "auth.password_set",
             org=org,

@@ -22,6 +22,7 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
+from server.core import pg_mirrors
 from server.core.errors import GrantBusyError
 from server.core.naming import is_sso_namespace_name, slugify
 from server.core.ttl_cache import TtlCache
@@ -143,15 +144,16 @@ async def namespace_owner(ch: Any, org: str, namespace: str) -> str | None:
     from server.core.ch import sequential_reads
 
     with sequential_reads():  # a row another replica just provisioned
-        row = await ch.query_one(
-            """
-            SELECT toString(ifNull(owner_email, '')) AS owner
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await ch.query_one(
+                """
+                SELECT toString(ifNull(owner_email, '')) AS owner
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     return None if row is None else str(row.get("owner") or "")
 
 

@@ -11,7 +11,7 @@ import pytest
 from server.auth import scim
 from server.cli import cell_control, cell_update_pg
 from server.cli.cell_update_run import Run
-from server.core import cell, pg
+from server.core import cell, pg, pg_mirrors
 from server.router import directory
 from server.settings import settings
 from tests.integration.test_cell_attach import ROUTER, _Network, _prepare
@@ -49,7 +49,10 @@ async def _clean_people(people: People):
             ),
         ):
             try:
-                await people.client.execute(sql, params=params)
+                # The test's own rows: under the Postgres authority the sender alone writes
+                # the mirror otherwise.
+                with pg_mirrors.publishing():
+                    await people.client.execute(sql, params=params)
             except BaseException as error:  # noqa: BLE001 — attempt every owned cleanup.
                 if first_error is None:
                     first_error = error

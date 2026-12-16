@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Final
 
+from server.core import pg_mirrors
 from server.core.ttl_cache import TtlCache
 from server.observability.traffic_class import BENCH, class_from_registry_row
 from server.settings import settings
@@ -79,7 +80,8 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
             from server.core.ch import get_client
 
             ch = get_client()
-        row = await ch.query_one(REGISTRY_CLASS_SQL, params={"org": org, "ns": namespace})
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await ch.query_one(REGISTRY_CLASS_SQL, params={"org": org, "ns": namespace})
         cls = class_from_registry_row(row)
         _remember(org, namespace, cls)
         return cls

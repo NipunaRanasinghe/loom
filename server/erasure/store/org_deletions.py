@@ -17,7 +17,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from server.core import election_fence, org_admins, pg
+from server.core import election_fence, org_admins, pg, pg_mirrors
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 
@@ -326,12 +326,13 @@ async def meter_totals(org: str) -> dict[str, dict[str, int]]:
 async def org_namespaces(org: str) -> list[str]:
     """The namespaces `org` holds rows in: registered, or holding memory or documents."""
     with sequential_reads():
-        rows = await get_client().query_all(
-            "SELECT DISTINCT namespace FROM ("
-            "SELECT namespace FROM loom.namespaces WHERE org = {org:String} "
-            "UNION ALL SELECT namespace FROM loom.memory WHERE org = {org:String} "
-            "UNION ALL SELECT namespace FROM loom.documents WHERE org = {org:String}) "
-            "ORDER BY namespace",
-            params={"org": org},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await get_client().query_all(
+                "SELECT DISTINCT namespace FROM ("
+                "SELECT namespace FROM loom.namespaces WHERE org = {org:String} "
+                "UNION ALL SELECT namespace FROM loom.memory WHERE org = {org:String} "
+                "UNION ALL SELECT namespace FROM loom.documents WHERE org = {org:String}) "
+                "ORDER BY namespace",
+                params={"org": org},
+            )
     return [str(r["namespace"]) for r in rows]

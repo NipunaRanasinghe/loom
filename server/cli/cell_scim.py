@@ -14,7 +14,7 @@ from typing import Any
 from server.auth import claims, oauth_store, revocation, scim, scim_people, subject_revocation
 from server.auth.scim_routes import scim_settings_problem
 from server.cli import cell_control
-from server.core import cell, ch, principals
+from server.core import cell, ch, pg, pg_registry, principals
 from server.core.cell_ch import WHOLE_SQL, Refusal, Refused
 from server.core.datetimes import as_aware_utc
 from server.settings import settings
@@ -154,6 +154,42 @@ async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float)
     async with asyncio.timeout(seconds):
         with ch.statement_timeout(seconds):
             return await client.query_one(sql + " " + WHOLE_SQL, params=params)
+
+
+async def _page(client: Any, kind: str, params: dict[str, Any], deadline: float) -> Any:
+    """One census page of `kind` after the cursor in `params`; under the Postgres authority
+    the accounts are the registry's head."""
+    if kind == "accounts" and pg.enabled():
+        return await _head_accounts_page(params, deadline)
+    return await _query(client, _page_sql(kind), params, deadline)
+
+
+async def _head_accounts_page(params: dict[str, Any], deadline: float) -> dict[str, Any]:
+    """Under the Postgres authority the accounts are the registry's head: one page in key
+    order, folded into identities and bounded as `_page_sql` folds the ClickHouse rows."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("SCIM provisioning census exhausted its scan budget")
+    async with asyncio.timeout(min(left, scim_people._decision_seconds())):
+        rows = await pg_registry.select(
+            ("org", "namespace", "owner_email", "created_at"),
+            "active AND (org, namespace) > ($1, $2) ORDER BY org, namespace LIMIT $3",
+            params["after0"],
+            params["after1"],
+            _PAGE,
+        )
+    limit = int(params["bytes"])
+    identities, total = [], 0
+    for r in rows:
+        fields = (r["org"], r["namespace"], r["org"], r["owner_email"], "", "")
+        sizes = [len(field.encode()) for field in fields]
+        total += sum(sizes)
+        bounded = (
+            field if size <= limit else "" for field, size in zip(fields, sizes, strict=True)
+        )
+        created = int(r["created_at"].replace(tzinfo=UTC).timestamp())
+        identities.append((*bounded, 0, created))
+    return {"n": len(rows), "bytes": total, "identities": identities if total <= limit else []}
 
 
 async def _refuses_person(org: str, subject: str, email: str, deadline: float) -> bool:
@@ -329,17 +365,13 @@ async def _source(
     cursor = ("", "")
     started = False
     while True:
-        page = await _query(
-            client,
-            _page_sql(kind),
-            {
-                "started": int(started),
-                "after0": cursor[0],
-                "after1": cursor[1],
-                "bytes": scim_people.MAX_BYTES,
-            },
-            deadline,
-        )
+        params = {
+            "started": int(started),
+            "after0": cursor[0],
+            "after1": cursor[1],
+            "bytes": scim_people.MAX_BYTES,
+        }
+        page = await _page(client, kind, params, deadline)
         if page is None or int(page["n"]) > _PAGE or int(page["bytes"]) > scim_people.MAX_BYTES:
             raise _refuse(f"the {kind} census page exceeds its supported metadata size")
         values = sorted(tuple(value) for value in page["identities"])

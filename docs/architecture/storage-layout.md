@@ -282,6 +282,19 @@ How a change reaches the caches:
   generation above the one last seen; a `namespaces` notice that names a namespace goes to
   the registry caches' hooks instead, and one that skips a generation drops the org's
   registry snapshots whole;
+- a whole-org registry snapshot (`server/core/registry_snapshots.py`) marks a named
+  namespace pending and reads that row alone at its next use; a whole read under way keeps
+  the name pending in its result, and a move that names nothing drops the snapshot. While
+  the process's session is verified and fresh, `kind_map`'s snapshot lives up to
+  `jwt_revocation_max_stale_seconds` less a jitter of up to a tenth, else 30 s. A bench
+  namespace's autoregistration bumps nothing and sends a name-only notice
+  (`namespaces:0:org:ns`), which reaches the hooks and moves no mark;
+- the restricted list (`namespace_classification.restricted_set`) reads the head's
+  restricted or closed rows of the org (`namespaces_restricted`), kept 30 s and patched by
+  name. A failed read serves the last snapshot only for a namespace no notice named since,
+  while no `namespaces` move of the org was heard since that read began, and while it began
+  under `jwt_revocation_max_stale_seconds` ago; else it raises `ClassificationUnavailable`
+  and the gate denies;
 - a notice lost to a crash between the two commits, or to a notify that failed twice, is
   bounded by the caches' TTL, and a session that opens again reads every row;
 - org deletion keeps an org's rows, so a generation never climbs back to a value a process
@@ -1864,13 +1877,14 @@ committed after it:
 - Every projection of a Postgres head that is not journaled (`conversation_states`,
   `operator_edges`, `agent_runs`, `namespaces`, `org_retention`, `code_repos`,
   `sql_access`, and `knowledge_ingestions` from `knowledge_jobs`) is rebuilt whole from
-  its heads after a restore of either store, so a projection row of a head the restore
-  lost is not served; every read that uses one as a delete or access filter (the SQL
-  surface views, live conversation reads, graph joins) fails closed until that rebuild
-  is done. The rebuild of `knowledge_ingestions` keeps only the jobs Postgres cannot
-  hold (keys it cannot store, or a row a build that predates `knowledge_jobs` wrote), a
-  job whose `knowledge_jobs` row the restore lost leaving with it; `datasets` is the
-  named exception its row describes.
+  its heads after a restore of either store (`loom reconcile --restored` rebuilds the
+  `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries), so
+  a projection row of a head the restore lost is not served; every read that uses one as a
+  delete or access filter (the SQL surface views, live conversation reads, graph joins)
+  fails closed until that rebuild is done. The rebuild of `knowledge_ingestions` keeps
+  only the jobs Postgres cannot hold (keys it cannot store, or a row a build that predates
+  `knowledge_jobs` wrote), a job whose `knowledge_jobs` row the restore lost leaving with
+  it; `datasets` is the named exception its row describes.
 - No credential issued before the recovery point and spent before the restore (a sign-in
   mark, a code, a device grant, a rotated refresh token) becomes spendable again: a
   Postgres restore invalidates every single-use credential issued under an older restore

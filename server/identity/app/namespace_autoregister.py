@@ -131,19 +131,24 @@ async def ensure_registered(
             from server.core.ch import get_client
 
             ch = get_client()
+        from server.core import pg, pg_registry
         from server.core.ch import sequential_reads
 
-        with sequential_reads():  # a row `namespace.register` just wrote on another replica
-            existing = await ch.query_one(
-                """
-                SELECT 1 AS present
-                FROM loom.namespaces
-                WHERE org = {org:String} AND namespace = {ns:String}
-                LIMIT 1
-                """,
-                params={"org": org, "ns": namespace},
-            )
-        if existing is not None:
+        if pg.enabled():
+            present = await pg_registry.exists(org, namespace)
+        else:
+            with sequential_reads():  # a row `namespace.register` just wrote on another replica
+                found = await ch.query_one(
+                    """
+                    SELECT 1 AS present
+                    FROM loom.namespaces
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                    LIMIT 1
+                    """,
+                    params={"org": org, "ns": namespace},
+                )
+            present = found is not None
+        if present:
             _remember(org, namespace)
             return False
         import server.operations  # noqa: F401 — wires handlers before importing one
@@ -173,8 +178,12 @@ async def ensure_registered(
         # Both versions sit below any explicit row's (a register, a restriction), so an
         # explicit row wins under FINAL, even one another replica wrote a moment ago.
         row["updated_at"] = OWNERLESS_ROW_VERSION if ownerless else AUTO_ROW_VERSION
-        with identity_write(org):
-            await ch.insert("loom.namespaces", [row])
+        if pg.enabled():
+            # Owes its delivery and moves no generation; it never waits for the mirror.
+            await pg_registry.autoregister([row])
+        else:
+            with identity_write(org):
+                await ch.insert("loom.namespaces", [row])
         _remember(org, namespace)
         from server.identity.app.traffic_class_registry import note_registered
 

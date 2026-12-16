@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
-from server.core import org_admins, pg
+from server.core import org_admins, pg, pg_mirrors
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
@@ -60,7 +60,10 @@ async def _pages(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, A
     """Each page of `sql`'s rows for `org`, keyed on column `key`."""
     after = ""
     while True:
-        rows = await get_client().query_all(sql, params={"org": org, "after": after, "page": PAGE})
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await get_client().query_all(
+                sql, params={"org": org, "after": after, "page": PAGE}
+            )
         if rows:
             yield rows
         if len(rows) < PAGE:

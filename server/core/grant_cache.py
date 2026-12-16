@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import readiness
+from server.core import pg_mirrors, readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -458,6 +458,11 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     _namespace_hooks.append(hook)
 
 
+def mark(org: str, kind: str) -> int:
+    """The mark of (org, kind) in this process: it moves with each change it heard of."""
+    return _marks.get((org, kind), 0)
+
+
 def _namespace_changed(org: str, namespace: str | None) -> None:
     for hook in _namespace_hooks:
         try:
@@ -574,49 +579,50 @@ async def _read(org: str, subject: str) -> GrantMap:
 
     human = has_aliases(subject)
     with own_write_reads():
-        row = await get_client().query_one(
-            """
-            WITH (
-                SELECT (
-                    arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
-                    arrayFlatten(groupArray(arrayConcat(
-                        if(own AND NOT (live AND verified), pair, []),
-                        if(own, [], released_aliases)
-                    )))
-                )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                """
+                WITH (
+                    SELECT (
+                        arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
+                        arrayFlatten(groupArray(arrayConcat(
+                            if(own AND NOT (live AND verified), pair, []),
+                            if(own, [], released_aliases)
+                        )))
+                    )
+                    FROM (
+                        -- `own`: the row is the subject's account; else it matched on
+                        -- `released_aliases` alone, and its current owner is someone else.
+                        SELECT [lower(owner_email), lower(contact_email)] AS pair,
+                               released_aliases,
+                               contact_email != '' AND has(pair, {sub:String}) AS own,
+                               active AS live,
+                               {verified} AS verified
+                        FROM loom.namespaces FINAL
+                        WHERE {human:Bool} AND org = {org:String}
+                          AND ((contact_email != ''
+                                AND has([lower(owner_email), lower(contact_email)], {sub:String}))
+                               OR has(released_aliases, {sub:String}))
+                    )
+                ) AS ties,
+                arrayPushFront(ties.1, {sub:String}) AS held,
+                ties.2 AS capping
+                SELECT groupArray((namespace, rank)) AS grants,
+                       arrayConcat(held, capping) AS spellings,
+                       held
                 FROM (
-                    -- `own`: the row is the subject's account; else it matched on
-                    -- `released_aliases` alone, and its current owner is someone else.
-                    SELECT [lower(owner_email), lower(contact_email)] AS pair,
-                           released_aliases,
-                           contact_email != '' AND has(pair, {sub:String}) AS own,
-                           active AS live,
-                           {verified} AS verified
-                    FROM loom.namespaces FINAL
-                    WHERE {human:Bool} AND org = {org:String}
-                      AND ((contact_email != ''
-                            AND has([lower(owner_email), lower(contact_email)], {sub:String}))
-                           OR has(released_aliases, {sub:String}))
+                    SELECT namespace,
+                           max(if({live} AND has(held, lower(subject)), {rank}, 0)) AS rank
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {org:String}
+                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                    GROUP BY namespace
                 )
-            ) AS ties,
-            arrayPushFront(ties.1, {sub:String}) AS held,
-            ties.2 AS capping
-            SELECT groupArray((namespace, rank)) AS grants,
-                   arrayConcat(held, capping) AS spellings,
-                   held
-            FROM (
-                SELECT namespace,
-                       max(if({live} AND has(held, lower(subject)), {rank}, 0)) AS rank
-                FROM loom.namespace_grants FINAL
-                WHERE org = {org:String}
-                  AND (has(held, lower(subject)) OR has(capping, lower(subject)))
-                GROUP BY namespace
+                """.replace("{live}", LIVE_GRANT)
+                .replace("{rank}", GRANT_RANK_SQL)
+                .replace("{verified}", VERIFIED_EMAIL_SQL),
+                params={"org": org, "sub": subject, "human": human},
             )
-            """.replace("{live}", LIVE_GRANT)
-            .replace("{rank}", GRANT_RANK_SQL)
-            .replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "sub": subject, "human": human},
-        )
     row = row or {}
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},

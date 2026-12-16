@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, write_deadline
+from server.core import leases, pg_mirrors, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -44,15 +44,16 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     from server.core.ch import own_write_reads
 
     with own_write_reads():
-        row = await get_client().query_one(
-            """
-            SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                """
+                SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     return None if row is None else dict(row)
 
 
@@ -63,15 +64,16 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     from server.core.ch import own_write_reads
 
     with own_write_reads():
-        rows = await get_client().query_all(
-            """
-            SELECT namespace, toString(owner_email) AS owner, active, tags,
-                   password_hash = '' AS sso
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND contact_email = {ident:String}
-            """,
-            params={"org": org, "ident": ident},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await get_client().query_all(
+                """
+                SELECT namespace, toString(owner_email) AS owner, active, tags,
+                       password_hash = '' AS sso
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND contact_email = {ident:String}
+                """,
+                params={"org": org, "ident": ident},
+            )
     return [dict(r) for r in rows]
 
 

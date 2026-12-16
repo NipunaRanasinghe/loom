@@ -24,6 +24,7 @@ from server.auth import jwt as jwt_mod
 from server.auth.authz import grant_role
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
+from server.core import pg_mirrors
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -453,24 +454,25 @@ async def _creator_account(org: str, creator: str) -> _Account:
     started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
-        row = await get_client().query_one(
-            f"""
-            SELECT o.owned AS owned, o.owned_live AS owned_live,
-                   g.granted AS granted, g.best_rank AS best_rank
-            FROM (
-                SELECT count() AS owned, countIf(active = 1) AS owned_live
-                FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
-            ) AS o
-            CROSS JOIN (
-                SELECT countIf(status = 'active') AS granted,
-                       maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
-                FROM loom.namespace_grants FINAL
-                WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
-            ) AS g
-            """,
-            params={"org": org, "subs": lowered(subjects)},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                f"""
+                SELECT o.owned AS owned, o.owned_live AS owned_live,
+                       g.granted AS granted, g.best_rank AS best_rank
+                FROM (
+                    SELECT count() AS owned, countIf(active = 1) AS owned_live
+                    FROM loom.namespaces FINAL
+                    WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
+                ) AS o
+                CROSS JOIN (
+                    SELECT countIf(status = 'active') AS granted,
+                           maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
+                ) AS g
+                """,
+                params={"org": org, "subs": lowered(subjects)},
+            )
     except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
         log.warning(
             "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)

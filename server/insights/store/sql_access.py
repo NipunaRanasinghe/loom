@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
+from server.core import pg_mirrors, pg_registry
 from server.core.ch import sequential_reads, uncaptured
 from server.core.ch_names import database, quote
 from server.core.repo_base import _CHClient, _default_client
@@ -72,13 +73,22 @@ async def restricted(org: str, *, ch: _CHClient | None = None) -> set[tuple[str,
     """The namespaces of `org` (every org for ALL) the directory or the code
     registry classifies restricted; the views leave out the same."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org}
+    sql = (
         "SELECT org, namespace FROM loom.namespaces FINAL "
         "WHERE classification = 'restricted' AND {org:String} IN ('*', org) "
         "UNION ALL SELECT org, namespace FROM loom.code_repos FINAL "
-        "WHERE classification = 'restricted' AND {org:String} IN ('*', org)",
-        params={"org": org},
+        "WHERE classification = 'restricted' AND {org:String} IN ('*', org)"
     )
+    if org != surface.ALL:
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await ch.query_all(sql, params=params)
+    else:
+        # Every org: an org owing a registry delivery has its restricted names from the head.
+        columns = ("org", "namespace", "classification")
+        with pg_registry.patching(columns, "classification = 'restricted'") as registry:
+            source = await registry.source(params)
+            rows = await ch.query_all(sql.replace("loom.namespaces FINAL", source), params=params)
     return {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 

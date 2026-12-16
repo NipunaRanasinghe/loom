@@ -38,6 +38,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core import pg_mirrors
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, sha256_value
@@ -162,14 +163,15 @@ async def policy_for(
 
         ch = get_client()
     try:
-        row = await ch.query_one(
-            """
-            SELECT proposal_policy FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await ch.query_one(
+                """
+                SELECT proposal_policy FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — unreadable reads as manual
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()

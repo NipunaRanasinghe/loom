@@ -92,6 +92,19 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`reconcile` copies the registry to its head if it must and rebuilds its mirror; no
+    Postgres or ClickHouse here."""
+    from server.core import mode_steps, pg_registry
+
+    async def nothing(*args: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(mode_steps, "run_once", nothing)
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
+
+
+@pytest.fixture(autouse=True)
 def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """`reconcile` reads the code registry first; these cases read it."""
     from server.code.app.index import repo_registry
@@ -625,6 +638,7 @@ def test_refusals_not_copied_back_run_no_erasure(
         "source_states",
         "mirror_latch",
         "list",
+        "namespaces_mirror",
         "source_cleanup",
         "source_requests",
         "refusals",
@@ -761,6 +775,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
     assert rc == 0
     assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
         "  list: 1.000 s, rows: 3",
+        "  namespaces_mirror: 0.000 s, rows: 0",
         # No rows: one revision can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
@@ -794,6 +809,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "source_states",
                 "mirror_latch",
                 "list",
+                "namespaces_mirror",
                 "source_cleanup",
                 "source_requests",
                 "refusals",
@@ -863,6 +879,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         "source_states",
         "mirror_latch",
         "list",
+        "namespaces_mirror",
         "source_cleanup",
     ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
@@ -1021,6 +1038,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     steps = json.loads(capsys.readouterr().out)["steps"]
     assert [s["step"] for s in steps] == [
         "list",
+        "namespaces_mirror",
         "hold",
         "source_cleanup",
         "erasures",

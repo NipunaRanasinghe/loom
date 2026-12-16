@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
+from server.core import pg_mirrors
 from server.core.ch import own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
@@ -127,22 +128,23 @@ async def erase(
 async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> bool:
     """The existing delegation standing rule, read uncached for credential checkout."""
     with own_write_reads():
-        row = await (ch or _default_client()).query_one(
-            f"""
-            SELECT o.owned AS owned, o.live AS owned_live, g.granted AS granted,
-                   g.live AS granted_live
-            FROM (
-                SELECT count() AS owned, countIf(active = 1) AS live
-                FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND lower(owner_email) IN {{subjects:Array(String)}}
-            ) AS o CROSS JOIN (
-                SELECT countIf(status = 'active') AS granted, countIf({LIVE_GRANT}) AS live
-                FROM loom.namespace_grants FINAL
-                WHERE org = {{org:String}} AND lower(subject) IN {{subjects:Array(String)}}
-            ) AS g
-            """,
-            params={"org": org, "subjects": [s.lower() for s in subjects]},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await (ch or _default_client()).query_one(
+                f"""
+                SELECT o.owned AS owned, o.live AS owned_live, g.granted AS granted,
+                       g.live AS granted_live
+                FROM (
+                    SELECT count() AS owned, countIf(active = 1) AS live
+                    FROM loom.namespaces FINAL
+                    WHERE org = {{org:String}} AND lower(owner_email) IN {{subjects:Array(String)}}
+                ) AS o CROSS JOIN (
+                    SELECT countIf(status = 'active') AS granted, countIf({LIVE_GRANT}) AS live
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {{org:String}} AND lower(subject) IN {{subjects:Array(String)}}
+                ) AS g
+                """,
+                params={"org": org, "subjects": [s.lower() for s in subjects]},
+            )
     if row is None:
         return False
     # An operator with neither registration nor grant is not a disabled account.

@@ -25,7 +25,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names, write_deadline
+from server.core import org_admins, org_names, pg_mirrors, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -479,11 +479,12 @@ async def _account_exists(org: str, namespace: str) -> bool:
     from server.core.ch import get_client, sequential_reads
 
     with sequential_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                "SELECT 1 AS x FROM loom.namespaces FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+                params={"org": org, "ns": namespace},
+            )
     return row is not None or await jit.holds_state(org, namespace)
 
 

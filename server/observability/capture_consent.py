@@ -29,6 +29,7 @@ import logging
 import time
 from typing import Any
 
+from server.core import pg_mirrors
 from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
@@ -131,15 +132,16 @@ async def level_uncached(org: str, namespace: str) -> str:
 async def _read(org: str, namespace: str) -> bool | None:
     from server.core.ch import get_client
 
-    row = await get_client().query_one(
-        """
-        SELECT capture_generation_io
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            """
+            SELECT capture_generation_io
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     if not row:
         # An unregistered namespace has expressed no preference; inherit.
         return None

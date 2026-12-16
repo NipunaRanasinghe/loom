@@ -15,7 +15,8 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `auth_on` tells whether the server checks bearers.
+sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
+namespace registry rows where the server keeps them.
 """
 
 from __future__ import annotations
@@ -212,6 +213,20 @@ def ch_client_from_env(**kwargs: Any) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(**{**ch_target(), **kwargs})
+
+
+async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Namespace registry rows as a server stores them: under the Postgres authority in
+    the head, with one pass of the mirror's sender in this process, since a test's own
+    database has no sender process; else in `loom.namespaces` through `ch`, a
+    `server.core.ch` client."""
+    from server.core import pg, pg_mirrors, pg_registry
+
+    if pg.enabled():
+        await pg_registry.write(rows, wait=False)
+        await pg_mirrors.send_pass(pg_registry.TABLE)
+    else:
+        await ch.insert("loom.namespaces", rows)
 
 
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:

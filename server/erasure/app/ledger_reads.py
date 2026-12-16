@@ -34,6 +34,11 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return await steps_pg.pg_holds_namespace(org, namespace)
 
 
+async def pg_holds_org(org: str) -> bool:
+    """Whether Postgres holds a row that takes `org` (`steps_pg.pg_holds_org`)."""
+    return await steps_pg.pg_holds_org(org)
+
+
 async def unfinished_since(
     org: str, since_s: int, margin_s: int, *, limit: int | None = None
 ) -> list[dict[str, Any]]:

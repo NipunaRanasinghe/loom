@@ -15,6 +15,7 @@ from typing import Any, cast
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection, owns_personal
+from server.core import pg_mirrors
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
@@ -153,17 +154,18 @@ async def _join(
     inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
-    row = await ch.query_one(
-        """
-        SELECT toString(visibility) AS visibility, active, requires_approval,
-               ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-               toString(classification) AS classification
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": input.org, "ns": input.namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        row = await ch.query_one(
+            """
+            SELECT toString(visibility) AS visibility, active, requires_approval,
+                   ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+                   toString(classification) AS classification
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": input.org, "ns": input.namespace},
+        )
     if row is None or not bool(row.get("active", False)):
         from server.core.errors import NotFoundError
 
@@ -698,12 +700,13 @@ async def _membership_rows(ch: Any, org: str, subjects: list[str]) -> list[dict[
     """Active grant rows (joined with the directory + visits) for any of
     `subjects` — one person's aliases, or a token's creator's."""
     subs = lowered(subjects)
-    rows: list[dict[str, Any]] = list(
-        await ch.query_all(
-            _MEMBERSHIP_SQL,
-            params={"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))},
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows: list[dict[str, Any]] = list(
+            await ch.query_all(
+                _MEMBERSHIP_SQL,
+                params={"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))},
+            )
         )
-    )
     return rows
 
 
@@ -1093,14 +1096,15 @@ async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str,
     """kind/visibility/title/description for a handful of namespaces; {} on error, noted
     (fail-open to the private defaults and the name's kind — never sink list_mine)."""
     try:
-        rows = await ch.query_all(
-            """
-            SELECT namespace, kind, toString(visibility) AS visibility, title, description
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-            """,
-            params={"org": org, "ns": namespaces},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await ch.query_all(
+                """
+                SELECT namespace, kind, toString(visibility) AS visibility, title, description
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+                """,
+                params={"org": org, "ns": namespaces},
+            )
     except Exception as e:  # noqa: BLE001 — rows list without metadata
         degradations.partial("namespace.list_mine", "metadata_defaulted", e)
         return {}

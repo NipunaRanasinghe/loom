@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -19,9 +20,21 @@ _SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
 async def namespace_days(
     keys: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], tuple[int, int]]:
-    """(retention_days, warm_days) of each registered (org, namespace) among `keys`."""
-    ch = ch or _default_client()
+    """(retention_days, warm_days) of each registered (org, namespace) among `keys`:
+    the Postgres head's under the Postgres authority, which a stamp must not read behind."""
     out: dict[tuple[str, str], tuple[int, int]] = {}
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace", "retention_days", "warm_days"),
+            "(org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
+            [k[0] for k in keys],
+            [k[1] for k in keys],
+        )
+        return {
+            (str(r["org"]), str(r["namespace"])): (r["retention_days"], r["warm_days"])
+            for r in rows
+        }
+    ch = ch or _default_client()
     for chunk in chunks(keys):
         rows = await ch.query_all(
             "SELECT org, namespace, retention_days, warm_days FROM loom.namespaces FINAL"

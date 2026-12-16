@@ -32,6 +32,7 @@ import httpx
 import jwt
 
 from server.auth.keyring import MIN_RSA_BITS
+from server.core import pg_mirrors
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError
 from server.core.versions import next_version
@@ -186,11 +187,12 @@ async def active_namespaces(org: str, names: list[str]) -> set[str]:
     if not names:
         return set()
     with own_write_reads():  # "register it, then the bot" may have used another replica
-        rows = await get_client().query_all(
-            "SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND namespace IN {names:Array(String)} AND active",
-            params={"org": org, "names": names},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await get_client().query_all(
+                "SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} "
+                "AND namespace IN {names:Array(String)} AND active",
+                params={"org": org, "names": names},
+            )
     return {r["namespace"] for r in rows}
 
 

@@ -11,7 +11,7 @@ from server.auth import sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
@@ -147,6 +147,9 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     )
     row["kind"] = "collection"
     row["title"] = input.title
+    if pg.enabled():
+        await pg_registry.write([row])
+        return
     with identity_write(org):
         await ch.insert("loom.namespaces", [row])
 
@@ -176,6 +179,9 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
         return ""  # what everyone who reads it sees is its admin's to name
     # Never behind the row it replaces (on a tie the row inserted last wins); a delete a
     # moment later stamps the same way, so it still wins.
+    if pg.enabled():
+        await pg_registry.change(org, namespace, lambda held: held and {**held, "title": title})
+        return title
     stamp = max(naive_utc_now_seconds(), row["updated_at"])
     with identity_write(org):
         await get_client().insert("loom.namespaces", [{**row, "title": title, "updated_at": stamp}])

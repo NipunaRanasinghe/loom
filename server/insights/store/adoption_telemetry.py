@@ -9,6 +9,7 @@ from uuid import UUID
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server import __version__
+from server.core import pg_registry
 from server.core.ch import CHClient, sequential_reads
 from server.core.ch_errors import error_code
 from server.core.errors import BackendTimeoutError
@@ -191,12 +192,23 @@ _REGISTERED_USERS_LIMIT_CODES = (
 )  # TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED
 
 
-async def _registered_users(scim_prefix: str, ch: CHClient) -> dict[str, Any]:
+# The registry columns these reads take, an org owing a mirror delivery's from Postgres.
+_REGISTRY_COLUMNS = ("org", "namespace", "active", "owner_email", "contact_email", "classification")
+
+
+def _reading(sql: str, source: str) -> str:
+    """`sql` reading the registry from `source` (`pg_registry.Patching.source`)."""
+    return sql.replace("loom.namespaces FINAL", source)
+
+
+async def _registered_users(
+    scim_prefix: str, ch: CHClient, source: str, patch: dict[str, Any]
+) -> dict[str, Any]:
     """The signed-up user count, or none when the read exceeds its limits."""
     try:
         rows = await ch.query_all(
-            _REGISTERED_USERS_SQL,
-            {"scim_hex": scim_prefix.encode().hex()},
+            _reading(_REGISTERED_USERS_SQL, source),
+            {"scim_hex": scim_prefix.encode().hex(), **patch},
             settings=_REGISTERED_USERS_LIMITS,
         )
     except BackendTimeoutError:
@@ -217,11 +229,13 @@ async def domain_snapshot(
 ) -> dict[str, Any] | None:
     start = end.replace(hour=0, minute=0, second=0, microsecond=0)
     params = {"start": start, "end": end}
-    with sequential_reads():
+    patch: dict[str, Any] = {}
+    with sequential_reads(), pg_registry.patching(_REGISTRY_COLUMNS, "active") as registry:
+        source = await registry.source(patch)
         try:
             rows = await ch.query_all(
-                _LIVE_DOMAINS_SQL,
-                {**params, "restricted": sorted(restricted)},
+                _reading(_LIVE_DOMAINS_SQL, source),
+                {**params, "restricted": sorted(restricted), **patch},
                 settings=_SNAPSHOT_READ_LIMITS,
             )
             totals = await ch.query_all(
@@ -263,11 +277,15 @@ async def window_report(
         "installation_id": str(installation_id),
         "loom_version": __version__,
     }
-    domain_params = {**activity_params, "restricted": sorted(restricted)}
+    patch: dict[str, Any] = {}
     domain_activity: list[dict[str, Any]] = []
-    with sequential_reads():
+    with sequential_reads(), pg_registry.patching(_REGISTRY_COLUMNS, "active") as registry:
+        source = await registry.source(patch)
+        domain_params = {**activity_params, "restricted": sorted(restricted), **patch}
         if complete_day:
-            activity = await ch.query_all(DAILY_DOMAIN_ACTIVITY_SQL, domain_params)
+            activity = await ch.query_all(
+                _reading(DAILY_DOMAIN_ACTIVITY_SQL, source), domain_params
+            )
             domains = [
                 {name: row[name] for name in ("domain", "user_count", "successful_requests")}
                 for row in activity
@@ -276,11 +294,11 @@ async def window_report(
                 {name: row[name] for name in _DOMAIN_ACTIVITY_FIELDS} for row in activity
             ]
         else:
-            domains = await ch.query_all(DOMAINS_SQL, domain_params)
+            domains = await ch.query_all(_reading(DOMAINS_SQL, source), domain_params)
         # Read totals last so late ledger rows can only increase the total.
-        report = await ch.query_one(ADOPTION_SQL, params)
+        report = await ch.query_one(_reading(ADOPTION_SQL, source), {**params, **patch})
         if complete_day and report is not None:
-            report.update(await _registered_users(scim_prefix, ch))
+            report.update(await _registered_users(scim_prefix, ch, source, patch))
     if report is None:
         raise RuntimeError("adoption aggregation returned no row")
     if complete_day:

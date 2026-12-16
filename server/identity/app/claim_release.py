@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from server.auth import agents, aliases, identity_index, machines, revocation, sso_links
 from server.auth.sharing import is_collection
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -218,17 +218,23 @@ async def _release(
     # (classification, join_policy, kind, caps, ...) forward.
     # The contact email and password are cleared with the owner, so the old
     # credential dies with the claim.
-    row = dict(existing)
-    row["released_aliases"] = kept_aliases(existing)
-    row["owner_email"] = ""
-    row["contact_email"] = ""
-    row["password_hash"] = ""
-    row["active"] = False
-    row["description"] = f"Released by {actor_subject}" + (f" ({reason})" if reason else "")
-    row["updated_at"] = max(now, existing.get("updated_at") or now)
+    def released(held: dict[str, Any]) -> dict[str, Any]:
+        row = dict(held)
+        row["released_aliases"] = kept_aliases(held)
+        row["owner_email"] = ""
+        row["contact_email"] = ""
+        row["password_hash"] = ""
+        row["active"] = False
+        row["description"] = f"Released by {actor_subject}" + (f" ({reason})" if reason else "")
+        row["updated_at"] = max(now, held.get("updated_at") or now)
+        return row
+
     rewritten.append(True)
-    with identity_write(org):
-        await ch.insert("loom.namespaces", [row])
+    if pg.enabled():
+        await pg_registry.change(org, namespace, lambda held: held and released(held))
+    else:
+        with identity_write(org):
+            await ch.insert("loom.namespaces", [released(existing)])
     namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
 
     # A bot's exchange reads its live namespaces sequentially, so no token

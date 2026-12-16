@@ -1575,6 +1575,11 @@ jobs:
       - name: Test end-user issuer
         id: issuer
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The web processes run no background work, and a namespace registry write answers
+      # once its mirror row is in ClickHouse: this process holds the mirrors' senders, as a
+      # deployment's worker process does, and takes no publication lane.
+      - name: Start the mirror sender
+        run: nohup python dev/ci_mirror_sender.py > mirror_sender.log 2>&1 &
       - name: Boot control plane
         run: |
           LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
@@ -1783,6 +1788,7 @@ jobs:
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
+          tests/integration/test_namespaces_head_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py
@@ -2054,6 +2060,7 @@ jobs:
           path: |
             server.log
             server-auth.log
+            mirror_sender.log
 
   # Tenant isolation: the two files that send every op under a token narrowed to one user
   # and probe every read across principals, whole, against a server that requires auth, once
@@ -2147,6 +2154,10 @@ jobs:
           curl -fsS http://127.0.0.1:8790/healthz >/dev/null || { tail -50 extractor.log; exit 1; }
           echo "LOOM_DOCUMENT_EXTRACTOR_URL=http://127.0.0.1:8790" >> "$GITHUB_ENV"
           echo "LOOM_DOCUMENT_EXTRACTOR_TOKEN=$token" >> "$GITHUB_ENV"
+      # integration-postgres's mirror sender: the web processes run no background work.
+      - name: Start the mirror sender
+        if: matrix.postgres
+        run: nohup python dev/ci_mirror_sender.py > mirror_sender.log 2>&1 &
       # Several web processes, as the image runs: a session's calls land on different ones.
       - name: Boot control plane
         run: |
@@ -2171,6 +2182,7 @@ jobs:
           path: |
             server.log
             extractor.log
+            mirror_sender.log
 
   # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
   # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).

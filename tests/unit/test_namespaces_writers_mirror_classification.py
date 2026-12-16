@@ -67,7 +67,8 @@ def test_register_handler_reads_the_whole_existing_row() -> None:
 
 def test_self_signup_row_names_the_column() -> None:
     src = (ROOT / "server" / "auth" / "self_signup.py").read_text()
-    block = src.split('"loom.namespaces",', 1)[1].split("await ", 1)[0]
+    provision = src.split("async def provision_account", 1)[1]
+    block = provision.split("row = {", 1)[1].split("}", 1)[0]
     assert '"classification"' in block
     assert '"join_policy"' in block
 
@@ -87,6 +88,7 @@ def test_every_literal_namespaces_insert_is_a_known_writer() -> None:
         "server/code/app/repo_admin.py",  # SELECT * new version: set_access
         "server/identity/app/conversation_logging.py",  # SELECT * new version: set_logging
         "server/identity/app/claim_release.py",  # SELECT * new version: release
+        "server/identity/app/agent_claim.py",  # SELECT * new version: claimed_row
         "server/identity/app/registration.py",  # put_back: SELECT * via namespace_row
         "server/identity/app/collections.py",  # registry_row + full-row copy (title)
         "server/identity/app/collection_budgets.py",  # SELECT * via namespaces_repo.fetch_row

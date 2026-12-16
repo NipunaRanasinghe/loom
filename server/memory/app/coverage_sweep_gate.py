@@ -19,6 +19,7 @@ import logging
 import time
 from typing import Any
 
+from server.core import pg_mirrors
 from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
@@ -72,15 +73,16 @@ async def _load(org: str, namespace: str) -> bool | None:
     try:
         from server.core.ch import get_client
 
-        row = await get_client().query_one(
-            """
-            SELECT coverage_sweep
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                """
+                SELECT coverage_sweep
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — fail open to the density gate
         log.warning("coverage-sweep lookup failed for %s/%s (%s); inheriting", org, namespace, e)
         return None

@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import cell_router, mail_domains, shielded
+from server.core import cell_router, mail_domains, pg_mirrors, shielded
 from server.core.hashing import index_email
 from server.settings import settings
 
@@ -145,12 +145,13 @@ async def named(org: str, email: str) -> bool:
     from server.core.ch import get_client, own_write_reads
 
     with own_write_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
-            "AND active = 1 LIMIT 1",
-            params={"org": org, "email": index_email(email)},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
+                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
+                "AND active = 1 LIMIT 1",
+                params={"org": org, "email": index_email(email)},
+            )
     return row is not None
 
 
@@ -161,10 +162,11 @@ async def holds_registry_rows(org: str) -> bool:
     from server.core.ch import get_client
 
     # Any version of a row will do, so no FINAL.
-    row = await get_client().query_one(
-        "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
-        params={"org": org},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
+            params={"org": org},
+        )
     return row is not None
 
 

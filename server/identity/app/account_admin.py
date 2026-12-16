@@ -20,6 +20,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -145,16 +146,33 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
     with own_write_reads():
-        row = await get_client().query_one(
-            f"""
-            SELECT 1 AS held FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND namespace != {{ns:String}} AND active = 1
-              AND contact_email = {{email:String}} AND {VERIFIED_EMAIL_SQL}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace, "email": email},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                f"""
+                SELECT 1 AS held FROM loom.namespaces FINAL
+                WHERE org = {{org:String}} AND namespace != {{ns:String}} AND active = 1
+                  AND contact_email = {{email:String}} AND {VERIFIED_EMAIL_SQL}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace, "email": email},
+            )
     return row is not None
+
+
+async def _account_naming(email: str) -> dict[str, Any] | None:
+    """An active account of any org whose contact email is `email`. Every org's accounts:
+    one that owes the mirror its row is read from the head."""
+    from server.core.ch import get_client
+
+    columns = ("org", "namespace", "contact_email", "active")
+    with pg_registry.patching(columns, "contact_email = $2 AND active", email) as patch:
+        params: dict[str, Any] = {"email": email}
+        source = await patch.source(params)
+        return await get_client().query_one(
+            f"SELECT org, namespace FROM {source} "
+            "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
+            params=params,
+        )
 
 
 async def link_plan(email: str, org: str, namespace: str) -> dict[str, Any]:
@@ -195,11 +213,7 @@ async def link_plan(email: str, org: str, namespace: str) -> dict[str, Any]:
                 raise ValueError(f"{org}/{namespace} is linked to {email} already")
             # Registered under this address, or a link stopped before linking it.
             raise ValueError(f"{org}/{namespace} already names {email}: adopt it instead")
-        other = await get_client().query_one(
-            "SELECT org, namespace FROM loom.namespaces FINAL "
-            "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
-            params={"email": email},
-        )
+        other = await _account_naming(email)
         if other is not None:
             # Two accounts naming the address: its sign-in would reach neither.
             taken = f"--org {other['org']} --namespace {other['namespace']}"
@@ -299,12 +313,17 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        # Insert-as-replace carrying every other column forward.
-        with identity_write(org):
-            await get_client().insert(
-                "loom.namespaces",
-                [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
+        if pg.enabled():
+            await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "contact_email": email}
             )
+        else:
+            # Insert-as-replace carrying every other column forward.
+            with identity_write(org):
+                await get_client().insert(
+                    "loom.namespaces",
+                    [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
+                )
         await sso_links.link(email, [(org, namespace)], by)
     if old and old != email:
         await identity_index.account_gone(old, org)

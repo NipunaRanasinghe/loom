@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import org_registry
+from server.core import org_registry, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 
 
@@ -60,20 +60,22 @@ async def list_active(
         "lim": int(limit),
     }
     off = org_registry.ch_refused_sql("s.org", exclude_orgs, params, "off")
-    rows: list[dict[str, Any]] = await ch.query_all(
-        "SELECT s.org AS org, s.namespace AS namespace, s.schema_json AS schema_json, "
-        "s.schema_sha256 AS schema_sha256 "
-        "FROM loom.profile_schemas AS s FINAL "
-        f"WHERE s.tombstoned_at IS NULL{off} "
-        # A deactivated namespace waits; one never registered has no row and is served.
-        "AND (s.org, s.namespace) NOT IN "
-        "(SELECT org, namespace FROM loom.namespaces FINAL WHERE active = false) "
-        "AND ({o_org:String} = '' OR (s.org, s.namespace) = ({o_org:String}, {o_ns:String})) "
-        "AND (s.org, s.namespace, s.schema_sha256) NOT IN "
-        "{waiting:Array(Tuple(String, String, String))} "
-        # Those after the cursor first (false sorts first), then from the start.
-        "ORDER BY (s.org, s.namespace) <= ({a_org:String}, {a_ns:String}), s.org, s.namespace "
-        "LIMIT {lim:UInt32}",
-        params=params,
-    )
+    with pg_registry.skipping("s.org") as registry:  # an owing org waits for a later pass
+        off += await registry.term(params)
+        rows: list[dict[str, Any]] = await ch.query_all(
+            "SELECT s.org AS org, s.namespace AS namespace, s.schema_json AS schema_json, "
+            "s.schema_sha256 AS schema_sha256 "
+            "FROM loom.profile_schemas AS s FINAL "
+            f"WHERE s.tombstoned_at IS NULL{off} "
+            # A deactivated namespace waits; one never registered has no row and is served.
+            "AND (s.org, s.namespace) NOT IN "
+            "(SELECT org, namespace FROM loom.namespaces FINAL WHERE active = false) "
+            "AND ({o_org:String} = '' OR (s.org, s.namespace) = ({o_org:String}, {o_ns:String})) "
+            "AND (s.org, s.namespace, s.schema_sha256) NOT IN "
+            "{waiting:Array(Tuple(String, String, String))} "
+            # Those after the cursor first (false sorts first), then from the start.
+            "ORDER BY (s.org, s.namespace) <= ({a_org:String}, {a_ns:String}), s.org, s.namespace "
+            "LIMIT {lim:UInt32}",
+            params=params,
+        )
     return rows

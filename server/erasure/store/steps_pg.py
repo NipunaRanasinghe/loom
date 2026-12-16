@@ -1450,6 +1450,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "row's key values, lease times and a bounded error text; no content. Deleted once "
         "the row lands, and with the org."
     ),
+    "loom.namespaces": (
+        "the namespace registry's head: settings, names, owners, contact addresses and a "
+        "description a person writes; no memory or document content. The personal and "
+        "collection steps clear its personal columns (`personal.retire`, "
+        "`collections.forget_owner`), and it is deleted with the org."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
@@ -1595,6 +1601,18 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org, namespace)
+    return row is not None
+
+
+async def pg_holds_org(org: str) -> bool:
+    """Whether the Postgres authority holds a registry row of `org` or a row of a table
+    `pg_holds_namespace` reads: one committed but not yet delivered to ClickHouse makes
+    the org taken there too."""
+    if not pg.enabled() or pg.unstorable(org):
+        return False
+    tables = ("loom.namespaces", *PG_IN_USE_TABLES)
+    branches = [f"(SELECT 1 FROM {t} WHERE org = $1 LIMIT 1)" for t in tables]
+    row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org)
     return row is not None
 
 

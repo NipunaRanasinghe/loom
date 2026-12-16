@@ -24,6 +24,13 @@ log = logging.getLogger(__name__)
 _FIRST_DELAY_S = 0.25  # not a setting: doubled after each unverified session
 
 _warned: set[str] = set()
+_verified = False  # a session of this process hears its own probe
+
+
+def listening() -> bool:
+    """Whether a verified session listens and was heard within the stale bound: a named
+    notice then reaches this process's registry caches (`server.core.registry_snapshots`)."""
+    return _verified and grant_cache.fresh()
 
 
 def start() -> asyncio.Task[None]:
@@ -47,6 +54,7 @@ async def poll() -> None:
 
 
 async def _run() -> None:
+    global _verified
     from server.core.ch import set_query_tag
 
     set_query_tag("cache_generations.listen")
@@ -57,6 +65,8 @@ async def _run() -> None:
             await session.run()
         except Exception as e:  # noqa: BLE001 — a lost session opens again; the poll keeps the marks moving
             _warn_once("session", "the listen session ended; polling until it is back: %s", e)
+        finally:
+            _verified = False
         if session.verified:
             delay = _FIRST_DELAY_S
         await _poll_for(random.uniform(delay / 2, delay))
@@ -83,6 +93,7 @@ class _Session:
         self.opened = time.monotonic()
 
     async def run(self) -> None:
+        global _verified
         async with pg.listen_session() as conn:
             notices: asyncio.Queue[str | None] = asyncio.Queue()
             conn.add_termination_listener(lambda _conn: notices.put_nowait(None))
@@ -106,7 +117,7 @@ class _Session:
                     raise ConnectionError("the server ended the listen session")
                 quiet = False
                 if payload == f"probe:{self.nonce}":
-                    self.verified = True
+                    self.verified = _verified = True
                     _warned.discard("session")
                     log.info("cache generations: listening")
                 elif not payload.startswith("probe:"):

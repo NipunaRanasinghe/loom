@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, pg_mirrors
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
@@ -393,11 +393,12 @@ async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | 
     """The namespace's own `retention_days`, 0 with no directory row. Read here: a
     knowledge module may not import the identity store."""
     with sequential_reads():
-        got = await _ch(ch).query_one(
-            "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            got = await _ch(ch).query_one(
+                "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} LIMIT 1",
+                params={"org": org, "ns": namespace},
+            )
     return int(got["retention_days"] or 0) if got else 0
 
 

@@ -45,7 +45,7 @@ from server.identity.store import instance_transfers as store
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 from tests.unit.principals import acting_as, principal
 
 # A server on this ClickHouse recorded the deployment id an export names as its source.
@@ -94,7 +94,7 @@ async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[st
         "created_at": now,
         "updated_at": now,
     }
-    await ch.insert("loom.namespaces", [row])
+    await register_rows(ch, [row])
     return row
 
 
@@ -464,7 +464,7 @@ async def test_a_bundle_indexed_after_the_step_read_the_index_fails_the_census(c
 async def _namespace(ch: Any, org: str, name: str, **over: Any) -> None:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = {"org": org, "namespace": name, "owner_email": "", "visibility": "private"}
-    await ch.insert("loom.namespaces", [{**row, "created_at": now, "updated_at": now, **over}])
+    await register_rows(ch, [{**row, "created_at": now, "updated_at": now, **over}])
 
 
 async def _moved(src: str, dst: str) -> Transfer:
