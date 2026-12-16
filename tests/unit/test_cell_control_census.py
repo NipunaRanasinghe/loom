@@ -242,6 +242,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
+    # The boot copy into one of the two Postgres calibration tables.
+    "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.

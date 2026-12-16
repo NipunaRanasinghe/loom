@@ -78,8 +78,11 @@ def _page(
 
     monkeypatch.setattr(boot_copies, "walk", walk)
     step = boot.MODE_STEPS[name](object(), unfinished(ledger))
-    target = "loom.namespace_calibration" if name == calibration_boot.NAMESPACES else ""
-    conn = Conn(target or "loom.embedder_calibration")
+    conn = Conn(
+        "loom.namespace_calibration"
+        if name == calibration_boot.NAMESPACES
+        else "loom.embedder_calibration"
+    )
 
     async def run() -> None:
         page = await step.page('["after"]')

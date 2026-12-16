@@ -41,6 +41,7 @@ from server.core import readiness
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.memory.store import calibration as calibration_store
 from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
 from server.observability import degradations
@@ -752,10 +753,8 @@ def calibration_from_payload(payload: str) -> CalibrationResult | None:
 async def _read_shared(model: str) -> tuple[CalibrationResult | None, bool]:
     """(the shared row's calibration or None, whether the table was readable)."""
     global _shared_read_warned
-    from server.memory.store.calibration import fetch_global_calibration
-
     try:
-        row = await fetch_global_calibration(shared_key(model))
+        row = await calibration_store.fetch_global_calibration(shared_key(model))
     except Exception as e:  # noqa: BLE001 — no shared row readable: the local probe serves
         if not _shared_read_warned:
             _shared_read_warned = True
@@ -776,11 +775,10 @@ async def _read_shared(model: str) -> tuple[CalibrationResult | None, bool]:
 async def publish_calibration(c: CalibrationResult) -> bool:
     """Write `c` as the shared calibration for its embedder. False (logged)
     when the write fails; the caller keeps serving `c` either way."""
-    from server.memory.store.calibration import write_global_calibration
     from server.observability.instance import instance_label
 
     try:
-        await write_global_calibration(
+        await calibration_store.write_global_calibration(
             {
                 "embedder_model": shared_key(c.embedder_model),
                 "thresholds_json": json.dumps(asdict(c), sort_keys=True),
@@ -901,9 +899,9 @@ def namespace_calibration_row(org: str, namespace: str, c: CalibrationResult) ->
 async def persist_namespace_calibration(org: str, namespace: str, c: CalibrationResult) -> None:
     """Write `c` as the namespace's calibration row, then drop the process cache so the next
     read fetches it."""
-    from server.memory.store.calibration import write_namespace_calibration
-
-    await write_namespace_calibration(namespace_calibration_row(org, namespace, c))
+    await calibration_store.write_namespace_calibration(
+        namespace_calibration_row(org, namespace, c)
+    )
     clear_ns_overrides()
 
 
@@ -928,10 +926,8 @@ async def get_namespace_calibration_stored_key(org: str, namespace: str) -> str 
     label; the `code_calibration` worker asks this instead, so a row that does not
     record its embedding space is probed and rewritten under the key.
     """
-    from server.memory.store.calibration import fetch_namespace_model
-
     try:
-        return await fetch_namespace_model(org, namespace)
+        return await calibration_store.fetch_namespace_model(org, namespace)
     except Exception as e:  # noqa: BLE001 — no row read: the worker may calibrate
         log.debug("ns calibration key lookup failed (%s); treating as missing", e)
         return None
@@ -957,10 +953,8 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
                 degradations.partial("memory", "namespace_calibration_unread", failure)
             return None
 
-    from server.memory.store.calibration import fetch_namespace_calibration
-
     try:
-        row = await fetch_namespace_calibration(org, namespace)
+        row = await calibration_store.fetch_namespace_calibration(org, namespace)
     except Exception as e:  # noqa: BLE001 — cache None: the global calibration serves
         # Table missing or a store down — cache None so we don't hammer it on every search.
         log.debug("ns calibration lookup failed (%s); caching None briefly", e)

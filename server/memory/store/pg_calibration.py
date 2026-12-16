@@ -1,6 +1,6 @@
 """The similarity calibrations under the Postgres authority: `loom.namespace_calibration`, a
 namespace's thresholds, and `loom.embedder_calibration`, the cluster's, one row per
-embedding space (schemas/pg_migrations/060_calibration.sql). ClickHouse holds none of these
+embedding space (schemas/pg_migrations/061_calibration.sql). ClickHouse holds none of these
 writes.
 
 A write replaces the stored row unless the stored version is higher, the rule of
