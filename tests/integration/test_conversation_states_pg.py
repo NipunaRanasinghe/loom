@@ -558,15 +558,26 @@ async def test_a_clickhouse_restore_tombstones_again_the_turns_of_a_summary_it_k
 ) -> None:
     org = unique_org("states")
     _only(monkeypatch, org)
-    for msg_id in ("m1", "m2", "m3"):
+    for msg_id in ("m1", "m2", "m3", "m4"):
         _turn(ch_client, org, msg_id)
     _turn(ch_client, org, "q1", ns="quiet")
     # Compaction skips a saved turn; the save's landing marks the namespace.
     assert await _save(org, ("t", "a", "m2"), "u")
+    assert await _save(org, ("t", "a", "m4"), "u")
     since = _now() - timedelta(minutes=2)
     _turn(
-        ch_client, org, "compact-kept", role="system", metadata='{"compacted_from": ["m1", "m2"]}'
+        ch_client,
+        org,
+        "compact-kept",
+        role="system",
+        metadata='{"compacted_from": ["m1", "m2", "m4"]}',
     )
+    # A skipped turn unsaved later reads live: its head keeps the claim.
+    async with pg.transaction() as conn:
+        cleared = await states.clear_saved(conn, org, NS, ("t", "a", "m4"), user_id="u")
+        assert cleared is not None
+        held = await states.publish(conn, org, NS, [cleared], held=True)
+    await state_publish.send(held)
     # A compaction long before the point whose tombstone, retried, landed after it: the
     # restore lost the tombstone, and the namespace's mark is from after the point.
     _turn(
@@ -596,8 +607,11 @@ async def test_a_clickhouse_restore_tombstones_again_the_turns_of_a_summary_it_k
     served = _served(ch_client, org)
     assert served["m1"] == ("-", False, True) and served["m3"] == ("-", False, True)
     assert served["m2"] == ("u", True, False)
+    assert served["m4"] == ("u", False, False)
     assert "q1" not in served
     assert await _head(org, ("t", "a", "m1")) is None  # landed, so deleted
+    unsaved = await _head(org, ("t", "a", "m4"))
+    assert unsaved is not None and unsaved.tombstoned_at is None
     again = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
     assert again.tombstoned == 0
 

@@ -13,11 +13,12 @@ do.
 After a ClickHouse restore the summaries, the turns and the projection rewound apart from
 the heads. In order: a compaction whose summary the restore lost is taken back (its
 projection tombstones deleted, its claimed and released heads untombstoned, the others
-deleted), so its turns are live again as in ClickHouse-only; in each namespace a
-publication landed in from `since`, every summary ClickHouse holds gets its tombstones
-again on every turn it names that holds none; every head is sent again, and a release
-after the point removes the turn's unsaved rows again, up to the release's `ts`, as the
-removing unsave did.
+deleted), so its turns are live again as in ClickHouse-only; in each namespace a publication
+landed in from `since`, every summary ClickHouse holds gets its tombstones again on every
+turn it names that holds neither a tombstone nor a head (a turn with a head is one the
+compaction skipped, or one whose tombstone the head still holds); every head is sent again,
+and a release after the point removes the turn's unsaved rows again, up to the release's
+`ts`, as the removing unsave did.
 
 A landing deletes a tombstone's head only after it marked the namespace in
 `loom.conversation_marks`, which a ClickHouse restore leaves. A send that keeps failing
@@ -358,9 +359,9 @@ async def _undo_lost_compactions(
 
 
 async def _tombstone_held_summaries(ch: Any, since: datetime, out: Reconciled) -> None:
-    """Tombstone again, under its summary, each turn that holds no tombstone and that a
-    summary names in a namespace marked from `since` (less the second a mark may skip),
-    a page of namespaces and of turns at a time."""
+    """Tombstone again, under its summary, each turn that holds no tombstone and no head and
+    that a summary names in a namespace marked from `since` (less the second a mark may
+    skip), a page of namespaces and of turns at a time."""
     batch = settings.pg_publish_insert_rows
     after = ("", "")
     while marked := await states.marked_since(since - timedelta(seconds=1), after, batch):
@@ -390,8 +391,8 @@ async def _tombstone_namespace(ch: Any, org: str, ns: str, batch: int) -> int:
 async def _tombstone_turns(
     ch: Any, org: str, ns: str, summary_of: dict[tuple[str, str, str], str]
 ) -> int:
-    """Tombstone the turns of `summary_of` ClickHouse holds and nothing tombstoned yet;
-    returns how many heads changed."""
+    """Tombstone the turns of `summary_of` ClickHouse holds that nothing tombstoned yet and
+    that hold no head; returns how many heads changed."""
     changed = 0
     for part in chunks(sorted(summary_of)):
         params = {"org": org, "ns": ns, "keys": part}
@@ -404,10 +405,16 @@ async def _tombstone_turns(
                 (r["thread_id"], r["agent"], r["msg_id"])
                 for r in await ch.query_all(_PROJECTED_TOMBSTONES, params=params)
             }
+        # A turn with a head is not one whose landed tombstone the restore lost: only a
+        # restore takes a tombstone off a head, and a landing deletes only the head of a
+        # tombstone nobody claimed or released. So an untombstoned head is a turn the
+        # compaction skipped, saved then, and a tombstoned one is sent again.
+        bare = [k for k in turns if k not in done and not pg.unstorable(k)]
+        heads_of = await states.read_by_keys([(org, ns, k) for k in bare])
         by_summary: dict[str, list[tuple[str, str, str, datetime]]] = defaultdict(list)
-        for key, ts in turns.items():
-            if key not in done and not pg.unstorable(key):
-                by_summary[summary_of[key]].append((*key, _aware(ts) or _EPOCH))
+        for key in bare:
+            if (org, ns, key) not in heads_of:
+                by_summary[summary_of[key]].append((*key, _aware(turns[key]) or _EPOCH))
         now = naive_utc_now()
         heads: list[states.Head] = []
         async with pg.transaction() as conn:
