@@ -100,8 +100,11 @@ async def _saved_hits(
 
 
 async def _rows(ch: Any, table: str, namespace: str) -> list[dict[str, Any]]:
+    # An embedding row's latest version, which every reader takes: under the Postgres
+    # authority a save or an unsave adds a version row and leaves the older one.
+    final = " FINAL" if table == "loom.conversation_embeddings" else ""
     return await ch.query_all(
-        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table} "
+        f"SELECT run_id, user_id, is_saved, tombstoned_at FROM {table}{final} "
         "WHERE org = 'itest-org' AND namespace = {ns:String} AND msg_id = 'm-1'",
         params={"ns": namespace},
     )

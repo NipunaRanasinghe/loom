@@ -755,6 +755,19 @@ async def _source_push(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_push.sealed_page(("", "", ""), ch=ch)
 
 
+async def _saved_embeddings(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A save and both unsaves of an embedding row: mutations under ClickHouse-only,
+    version rows under the Postgres authority."""
+    from server.knowledge.store import conversations as R
+
+    table = "loom.conversation_embeddings"
+    await R.mark_message_saved(table, ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
+    for remove in (False, True):
+        await R.unsave_message(
+            table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=remove, when=_DT, ch=ch
+        )
+
+
 async def _save_logged_turn(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.api.models_conversations import ConversationSaveMessageInput
     from server.knowledge.app.conversations import handle_conversation_save_message
@@ -3282,6 +3295,12 @@ def cases() -> list[Case]:
             "server.knowledge.store.thread_turns",
             _thread_heads,
             {"by_user": (False, True)},
+        ),
+        Case(
+            "conversation_saved_embeddings",
+            "server.knowledge.store.conversations",
+            _saved_embeddings,
+            {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(
             "conversation_save_logged_turn",

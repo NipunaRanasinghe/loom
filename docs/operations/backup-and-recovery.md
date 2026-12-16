@@ -574,8 +574,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse-only. In each namespace where a publication landed since the point less the
   margin (Postgres `conversation_marks`), for each summary it kept, it tombstones again
   every turn the summary names that holds no tombstone and no head, since a tombstone can
-  land long after its compaction. Then it sends every head again and runs each removing
-  unsave after the point again, up to the `ts` the release recorded.
+  land long after its compaction. Then it sends every head again, writes each head's saved
+  state from the point onto its turn's embedding rows again (they rewound with ClickHouse
+  while the heads did not), and runs each removing unsave after the point again, up to the
+  `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

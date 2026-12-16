@@ -1,8 +1,10 @@
 """The conversation message heads under the Postgres authority, with their stores faked:
 the publish loop's landed hook (server/workers/pg_publish_jobs.py), the kind's publisher
 and read-your-writes probe (server/knowledge/app/state_publish.py), who a head's
-publication names, the retention walk (server/knowledge/app/state_retention.py), and the
-ClickHouse-only paths none of them touches. The statements run against Postgres and
+publication names, the retention walk (server/knowledge/app/state_retention.py), which
+heads a ClickHouse restore writes onto the embeddings again
+(server/knowledge/app/state_restore.py), and the ClickHouse-only paths none of them
+touches. The statements run against Postgres and
 ClickHouse in tests/integration/test_conversation_states_pg.py; the concurrency they rely
 on is modelled in tests/unit/test_conversation_states_model.py."""
 
@@ -21,7 +23,8 @@ import pytest
 from server.core import ch, jobs, pg, pg_lease
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
-from server.knowledge.app import state_publish, state_retention, thread_retention
+from server.knowledge.app import state_publish, state_restore, state_retention, thread_retention
+from server.knowledge.store import conversations as conversation_store
 from server.knowledge.store import pg_conversation_states as states
 from server.settings import settings
 from server.storage import retention_overrides
@@ -589,3 +592,74 @@ async def test_a_user_census_counts_the_rows_of_the_keys_its_erasure_took(
     assert counts["loom.conversation_states"] == 2
     assert counts["loom.conversation_embeddings"] == 2
     assert all("user_id != {uid:String}" in sql for sql in fake.erased)
+
+
+# -- the embeddings after a ClickHouse restore ---------------------------------------------
+
+
+async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its_embeddings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head written from the point writes its saver's claim and saved flag onto its
+    turn's embedding rows again, and a release runs the removing unsave again; a head from
+    before the point and an unclaimed one write nothing."""
+    since = 100
+    saved_at = AT - timedelta(minutes=1)
+    heads = [
+        _head("saved", user_id="u", is_saved=True, saved_at=saved_at, version=since),
+        _head("kept", user_id="u", version=since + 1),
+        _head("released", released_by="u", version=since + 2),
+        _head("older", user_id="u", is_saved=True, saved_at=saved_at, version=since - 1),
+        _head("unclaimed", tombstoned_at=AT, version=since + 3),
+    ]
+    pages = [heads, []]
+    written: list[tuple[str, str, str, Any]] = []
+
+    async def page(after: Any, limit: int) -> list[states.Head]:
+        return pages.pop(0)
+
+    async def insert(kind: str, rows: list[Any]) -> None:
+        return None
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def delete_landed(conn: Any, sent: Any) -> int:
+        return len(sent)
+
+    class _Deletes:
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            assert sql.lstrip().startswith("DELETE FROM loom.conversations")
+            written.append(("delete", params["mid"], params["uid"], None))
+
+    fake = _Deletes()
+
+    async def mark(
+        table: str, org: str, ns: str, agent: str, tid: str, mid: str, **kw: Any
+    ) -> None:
+        assert table == "loom.conversation_embeddings" and kw["ch"] is fake
+        written.append(("save", mid, kw["user_id"], kw["at"]))
+
+    async def unsave(
+        table: str, org: str, ns: str, agent: str, tid: str, mid: str, **kw: Any
+    ) -> None:
+        assert table == "loom.conversation_embeddings" and kw["ch"] is fake
+        written.append(("remove" if kw["remove"] else "clear", mid, kw["user_id"], None))
+
+    monkeypatch.setattr(states, "page", page)
+    monkeypatch.setattr(loop, "insert", insert)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(states, "delete_landed", delete_landed)
+    monkeypatch.setattr(conversation_store, "mark_message_saved", mark)
+    monkeypatch.setattr(conversation_store, "unsave_message", unsave)
+    out = state_restore.Reconciled()
+    await state_restore._send(fake, out, missing_only=False, since=since)
+    assert written == [
+        ("save", "saved", "u", saved_at.replace(tzinfo=None)),
+        ("save", "kept", "u", None),
+        ("clear", "kept", "u", None),
+        ("delete", "released", "u", None),
+        ("remove", "released", "u", None),
+    ]
+    assert (out.sent, out.resaved, out.released) == (5, 2, 1)
