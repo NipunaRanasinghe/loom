@@ -1341,22 +1341,41 @@ _INSERT_KNOWLEDGE_DATASETS = _scope_insert(
 
 
 # The key text a Postgres btree entry holds uncompressed: an entry holds at most 2,704
-# bytes on an 8 kB page, its header and the columns' length words included.
+# bytes on an 8 kB page, its header, the columns' length words and its integers included.
 _INDEX_TEXT_BYTES = 2_600
 
 
+def _bytes(*texts: str) -> int:
+    return sum(len(t.encode()) for t in texts)
+
+
 def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
-    """The addresses of the document or catalog rows whose text in one of their table's
-    indexes, the scope with the address and dataset or the org with the user, is more than an
-    entry holds uncompressed. A row Postgres refuses as too long for an index is one of them;
-    one of them may fit, as Postgres compresses an entry before it judges its size."""
-    org, namespace = (len(s.encode()) for s in scope)
+    """The document or catalog rows whose text in one of their table's indexes is more than
+    an entry holds uncompressed, each named once by its address and the text that passes:
+    the scope with the address (and the dataset), or the org with the user id. A row
+    Postgres refuses as too long for an index is one of them; another may fit, as Postgres
+    compresses an entry before it judges its size."""
+    org, namespace = scope
+    named = []
+    for r in rows:
+        uri, dataset = r["source_uri"], r.get("dataset_id", "")
+        key, user = _bytes(org, namespace, uri, dataset), _bytes(org, r["user_id"])
+        if key > _INDEX_TEXT_BYTES:
+            what = "address and dataset" if dataset else "address"
+            named.append(f"{uri[:100]!r} (its {what}, {key:,} bytes of index text)")
+        if user > _INDEX_TEXT_BYTES:
+            named.append(f"{uri[:100]!r} (its user id, {user:,} bytes of index text)")
+    return list(dict.fromkeys(named))  # a dataset's versions share their text
 
-    def size(r: Mapping[str, Any]) -> int:
-        key = len(r["source_uri"].encode()) + len(r.get("dataset_id", "").encode())
-        return max(org + namespace + key, org + len(r["user_id"].encode()))
 
-    return [r["source_uri"] for r in rows if size(r) > _INDEX_TEXT_BYTES]
+def _too_long(where: str, e: Exception, what: str, named: list[str], then: str) -> Refused:
+    """The refusal of a pass whose insert Postgres refused as too long for an index: its
+    message alone, which names the index, without the hint that follows it."""
+    more = f" and {len(named) - 5} more" if len(named) > 5 else ""
+    among = f"; it is among {', '.join(named[:5])}{more}" if named else ""
+    return Refused(
+        f"{where}: {e.args[0]}; {what} is longer than a Postgres index entry holds{among}; {then}"
+    )
 
 
 async def _insert(
@@ -1364,20 +1383,16 @@ async def _insert(
 ) -> int:
     """Insert a page of the scope's document heads or catalog rows; the sum of their
     `digest`s. A key longer than a Postgres index entry holds refuses the pass, naming the
-    scope and the addresses that can be it: the Postgres authority cannot write that row
-    either, and every pass would fail on it."""
+    scope and the rows that can be it: under the Postgres authority every write of that key
+    fails, a delete included, and every pass would fail on it."""
     import asyncpg
 
     try:
         await conn.execute(sql, *scope, *[[r[c] for r in rows] for c in columns])
     except asyncpg.exceptions.ProgramLimitExceededError as e:
-        over = overlong(scope, rows)
-        named = ", ".join(f"{u[:100]!r} ({len(u.encode()):,} bytes)" for u in over[:5])
-        which = f"; its address is one of {len(over)} here: {named}" if over else ""
-        raise Refused(
-            f"scope {scope[0]}/{scope[1]}: {e}; a document's key is longer than a Postgres "
-            f"index entry holds{which}; shorten or delete it under the ClickHouse authority"
-        ) from None
+        where = f"scope {scope[0]}/{scope[1]}"
+        then = "shorten or delete it under the ClickHouse authority"
+        raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)
 
 
@@ -1662,6 +1677,27 @@ async def copy_scope(
     return out
 
 
+# Why a refusal Postgres cannot index stops the move: skipped, a write it refuses would pass.
+_KEPT = (
+    "the Postgres authority cannot keep it, and only the org's deletion removes a refusal, so "
+    "the deployment stays on the ClickHouse authority while it stands"
+)
+
+
+def overlong_refusals(org: str, rows: list[dict[str, Any]]) -> list[str]:
+    """The refusals whose key text, which holds the text of every index of the table, is
+    more than an entry holds uncompressed, each named once by its scope and user."""
+    named = []
+    for r in rows:
+        size = _bytes(org, *(str(r[c]) for c in REFUSAL_KEY if c != "units"))
+        if size > _INDEX_TEXT_BYTES:
+            scope, user = str(r["scope_value"])[:100], str(r["user_id"])[:100]
+            named.append(
+                f"{r['scope_kind']} {scope!r} of user {user!r} ({size:,} bytes of index text)"
+            )
+    return list(dict.fromkeys(named))  # a scope's refusals of other texts may share it
+
+
 async def copy_refusals(
     ch: Any, org: str, recorded: Mapping[tuple[str, str], str], threads: int, pin: ServerPin
 ) -> Copied:
@@ -1671,6 +1707,8 @@ async def copy_refusals(
     the org's lock, as that deletion's removal takes it: a copy that read the refusals
     before the deletion commits before the removal, and one after it is `Deferred` while its
     server still applies the deletion."""
+    import asyncpg
+
     out = Copied()
     set_query_tag("authority.migrate.copy")
     async with pg.dedicated() as conn, conn.transaction():
@@ -1689,13 +1727,17 @@ async def copy_refusals(
                     out.replaced += replaced
             out.skipped["memory_refusals"] += len(page) - len(rows)
             if rows:
-                status = await conn.execute(
-                    _INSERT_REFUSALS, *[[r[c] for r in rows] for c in REFUSAL_COLUMNS]
-                )
+                try:
+                    status = await conn.execute(
+                        _INSERT_REFUSALS, *[[r[c] for r in rows] for c in REFUSAL_COLUMNS]
+                    )
+                    # Within a scope and user, `kind` sorts 'anchored' before 'literal', so a
+                    # literal's mark is in its page or already in the table.
+                    await refusals.hint_unmarked(conn, rows)
+                except asyncpg.exceptions.ProgramLimitExceededError as e:
+                    named = overlong_refusals(org, rows)
+                    raise _too_long(f"org {org}", e, "a refusal's key", named, _KEPT) from None
                 out.added += int(status.split()[-1])  # "INSERT 0 <rows>"
-                # Within a scope and user, `kind` sorts 'anchored' before 'literal', so a
-                # literal's mark is in its page or already in the table.
-                await refusals.hint_unmarked(conn, rows)
                 out.refusals += len(rows)
                 out.refusal_digest += sum(digest(refusal_key(r)) for r in rows)
         await _record_pending(conn, (org, ""), recorded)

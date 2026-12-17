@@ -440,10 +440,10 @@ whose revision does not fit an `integer`, has no head under the Postgres authori
 the copy skips it and counts it. The same holds for a catalog row `pg_datasets.storable`
 refuses. Other text Postgres cannot store is kept in base64, as a commit keeps it. A
 document or catalog row whose key is longer than a Postgres index entry holds refuses the
-pass, naming its scope and the addresses that can be it, as the Postgres authority cannot
-write it either. It is not skipped: Postgres compresses an entry before it judges its size,
-so no test of the text says which rows fit, and reads under the Postgres authority look in
-Postgres for every catalog row `pg_datasets.storable` passes.
+pass, naming its scope and the rows that can be it, with the text that passes: Postgres
+compresses an entry before it judges its size, so no test of the text says which row it is.
+Such a row is not skipped, as every write of its key fails under the Postgres authority, a
+delete included, so its writer could no longer remove it.
 
 ### Refusals: an org unit, only added
 
@@ -471,7 +471,11 @@ reads (namespace, agent, session_id, actor, source_class) is stored as `'-'`, an
 counted. An org whose name Postgres cannot store cannot hold a refusal under the Postgres
 authority either, and only the org's deletion clears its refusals: the pass skips the org's
 refusals and goes on, counting the org apart from the changed ones, and `--status` lists it
-whenever a pass reads the refusals again.
+whenever a pass reads the refusals again. A refusal whose key is longer than a Postgres
+index entry holds refuses the pass, naming the org and the keys that can be it: the Postgres
+authority cannot keep it, and a skipped refusal would let through a write it refuses. Only
+the org's deletion removes a refusal, so the deployment stays on the ClickHouse authority
+while such a refusal stands.
 
 **The answer check before the switch.** `--apply` samples 10,000 random keys, plus 10% of
 the scopes copied in its window. It compares `memory.get` as Postgres serves it with the

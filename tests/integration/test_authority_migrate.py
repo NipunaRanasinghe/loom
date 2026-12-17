@@ -1609,10 +1609,60 @@ async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name
     try:
         with pytest.raises(mover.Refused, match=f"scope {org}/{ns}: index row size") as refused:
             await _pass(stores)
-        assert f"{uri[:100]!r} (4,006 bytes)" in str(refused.value)
+        size = len(org) + len(ns) + len(uri)
+        text = str(refused.value)
+        assert f"{uri[:100]!r} (its address, {size:,} bytes of index text)" in text
+        assert "DETAIL" not in text and "HINT" not in text, text
         assert not await pg.fetchval(
             "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1", org
         )
+    finally:
+        # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
+        for table in mover.FINGERPRINTED:
+            await stores.execute(
+                f"ALTER TABLE {db}.{table} DELETE WHERE org = {{org:String}} "
+                "SETTINGS mutations_sync = 2",
+                params={"org": org},
+            )
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_key_too_long_for_an_index_refuses_the_pass_by_name(
+    stores: Any, clickhouse_databases: tuple[str, str]
+) -> None:
+    """Fails when a refusal whose key is longer than a Postgres index entry holds, as a long
+    user id is twice in the key of a user's erasure's refusal, stops the pass with Postgres's
+    error alone, which names no org and no key, or when the copy keeps a refusal of the org."""
+    org = unique_org("mover-long-refusal")
+    # Random letters, which Postgres's compression of an index entry does not shorten.
+    user = "".join(random.choices(string.ascii_letters + string.digits, k=1_400))
+    refusal = {
+        "org": org,
+        "namespace": NAMESPACES[0],
+        "agent": AGENT,
+        "user_id": user,
+        "session_id": "-",
+        "scope_kind": "user_id",
+        "scope_value": user,
+        "actor": "process:memory_refusal",
+        "source_class": "derived",
+        "kind": "literal",
+        "units": 3,
+        "digest": "ab" * 32,
+    }
+    await stores.insert(
+        "loom.memory_refusals", [refusal], settings={"async_insert": 0, "wait_for_async_insert": 1}
+    )
+    db = clickhouse_databases[0]
+    try:
+        with pytest.raises(mover.Refused, match=f"org {org}: index row size") as refused:
+            await _pass(stores)
+        text = str(refused.value)
+        assert f"user_id {user[:100]!r} of user {user[:100]!r} (" in text
+        assert "only the org's deletion removes a refusal" in text
+        assert "DETAIL" not in text and "HINT" not in text, text
+        held = await pg.fetchval("SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org)
+        assert held == 0
     finally:
         # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
         for table in mover.FINGERPRINTED:
