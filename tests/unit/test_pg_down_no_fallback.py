@@ -125,6 +125,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.provenance": ("memory.provenance", _KEY),
     "memory.evidence": ("memory.evidence", _KEY),
     "memory.related": ("memory.related", _KEY),
+    "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),

@@ -2403,7 +2403,7 @@ A `high` row is never embedded (`is_embedded` in `server/memory/domain/memory_ty
 no search leg returns it. The other reads that could serve its value follow three rules:
 
 - Left out: the `anchor_first` and `recent_first` tiers, `memory.related`'s excerpts,
-  `memory.aggregate` (no group key or filter match on a `high` value), `profile.render` and
+  `memory.chain`'s excerpts and the quotes of its edge sentences, `memory.aggregate` (no group key or filter match on a `high` value), `profile.render` and
   the `memory.stack`, context pack and MCP primer built from it, `memory.ask`'s bridge hop
   and stale-fact masks, `conflicts.propose_revision`, `namespace.validate`'s checks that
   quote a value, a search's duplicate substitution (a `high` canonical is not seated in its

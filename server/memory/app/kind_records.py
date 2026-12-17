@@ -567,7 +567,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     with sequential_reads():
         heads = await kind_heads(org, namespace, [key], scope=scope, first=caller)
     if not heads:
-        raise _missing(key)
+        raise no_live_row(key)
     kinds = [h for h in heads if h.memory_type in KIND_TYPES]
     if not kinds:
         raise ValidationError(
@@ -627,7 +627,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
                 raise
     found = [h for h in permitted if h.memory_id in asked]
     if not found:  # every row was deleted or retyped since the read
-        raise _missing(key)
+        raise no_live_row(key)
     own = min(
         found,
         key=lambda h: (h.user_id != own_user, (h.agent, h.session_id) != (caller[0], caller[2])),
@@ -667,7 +667,7 @@ async def _check_note(org: str, namespace: str, note: str) -> None:
         )
 
 
-def _missing(key: str) -> HTTPException:
+def no_live_row(key: str) -> HTTPException:
     """The answer for a key with no live row the caller can read, as memory.move's: it never
     says whether the key holds a row outside the caller's read scope."""
     return HTTPException(

@@ -8059,6 +8059,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.bulk_get": 80,
     # One CH insert + N embeds; the audit-row wait runs beside the graph legs.
     "memory.bulk_set": 300,
+    # Both walks side by side, each hop one edge read (two legs of at most 1,000 rows) and
+    # one read of the reached keys' rows, at most 200 keys a walk; then the version ladder,
+    # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
+    # and sources, the seed's decision record and the pending suggestions, side by side.
+    # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
+    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
@@ -8736,6 +8744,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
     # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
     "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
+    # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
+    # keys through the `to_key` bloom index, which passes most of the namespace's granules.
+    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
+    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    "memory.chain": {"depth_4": 800},
     # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
     # measured.
     "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},

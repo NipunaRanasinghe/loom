@@ -1547,6 +1547,10 @@
               "body",
               "options"
             ],
+            "chain": [
+              "body",
+              "options"
+            ],
             "changes": [
               "body",
               "options"

@@ -12277,6 +12277,76 @@ export interface MemoryBulkSetInput {
   detect_updates?: boolean | null;
 }
 
+export interface MemoryChainInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  direction?: "why" | "impact" | "both";
+  depth?: number;
+}
+
+export interface ChainNode {
+  memory_key: string;
+  hop: number;
+  direction: "seed" | "why" | "impact";
+  rows: ChainRow[];
+}
+
+export interface ChainRow {
+  kind_state?: KindState | null;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  memory_type: string;
+  label?: string;
+  excerpt?: string;
+  written_by?: string;
+  written_at?: string | null;
+  state_by?: string;
+  state_at?: string | null;
+  assessments?: KindAssessment[];
+}
+
+export interface KindAssessment {
+  source: "experiment" | "writer";
+  memory_key?: string;
+  relation?: string;
+  outcome: "supported" | "refuted" | "open" | "none";
+  by?: string;
+  at: string; // date-time
+}
+
+export interface ChainEdge {
+  from_key: string;
+  to_key: string;
+  relation: string;
+  author?: string;
+  at: string; // date-time
+  sentence: string;
+}
+
+export interface ChainSuggestion {
+  suggestion_id: string;
+  what: "link" | "kind";
+  from_key: string;
+  to_key?: string;
+  relation?: string;
+  suggested_kind?: string;
+  said_by: string;
+  sentence: string;
+}
+
+export interface MemoryChainOutput {
+  seed: string;
+  seed_decision?: DecisionRow | null;
+  nodes: ChainNode[];
+  edges: ChainEdge[];
+  suggested?: ChainSuggestion[];
+  not_shown?: number;
+  cut?: boolean;
+}
+
 export interface MemoryChangesInput {
   org: string;
   namespace: string;
@@ -20778,6 +20848,7 @@ export type OpName =
   | "memory.brief"
   | "memory.bulk_get"
   | "memory.bulk_set"
+  | "memory.chain"
   | "memory.changes"
   | "memory.clear"
   | "memory.consolidate"
@@ -21326,6 +21397,7 @@ export interface OpMap {
   "memory.brief": { input: MemoryBriefInput; output: MemoryBriefOutput };
   "memory.bulk_get": { input: MemoryBulkGetInput; output: MemoryBulkGetOutput };
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
+  "memory.chain": { input: MemoryChainInput; output: MemoryChainOutput };
   "memory.changes": { input: MemoryChangesInput; output: MemoryChangesOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
   "memory.consolidate": { input: MemoryConsolidateInput; output: MemoryConsolidateOutput };
@@ -21874,6 +21946,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true },
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },

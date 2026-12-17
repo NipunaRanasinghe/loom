@@ -165,6 +165,24 @@ ORDER BY memory_key, identity_agent, user_id, session_id, version DESC
 LIMIT 1 BY memory_key, identity_agent, user_id, session_id
 LIMIT {{lim:UInt32}}"""
 
+# Every active or superseded record of one schema of each named writer at its key, oldest
+# first: what each wrote over time, at most `per` a writer (the newest kept). A record's
+# versions are rows of one record id, so FINAL keeps each record's last status.
+_KIND_RECORD_HISTORY = """
+SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
+  record_json, created_at
+FROM loom.memory_records FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+  AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
+  AND memory_key IN {keys:Array(String)}
+  AND (memory_key, identity_agent, user_id, session_id)
+      IN {writers:Array(Tuple(String, String, String, String))}
+ORDER BY memory_key, identity_agent, user_id, session_id, created_at DESC
+LIMIT {per:UInt32} BY memory_key, identity_agent, user_id, session_id
+LIMIT {lim:UInt32}"""
+# not a setting: the records of one writer at a key the history reads
+KIND_RECORD_HISTORY_PER_WRITER = 200
+
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
@@ -368,7 +386,7 @@ class DecisionRecord(NamedTuple):
 
 
 class KindRecord(NamedTuple):
-    """One writer's active record of a kind at a key."""
+    """One writer's record of a kind at a key."""
 
     memory_key: str
     identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
@@ -600,6 +618,42 @@ async def active_kind_records(
         )
         for r in rows
     ]
+
+
+async def kind_record_history(
+    org: str,
+    namespace: str,
+    schema: str,
+    writers: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KindRecord]:
+    """Every active or superseded record of `schema` of each of `writers`, as (memory_key,
+    agent, user_id, session_id), oldest first, the newest
+    `KIND_RECORD_HISTORY_PER_WRITER` of each; the writers bound a slice at a time. Read
+    from ClickHouse under either authority, as every record is."""
+    ch = ch or _default_client()
+    per = KIND_RECORD_HISTORY_PER_WRITER
+    params = {"org": org, "ns": namespace, "schema": schema, "per": per}
+    rows: list[dict[str, Any]] = []
+    for part in chunks(list(writers)):
+        keys = sorted({key for key, *_ in part})
+        rows += await ch.query_all(
+            _KIND_RECORD_HISTORY, params | {"keys": keys, "writers": part, "lim": per * len(part)}
+        )
+    return sorted(
+        (
+            KindRecord(
+                str(r["memory_key"]),
+                (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+                str(r["rid"]),
+                str(r["record_json"]),
+                r["created_at"],
+            )
+            for r in rows
+        ),
+        key=lambda r: r.created_at,
+    )
 
 
 async def active_decision_records(

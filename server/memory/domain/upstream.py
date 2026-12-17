@@ -75,7 +75,9 @@ class Version:
     time (`rows.version_time`); `at` its event time, set by `event_times`. `held`: a
     person holds the row (pinned, locked or verified by a human). `moved_from` names the
     source row `(memory_id, memory_key)` of a moved row's marker; `correction` is a
-    `memory.amend` correction."""
+    `memory.amend` correction. `state` is the version's kind state
+    (`record_kinds.state_value`: refuted, set_aside or ''), '' unless a read filled it
+    (`upstream_reads.version_states`)."""
 
     memory_key: str
     memory_id: str
@@ -103,6 +105,8 @@ class Version:
     moved_from: tuple[str, str] | None = None
     correction: bool = False
     held: bool = False
+    pinned: bool = False
+    state: str = ""
     at: datetime = EPOCH
 
     @property
@@ -356,6 +360,20 @@ def content_run(
             return run
         run.append(v)
     return None if cut else run
+
+
+def state_run_start(states: Sequence[Version]) -> Version | None:
+    """The first of the newest states (in version order) that hold the head's kind state
+    without a break: when, and by whom, the row was refuted or set aside. None when the
+    head holds none. A list cut short can only start the run later."""
+    if not states or not states[-1].state:
+        return None
+    start = states[-1]
+    for v in reversed(states[:-1]):
+        if v.state != start.state:
+            break
+        start = v
+    return start
 
 
 def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:

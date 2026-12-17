@@ -4645,6 +4645,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemorySetAsideOutput>, crate::CallFailure> {
         self.call("memory.set_aside", &request, options).await
     }
+    /// Call `memory.chain`.
+    pub async fn memory_chain(
+        &self,
+        request: crate::MemoryChainInput,
+    ) -> Result<crate::MemoryChainOutput, crate::Error> {
+        self.memory_chain_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.chain` with per-request options and metadata.
+    pub async fn memory_chain_with_options(
+        &self,
+        request: crate::MemoryChainInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryChainOutput>, crate::CallFailure> {
+        self.call("memory.chain", &request, options).await
+    }
     /// Call `memory.demonstrate`.
     pub async fn memory_demonstrate(
         &self,

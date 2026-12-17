@@ -28,6 +28,7 @@ KIND_ROW_MODELS: dict[str, str] = {
     "server.memory.api.models_context.ContextUseGuidance": "context.pack",
     "server.memory.api.models_lifecycle._StackEntry": "memory.stack",
     "server.identity.api.models_worklist.WorklistItem": "namespace.worklist",
+    "server.memory.api.models_chain.ChainRow": "memory.chain",
 }
 
 # The models that serve memory rows and no `kind_state`, each with why.

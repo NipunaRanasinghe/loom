@@ -256,6 +256,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent sets a row aside through loom_op; no dashboard page calls it until the "
             "Upstream changes tab offers it"
         ),
+        "memory.chain": (
+            "an agent reads a row's chain through loom_op; the dashboard reads it in a later change"
+        ),
     },
     # ---- a pull request's description, edited on the forge
     {

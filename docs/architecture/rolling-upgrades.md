@@ -8278,6 +8278,17 @@ those tables in ClickHouse as before.
      by N-1. `tests/unit/test_projection_repair_jobs.py` and
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
+424. **`memory.chain` reads the typed path through a row** (no migration, no stored
+     form): N serves `memory.chain`, which walks a row's edges up to four hops over every
+     relation and serves each shown row's kind, status, label and assessments. N-1 answers
+     it as an unknown operation; no caller in this release sends it, and a client that
+     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
+     over its four relations, so its answer is the one N-1 serves. Both read
+     `loom.operator_edges` through the sort key and the `to_key` index N-1 reads, and
+     write nothing. **Rollback**: nothing to undo; `decision.chain` is served by both
+     builds. `tests/unit/test_memory_chain_walk.py` and
+     `tests/integration/test_memory_chain.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

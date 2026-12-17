@@ -2776,6 +2776,14 @@ class MemoryOps:
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
         )
 
+    async def chain(
+        self, body: _ops.MemoryChainBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChainOutput:
+        """`memory.chain`."""
+        return cast(
+            "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:

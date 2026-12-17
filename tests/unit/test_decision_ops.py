@@ -1,5 +1,5 @@
-"""Decisions as first-class records: key derivation, field shaping, the causal walk and
-the four handlers over stubbed planes. The clickhouse-local tests of the record's
+"""Decisions as first-class records: key derivation, field shaping and the four handlers
+over stubbed planes (the chain's walk is tested in test_memory_chain_walk.py). The clickhouse-local tests of the record's
 retirement and the outcome's write are in test_decision_retirement.py."""
 
 from __future__ import annotations
@@ -106,35 +106,6 @@ def test_influenced_is_a_canonical_verb_and_influenced_by_flips() -> None:
     assert canonical_link_relation("influenced_by") == ("influenced", True)
 
 
-@pytest.mark.asyncio
-async def test_walk_chain_follows_direction_and_dedupes() -> None:
-    # a -caused-> d ; b -influenced-> d ; d -caused-> e ; e -caused-> f ; a -caused-> e
-    edges = [
-        ("a", "d", "caused"),
-        ("b", "d", "influenced"),
-        ("d", "e", "caused"),
-        ("e", "f", "caused"),
-        ("a", "e", "caused"),
-    ]
-
-    async def fetch(frontier, direction):
-        if direction == "upstream":
-            return [e for e in edges if e[1] in frontier]
-        return [e for e in edges if e[0] in frontier]
-
-    up = await svc.walk_chain("d", fetch=fetch, direction="upstream", max_hops=3)
-    assert [(n.memory_key, n.hop, n.relation) for n in up] == [
-        ("a", 1, "caused"),
-        ("b", 1, "influenced"),
-    ]
-    down = await svc.walk_chain("d", fetch=fetch, direction="downstream", max_hops=3)
-    assert [(n.memory_key, n.hop) for n in down] == [("e", 1), ("f", 2)]
-    both = await svc.walk_chain("d", fetch=fetch, direction="both", max_hops=1)
-    assert {n.memory_key for n in both} == {"a", "b", "e"}
-    capped = await svc.walk_chain("d", fetch=fetch, direction="downstream", max_hops=3, max_nodes=1)
-    assert len(capped) == 1
-
-
 class _CH:
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
@@ -174,17 +145,24 @@ class _CH:
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
             ]
-        if "FROM loom.operator_edges" in sql and "rests" in (params or {}):
-            # The chain fetch: walking upstream, a causal edge is matched on its to_key and
-            # a dependency edge on its from_key; downstream the other way round. The causal
-            # side's SELECT comes first.
+        if "FROM loom.operator_edges" in sql and "from_skip" in (params or {}):
+            # The chain fetch: the edges out of the frontier but its from_skip relations,
+            # then those into it but its to_skip ones, each of `only` when it is given.
             p = params or {}
-            upward = sql.index("to_key IN") < sql.index("from_key IN")
-            keys, rests = set(p["keys"]), set(p["rests"])
+            keys, only = set(p["keys"]), p.get("only")
+
+            def row(leg: str, a: str, b: str, r: str) -> dict[str, Any]:
+                edge = {"leg": leg, "from_key": a, "to_key": b, "relation": r, "author": ""}
+                return edge | {"created_at": datetime(2026, 1, 1), "declared_at": None}
+
+            kept = [(a, b, r) for a, b, r in self.edges if only is None or r in only]
             return [
-                {"from_key": a, "to_key": b, "relation": r}
-                for a, b, r in self.edges
-                if (a if (r in rests) == upward else b) in keys and r in {*p["causal"], *rests}
+                *(
+                    row("from", a, b, r)
+                    for a, b, r in kept
+                    if a in keys and r not in p["from_skip"]
+                ),
+                *(row("to", a, b, r) for a, b, r in kept if b in keys and r not in p["to_skip"]),
             ]
         return []
 
@@ -530,6 +508,38 @@ def test_chain_walks_a_dependency_from_the_key_that_rests_on_it(env) -> None:
 
     assert walk("upstream") == {("base", "depends_on")}
     assert walk("downstream") == {("plan", "derived_from"), ("incident", "caused")}
+
+
+def test_decision_chain_walks_only_its_four_relations(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _, h = env
+    # The fake keeps an edge only when the fetch names its relation in `only`; without it,
+    # `supersedes` and `contradicts` would reach both answers.
+    ch.edges += [
+        ("seed", "older", "supersedes"),
+        ("seed", "rival", "contradicts"),
+        ("newer", "seed", "supersedes"),
+        ("seed", "base", "depends_on"),
+    ]
+    seen: list[Any] = []
+    real = ch.query_all
+
+    async def recording(sql, params=None):
+        if "from_skip" in (params or {}):
+            seen.append(params["only"])
+        return await real(sql, params)
+
+    ch.query_all = recording
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key="seed", direction="both")
+        )
+    )
+    assert {(n.memory_key, n.direction, n.relation) for n in out.nodes} == {
+        ("base", "upstream", "depends_on")
+    }
+    assert seen and all(only == sorted(svc.CHAIN_RELATIONS) for only in seen)
 
 
 def test_outcome_revises_the_record_and_credits_the_run(env) -> None:

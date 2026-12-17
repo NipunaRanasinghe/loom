@@ -487,6 +487,30 @@ Insert many memory entries in one batched CH insert.
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
+## `memory.chain`
+
+The rows a memory rests on and the evidence about it, or the rows resting on it.
+
+`POST /v1/memory.chain` · MCP `loom_memory_chain` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The key of the row to start from. |
+| `direction` | `Literal['why', 'impact', 'both']` | `'why'` | why: what it rests on and the evidence for and against it; impact: what rests on it; both walks each; default why. |
+| `depth` | `int` | `3` | How many edges to follow from the seed, 1 to 4; default 3. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `seed` | `str` | The key sent. |
+| `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
+| `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
+| `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+
 ## `memory.changes`
 
 List the keys of a namespace that changed between two record times, how each changed and who wrote the change.

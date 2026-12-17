@@ -266,8 +266,20 @@ type CategoryEntry = wire.CategoryEntry
 // CategoryHit is a model used by Loom operations.
 type CategoryHit = wire.CategoryHit
 
+// ChainEdge is a model used by Loom operations.
+type ChainEdge = wire.ChainEdge
+
+// ChainNode is a model used by Loom operations.
+type ChainNode = wire.ChainNode
+
 // ChainNodeRow is a model used by Loom operations.
 type ChainNodeRow = wire.ChainNodeRow
+
+// ChainRow is a model used by Loom operations.
+type ChainRow = wire.ChainRow
+
+// ChainSuggestion is a model used by Loom operations.
+type ChainSuggestion = wire.ChainSuggestion
 
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
@@ -2099,6 +2111,9 @@ type KeepCallArguments = wire.KeepCallArguments
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
 
+// KindAssessment is a model used by Loom operations.
+type KindAssessment = wire.KindAssessment
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
@@ -2980,6 +2995,12 @@ type MemoryBulkSetInput = wire.MemoryBulkSetInput
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput = wire.MemoryBulkSetOutput
+
+// MemoryChainInput is the request to memory.chain.
+type MemoryChainInput = wire.MemoryChainInput
+
+// MemoryChainOutput is the response from memory.chain.
+type MemoryChainOutput = wire.MemoryChainOutput
 
 // MemoryChange is a model used by Loom operations.
 type MemoryChange = wire.MemoryChange
@@ -9987,6 +10008,20 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 	return callOperation[MemoryBulkSetOutput](s.client, ctx, "memory.bulk_set", in)
 }
 
+// Chain calls memory.chain.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Chain(ctx context.Context, memoryKey string, opts ...Option[MemoryChainInput]) (*MemoryChainOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryChainOutput](s.client, ctx, "memory.chain", in)
+}
+
 // Changes calls memory.changes.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Changes(ctx context.Context, since string, opts ...Option[MemoryChangesInput]) (*MemoryChangesOutput, error) {
@@ -13754,6 +13789,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.brief":                           {idempotent: true, readOnly: true},
 	"memory.bulk_get":                        {idempotent: true, readOnly: true},
 	"memory.bulk_set":                        {idempotent: true, readOnly: false},
+	"memory.chain":                           {idempotent: true, readOnly: true},
 	"memory.changes":                         {idempotent: true, readOnly: true},
 	"memory.clear":                           {idempotent: true, readOnly: false},
 	"memory.consolidate":                     {idempotent: false, readOnly: false},

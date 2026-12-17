@@ -58,6 +58,7 @@ _READ = {
     "memory.changes",
     "namespace.history_coverage",
     "memory.lineage",
+    "memory.chain",
     "memory.provenance",
     "memory.stack",
     "memory.aggregate",

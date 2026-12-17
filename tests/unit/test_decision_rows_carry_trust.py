@@ -58,6 +58,10 @@ NOT_DECISION_ROWS: dict[str, str] = {
     "server.memory.api.models_conflicts._ConflictCandidateMemory": (
         "a write op's echo of the rows it proposes to revise"
     ),
+    "server.memory.api.models_kinds.KindAssessment": (
+        "one assessment of a hypothesis row: the experiment's key and its outcome, whose row "
+        "is served as a node of the chain"
+    ),
     "server.memory.api.models_learnings._LearningEntry": (
         "a learning candidate not yet written as an active row: it has no edge and no review record"
     ),

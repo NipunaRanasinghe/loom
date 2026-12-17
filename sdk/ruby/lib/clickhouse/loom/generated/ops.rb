@@ -302,6 +302,7 @@ module ClickHouse
         "memory.brief" => OpSpec.new("memory.brief", "memory", "brief", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query top_k tags].freeze, %w[org namespace agent query].freeze),
         "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_keys fields known_as_of as_of stated_dates_only].freeze, %w[org namespace agent memory_keys].freeze),
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
+        "memory.chain" => OpSpec.new("memory.chain", "memory", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction depth].freeze, %w[org namespace memory_key].freeze),
         "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[org namespace since until agent user_id session_id kinds limit cursor].freeze, %w[org namespace since].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
@@ -2624,6 +2625,13 @@ module ClickHouse
         # Required: org, namespace, agent, entries.
         def bulk_set(body = nil, request_options: nil, **fields)
           call_op("memory.bulk_set", body, fields, request_options)
+        end
+
+        # `memory.chain` (viewer, read-only, experimental).
+        # The rows a memory rests on and the evidence about it, or the rows resting on it.
+        # Required: org, namespace, memory_key.
+        def chain(body = nil, request_options: nil, **fields)
+          call_op("memory.chain", body, fields, request_options)
         end
 
         # `memory.changes` (viewer, read-only, experimental).

@@ -1075,6 +1075,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
         "supports or refutes outcome sets the hypothesis's status, naming this experiment."
     ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "

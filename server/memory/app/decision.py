@@ -3,13 +3,15 @@
 Composition over new storage: a decision is a typed record (schema
 `decision`, registered on first use per namespace) plus a searchable memory
 row under the same key plus authored edges. Precedents = memory.search over
-memory_type="decision"; the chain = BFS over loom.operator_edges; the
-outcome = a record revision that also credits the deciding run's memories.
+memory_type="decision"; the chain = `chain.walk` over its four relations of
+loom.operator_edges; the outcome = a record revision that also credits the
+deciding run's memories.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -29,6 +31,7 @@ from server.core.errors import (
 )
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.resting_documents import (
     NONE_RESTING,
@@ -50,10 +53,11 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.app import chain, upstream_settle
 from server.memory.app import decisions as svc
-from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
+from server.memory.app.chain import Direction
 from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
 from server.memory.app.kind_edges import (
     edge_input,
@@ -94,6 +98,7 @@ from server.memory.store import (
     get_by_key,
     live_writer_record,
     next_version,
+    operator_edges,
     tombstone_kind_records,
 )
 from server.observability import degradations
@@ -742,45 +747,51 @@ async def _precedents_in(
     return list(rows.values()), res.embedding_model
 
 
+async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:
+    """The decision recorded at `key`, as a chain serves its seed's: None when the key
+    holds no active decision record, or when its writer lies outside the caller's read
+    scope."""
+    scope = request_scope()
+    records = {
+        k: rec
+        for k, rec in (await _decision_records(get_client(), org, namespace, [key])).items()
+        if row_in_read_scope(scope, *rec["_identity"][1:])
+    }
+    return (await _decision_rows(org, namespace, records, {})).get(key)
+
+
+async def _every_key(keys: list[str]) -> list[str]:
+    """decision.chain shows and expands every key it reaches: the op is refused to a token
+    bounded below the namespace (`read_scope.SCOPED_OPS` does not name it), so its caller
+    reads every row there."""
+    return keys
+
+
 async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:
-    ch = get_client()
-
-    async def fetch(frontier: list[str], direction: str) -> list[tuple[str, str, str]]:
-        # The frontier's column: a causal edge's downstream end is its to_key, a dependency
-        # edge's its from_key (`svc.chain_ends`). One SELECT per column, so each reads
-        # through its own index (the sort key for from_key, the bloom filter for to_key);
-        # an OR of the two would read the namespace's every edge.
-        upward = direction == "upstream"
-        causal, rests = ("to_key", "from_key") if upward else ("from_key", "to_key")
-        rows = await ch.query_all(
-            f"""
-            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-               AND {causal} IN {{keys:Array(String)}} AND relation IN {{causal:Array(String)}}
-               AND tombstoned_at IS NULL
-             LIMIT 1000)
-            UNION ALL
-            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-               AND {rests} IN {{keys:Array(String)}} AND relation IN {{rests:Array(String)}}
-               AND tombstoned_at IS NULL
-             LIMIT 1000)
-            """,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "keys": list(frontier),
-                "causal": [r for r in svc.CHAIN_RELATIONS if r not in svc.UPSTREAM_IS_TO],
-                "rests": sorted(svc.UPSTREAM_IS_TO),
-            },
-        )
-        return [(str(r["from_key"]), str(r["to_key"]), str(r["relation"])) for r in rows]
-
-    nodes = await svc.walk_chain(
-        input.memory_key, fetch=fetch, direction=input.direction, max_hops=input.max_hops
+    # Its four relations alone: `supersedes`, `contradicts` and the rest stay out of it.
+    fetch = functools.partial(
+        operator_edges.chain_edges, input.org, input.namespace, only=svc.CHAIN_RELATIONS
     )
+    directions: list[Direction] = (
+        ["why", "impact"]
+        if input.direction == "both"
+        else ["why" if input.direction == "upstream" else "impact"]
+    )
+    walks = [
+        await chain.walk(
+            input.memory_key,
+            fetch=fetch,
+            shown=_every_key,
+            direction=d,
+            depth=input.max_hops,
+            at_to=svc.UPSTREAM_IS_TO,
+            at_from=frozenset(svc.CHAIN_RELATIONS) - svc.UPSTREAM_IS_TO,
+        )
+        for d in directions
+    ]
+    hops = [h for w in walks for h in w.hops]
     records = await _decision_records(
-        ch, input.org, input.namespace, [input.memory_key, *(n.memory_key for n in nodes)]
+        get_client(), input.org, input.namespace, [input.memory_key, *(h.key for h in hops)]
     )
     rows = await _decision_rows(input.org, input.namespace, records, {})
     return DecisionChainOutput(
@@ -788,14 +799,14 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
         seed_decision=rows.get(input.memory_key),
         nodes=[
             ChainNodeRow(
-                memory_key=n.memory_key,
-                hop=n.hop,
-                relation=n.relation,
-                direction=n.direction,
-                via=n.via,
-                decision=rows.get(n.memory_key),
+                memory_key=h.key,
+                hop=h.hop,
+                relation=h.relation,
+                direction="upstream" if h.direction == "why" else "downstream",
+                via=h.via,
+                decision=rows.get(h.key),
             )
-            for n in nodes
+            for h in hops
         ],
     )
 

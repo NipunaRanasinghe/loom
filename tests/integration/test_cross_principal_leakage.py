@@ -2543,6 +2543,69 @@ def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
     assert [r["changed"] for r in own.json()["rows"]] == [True], own.text
 
 
+def test_a_chain_through_another_users_row_counts_it_and_names_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.chain from user u-b's row, which rests on user u-a's row, which rests on
+    another of u-b's: a token pinned to u-b gets its seed alone, the u-a row counted in
+    `not_shown` and neither its key nor its text, and the row past it never walked. u-a's
+    row as the seed answers as a key no one wrote. A writer of the whole namespace reads
+    all three, so the count is not vacuous."""
+    org, tag = unique_org("leak-chain"), uuid.uuid4().hex[:6]
+    ns = f"chain-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    seed, theirs, past = f"plan:{tag}", f"note:canary-{tag}", f"note:past-{tag}"
+    unknown, canary = f"note:never-{tag}", _canary()
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    for key, user, value in (
+        (seed, "u-b", "the rollout plan"),
+        (theirs, "u-a", f"{canary} what u-a keeps"),
+        (past, "u-b", "the step past it"),
+    ):
+        body = {**ident, "user_id": user, "memory_key": key, "value": value}
+        wrote = _post(control_plane_url, admin, "memory.set", body)
+        assert wrote.status_code == 200, wrote.text
+    for a, b in ((seed, theirs), (theirs, past)):
+        body = {**ident, "from_key": a, "to_key": b, "relation": "depends_on"}
+        linked = _post(control_plane_url, admin, "memory.link", body)
+        assert linked.status_code == 200, linked.text
+
+    def chain(token: str, key: str) -> httpx.Response:
+        return _post(control_plane_url, token, "memory.chain", {**ident, "memory_key": key})
+
+    whole = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="lead")
+    # Under the Postgres authority a row is read once its write is published.
+    wait_until(
+        lambda: (
+            {n["memory_key"] for n in chain(whole, seed).json()["nodes"]} == {seed, theirs, past}
+        ),
+        max_wait=15,
+        description="the whole chain to be read",
+    )
+    pinned = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        subject="u-b",
+        is_service_account=False,
+        read_scope="own_user",
+        read_user_id="u-b",
+    )
+    narrowed = chain(pinned, seed)
+    assert narrowed.status_code == 200, narrowed.text
+    answer = narrowed.json()
+    assert [n["memory_key"] for n in answer["nodes"]] == [seed]
+    assert (answer["not_shown"], answer["edges"]) == (1, [])
+    for leaked in (theirs, canary, past):
+        assert leaked not in narrowed.text
+
+    hidden, absent = chain(pinned, theirs), chain(pinned, unknown)
+    assert (hidden.status_code, absent.status_code) == (404, 404), hidden.text
+    assert hidden.json()["detail"]["code"] == "NOT_FOUND", hidden.text
+    assert _missing(hidden, theirs) == _missing(absent, unknown)
+    assert canary not in hidden.text
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""

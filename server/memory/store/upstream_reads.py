@@ -4,7 +4,9 @@
 columns the rule reads and no value: the identities holding each key from
 `loom.memory_versions`' `by_key` projection, then their versions by full sort-key prefix,
 as `past_time.ladder` does. The value of a version is read only where two hashes differ
-(`past_time.version_rows`). Under the Postgres authority `pg_head_versions` reads the
+(`past_time.version_rows`), and the kind state of a version only by `version_states`,
+for a read that asks who refuted a row or set it aside: a column over `tags` on the
+ladder would be read for every row. Under the Postgres authority `pg_head_versions` reads the
 heads the history must hold for the read to be caught up. The worklist narrows the
 upstream keys it evaluates to those whose rows changed after the first edge into them
 (`changed_upstreams`). `keys_of_ids` finds the key a row named by id is stored at: where
@@ -31,6 +33,8 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import code_change
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.delete_marks import AMEND_TRACE, MOVE_MARK, moved_from
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.record_kinds import state_sql
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.upstream import (
     NO_UNTIL,
@@ -111,6 +115,7 @@ def _version(r: dict[str, Any]) -> Version:
         moved_from=moved_from(MOVE_MARK + r["moved"]) if r["moved"] else None,
         correction=bool(r["correction"]),
         held=code_change.held(r | {"sha": sha}),
+        pinned=bool(r["pinned"]),
     )
 
 
@@ -148,6 +153,52 @@ async def ladder_versions(
         listed[key_id] = listed.get(key_id, 0) + 1
         out.setdefault(key_id[3], []).append(_version(r))
     return out, cut
+
+
+# The kind state of each kind version of `keys` inside the scope, through the same holders
+# and per-identity bound as the ladder: what `Version.state` holds.
+_VERSION_STATES_SQL = (
+    f"""
+        SELECT toString(memory_id) AS memory_id, version, {state_sql()} AS kind_state
+        FROM loom.memory_versions FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_type IN {{kinds:Array(String)}}
+          AND """
+    + _HOLDERS
+    + """
+        ORDER BY memory_key, version DESC
+        LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+        """
+)
+
+
+async def version_states(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], str]:
+    """The kind state (`record_kinds.state_value`) of each version of `keys` inside
+    `scope` that holds one, by (memory_id, version), every identity's newest
+    `LADDER_VERSIONS` kind versions read."""
+    if not keys:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(keys)),
+        "kinds": sorted(KIND_TYPES),
+        "per": LADDER_VERSIONS,
+    }
+    sql = _VERSION_STATES_SQL.replace(_SCOPE, scope_and(scope, params))
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    return {
+        (str(r["memory_id"]), int(r["version"])): str(r["kind_state"])
+        for r in rows
+        if r["kind_state"]
+    }
 
 
 async def pg_head_versions(

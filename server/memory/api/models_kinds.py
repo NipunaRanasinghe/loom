@@ -7,13 +7,15 @@ reads its kind items' tags in one statement.
 
 Its own module, imported by every model that serves it, as `models_trust` is. It also holds
 the models of the record ops (`hypothesis.record`, `requirement.record`,
-`experiment.record`) and of `memory.set_aside`, whose operations are in `ops_kinds`.
+`experiment.record`) and of `memory.set_aside`, whose operations are in `ops_kinds`, and a
+hypothesis's assessment as `memory.chain` serves it (`KindAssessment`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -111,6 +113,22 @@ class StatusSet(BaseModel):
     status_by: str = ""
     # The UTC day of that assessment, YYYY-MM-DD; '' when none.
     status_on: str = ""
+
+
+class KindAssessment(BaseModel):
+    # experiment: an experiment's evidence edge; writer: the hypothesis writer's stated
+    # status.
+    source: Literal["experiment", "writer"]
+    # The experiment's key; '' for the writer.
+    memory_key: str = ""
+    # The evidence relation: supports, validates, refutes or tests; '' for the writer.
+    relation: str = ""
+    # What it says: supported, refuted, open, or none for tests.
+    outcome: Literal["supported", "refuted", "open", "none"]
+    # The edge's author, or the record's writer.
+    by: str = ""
+    # When it was declared or stated.
+    at: datetime
 
 
 # Text a record op takes, stored stripped; whitespace alone in a needed field answers 422

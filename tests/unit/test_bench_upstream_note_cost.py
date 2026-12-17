@@ -28,13 +28,20 @@ BARE: dict[str, dict[str, Any]] = {
     "memory.health": {"staleness": {"upstream_edges": False, "upstream_flagged": 0}},
     "namespace.worklist": {"entries": []},
 }
-READ = {"statements": 2.0, "rows": 10.0, "edge_rows": 5.0, "ch_ms": 1.0, "projections": []}
+READ = {
+    "statements": 2.0,
+    "rows": 10.0,
+    "read_bytes": 800.0,
+    "edge_rows": 5.0,
+    "ch_ms": 1.0,
+    "projections": [],
+}
 # Every call goes through the patched `_call`.
 NO_HTTP: Any = None
 
 
 def _args(tmp_path: Path, **over: Any) -> argparse.Namespace:
-    values = {"org": "acme", "calls": 3, "writer_interval_ms": 100.0}
+    values = {"org": "acme", "calls": 3, "writer_interval_ms": 100.0, "scenario": "notes"}
     return argparse.Namespace(**values | {"out": str(tmp_path / "out.json")} | over)
 
 
@@ -194,3 +201,69 @@ def test_the_fixture_namespaces_are_named_from_the_edges() -> None:
     assert names(1_000_000, 0) == ["notes", "uncounted", "baseline"]
     assert names(1_000_000, 1_000_000) == ["notes", "uncounted", "baseline", "other-000"]
     assert names(1_000_000, 2_500_000)[3:] == ["other-000", "other-001", "other-002"]
+
+
+def _chain_answer(depth: int) -> dict[str, Any]:
+    nodes = [{"memory_key": unc.CHAIN_SEED, "hop": 0, "direction": "seed", "rows": []}]
+    nodes += [
+        {"memory_key": f"k{h}", "hop": h, "direction": "why", "rows": []}
+        for h in range(1, depth + 1)
+    ]
+    return {"seed": unc.CHAIN_SEED, "nodes": nodes, "edges": [], "cut": depth == 4}
+
+
+def test_a_chain_read_is_judged_by_its_depth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def chain(ms: float, reached: int | None = None) -> list[tuple[str, dict[str, Any]]]:
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        def call(http: Any, op: str, body: dict[str, Any]) -> tuple[float, str, dict[str, Any]]:
+            sent.append((op, body))
+            depth = body["depth"] if reached is None else reached
+            return ms, f"r-{len(sent)}", _chain_answer(depth)
+
+        monkeypatch.setattr(unc, "_call", call)
+        return sent
+
+    depth3, depth4 = unc.chain_reads()
+    assert (depth3.bound_ms, depth4.bound_ms) == (500, 800)
+    assert depth3.label == "memory.chain depth 3"
+
+    def judged(read: unc.Read, ms: float, reached: int | None = None) -> dict[str, Any]:
+        chain(ms, reached)
+        return unc._measure(_args(tmp_path), NO_HTTP, "alone", read, _reads_of, (unc.NOTES,))
+
+    for read, bound in ((depth3, 500), (depth4, 800)):
+        inside = judged(read, bound)
+        assert (inside["over"], inside["untreated"]) == (False, 0)
+        assert judged(read, bound + 1)["over"] is True
+        # Only notes is read, and nothing is set against a baseline.
+        assert set(inside) & set(unc.NAMESPACES) == {unc.NOTES}
+        assert "added_p99_ms" not in inside[unc.NOTES]
+    # An answer that stops short of the depth asked is untreated.
+    assert judged(depth4, 10, reached=3)["untreated"] == 3
+    sent = chain(10)
+    unc._measure(_args(tmp_path), NO_HTTP, "alone", depth4, _reads_of, (unc.NOTES,))
+    assert {(body["namespace"], body["memory_key"], body["direction"]) for _, body in sent} == {
+        (unc.NOTES, unc.CHAIN_SEED, "both")
+    }
+    assert "| alone | memory.chain depth 4 | notes |" in unc._report([judged(depth4, 10)])
+
+
+def test_the_chain_fixture_leaves_a_walk_room_for_one_key_at_hop_4() -> None:
+    links = unc.chain_links()
+    out: dict[str, list[str]] = {}
+    for a, b in links:
+        out.setdefault(a, []).append(b)
+    # The why side, walked over what each key rests on.
+    frontier, widths = [unc.CHAIN_SEED], []
+    for _ in range(4):
+        frontier = [b for a in frontier for b in out.get(a, []) if b.startswith("chain/why/")]
+        widths.append(len(frontier))
+    assert widths == [1, 1, unc.CHAIN_WIDE, unc.CHAIN_WIDE * unc.CHAIN_FAN]
+    assert 1 + 1 + unc.CHAIN_WIDE == 199  # the cap of 200 leaves one key at hop 4
+    # The impact side holds the same edges the other way: each key rests on the one before.
+    assert ("chain/impact/1", unc.CHAIN_SEED) in links
+    assert sum(b == unc.CHAIN_SEED for _, b in links) == 1
+    assert len(links) == 2 * (2 + unc.CHAIN_WIDE * (1 + unc.CHAIN_FAN))

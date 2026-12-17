@@ -183,10 +183,7 @@ def _winners(
     stated: Iterable[KindRecord],
 ) -> dict[str, Assessment | None]:
     """The assessment that sets each of the live `hypotheses` rows, by memory id."""
-    experiments: dict[str, list[tuple[str, str]]] = {}
-    for h in heads:
-        if h.memory_type == "experiment" and not planned_experiment(h.memory_type, h.tags):
-            experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
+    experiments = assessing_experiments(heads)
     # Each writer's stated status, by key and writer.
     told = {
         (r.memory_key, r.identity): a
@@ -197,14 +194,7 @@ def _winners(
     for h in hypotheses:
         row = (h.user_id, h.session_id)
         found = [
-            Assessment(
-                "experiment",
-                e.from_key,
-                e.relation,
-                EVIDENCE[e.relation] or "",
-                e.declared or end_of_second(e.written_at),
-                e.author,
-            )
+            edge_assessment(e)
             for e in edges
             if e.to_key == h.memory_key
             and any(reaches(x, row) for x in experiments.get(e.from_key, ()))
@@ -212,6 +202,29 @@ def _winners(
         writer = told.get((h.memory_key, (h.agent, h.user_id, h.session_id)))
         win[h.memory_id] = status_from([*found, writer] if writer else found)
     return win
+
+
+def assessing_experiments(heads: Iterable[KindHead]) -> dict[str, list[tuple[str, str]]]:
+    """The (user_id, session_id) of each experiment row of `heads` that assesses, by key:
+    every one that is not planned."""
+    experiments: dict[str, list[tuple[str, str]]] = {}
+    for h in heads:
+        if h.memory_type == "experiment" and not planned_experiment(h.memory_type, h.tags):
+            experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
+    return experiments
+
+
+def edge_assessment(edge: Edge) -> Assessment:
+    """What an evidence edge from an experiment says of the hypothesis it points at, as of
+    its declaration (else the end of the second it was written)."""
+    return Assessment(
+        "experiment",
+        edge.from_key,
+        edge.relation,
+        EVIDENCE[edge.relation] or "",
+        edge.declared or end_of_second(edge.written_at),
+        edge.author,
+    )
 
 
 def _status_set(row: MemoryRow, tags: list[str]) -> StatusSet:

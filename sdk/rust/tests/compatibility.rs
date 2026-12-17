@@ -1,8 +1,9 @@
 use clickhouse_loom::{
-    Client, DeleteResponse, GetResponse, GuidanceFreshnessUpstream, KindState, KindStateKind,
-    MemorySearchHit, SearchHit, SearchRequest, SearchResponse, SetAsideReason, SetRequest,
-    SetResponse, SettledNote, SettledNoteChange, UpstreamChange, UpstreamChangeChange,
-    UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
+    ChainNodeDirection, ChainSuggestionWhat, Client, DeleteResponse, GetResponse,
+    GuidanceFreshnessUpstream, KindAssessmentOutcome, KindAssessmentSource, KindState,
+    KindStateKind, MemoryChainOutput, MemorySearchHit, SearchHit, SearchRequest, SearchResponse,
+    SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange, UpstreamChange,
+    UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
 };
 use serde_json::{json, Value};
 
@@ -311,4 +312,66 @@ fn a_kind_state_reads_an_unknown_kind_and_reason_as_unknown() {
         newer.set_aside.expect("set aside").reason,
         SetAsideReason::Unknown
     );
+}
+
+// A chain as the server serves it, and a node side, assessment source or outcome, or
+// suggestion a newer server adds read as `Unknown` instead of failing the response.
+#[test]
+fn a_chain_reads_an_unknown_side_assessment_and_suggestion_as_unknown() {
+    let chain = |side: &str, source: &str, outcome: &str, what: &str| {
+        json!({
+            "seed": "hyp:ledger-latency",
+            "nodes": [{
+                "memory_key": "exp:latency-run",
+                "hop": 1,
+                "direction": side,
+                "rows": [{
+                    "memory_id": "m1",
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "memory_type": "hypothesis",
+                    "assessments": [{
+                        "source": source,
+                        "memory_key": "exp:latency-run",
+                        "relation": "refutes",
+                        "outcome": outcome,
+                        "by": "alice",
+                        "at": "2026-12-14T10:00:00Z"
+                    }]
+                }]
+            }],
+            "edges": [],
+            "suggested": [{
+                "suggestion_id": "s1",
+                "what": what,
+                "from_key": "exp:latency-run",
+                "said_by": "the assistant",
+                "sentence": "exp:latency-run is an experiment (suggested, said by the assistant)"
+            }]
+        })
+    };
+    let known: MemoryChainOutput =
+        serde_json::from_value(chain("why", "experiment", "refuted", "kind")).unwrap();
+    let node = &known.nodes[0];
+    let assessment = &node.rows[0].assessments[0];
+    assert_eq!(node.direction, ChainNodeDirection::Why);
+    assert_eq!(assessment.source, KindAssessmentSource::Experiment);
+    assert_eq!(assessment.outcome, KindAssessmentOutcome::Refuted);
+    assert_eq!(known.suggested[0].what, ChainSuggestionWhat::Kind);
+    assert_eq!(known.not_shown, 0);
+    assert!(!known.cut);
+    let newer: MemoryChainOutput = serde_json::from_value(chain(
+        "a_side_this_build_does_not_know",
+        "a_source_this_build_does_not_know",
+        "an_outcome_this_build_does_not_know",
+        "a_suggestion_this_build_does_not_know",
+    ))
+    .unwrap();
+    let node = &newer.nodes[0];
+    let assessment = &node.rows[0].assessments[0];
+    assert_eq!(node.direction, ChainNodeDirection::Unknown);
+    assert_eq!(assessment.source, KindAssessmentSource::Unknown);
+    assert_eq!(assessment.outcome, KindAssessmentOutcome::Unknown);
+    assert_eq!(newer.suggested[0].what, ChainSuggestionWhat::Unknown);
 }

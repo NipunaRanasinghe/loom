@@ -1640,6 +1640,7 @@ jobs:
           tests/integration/test_kind_op_budgets.py
           tests/integration/test_set_aside.py
           tests/integration/test_experiment_status.py
+          tests/integration/test_memory_chain.py
           tests/integration/test_redact_kind_records.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
