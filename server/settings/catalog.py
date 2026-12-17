@@ -2943,6 +2943,12 @@ class KnowledgeSettings(BaseModel):
     # truncated. ClickHouse-only reads the namespace whole.
     knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
+    # ---- knowledge corrections ----
+    # Under the Postgres authority, the most corrections one page of knowledge.corrections.list
+    # reads from its index before it applies the other filters; a page it cuts short holds
+    # fewer rows with a next_cursor. ClickHouse-only reads the namespace whole.
+    knowledge_corrections_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
     # ---- chunking ----
     # Sliding-window chunking on knowledge.add/upsert, in characters.
     # chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller

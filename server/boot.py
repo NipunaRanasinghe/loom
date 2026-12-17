@@ -501,6 +501,12 @@ def _knowledge_reports(ch: Any, unfinished: Unfinished) -> Step:
     return reports_boot.mode_step(ch, unfinished)
 
 
+def _corrections(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import corrections_boot
+
+    return corrections_boot.mode_step(ch, unfinished)
+
+
 def _copy_vector_state(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import vector_state_boot
 
@@ -542,6 +548,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
     # The knowledge reports' heads, whose ClickHouse rows stay.
     "heads_copied:knowledge_reports": _knowledge_reports,
+    # The corrections' heads, whose ClickHouse rows stay.
+    "heads_copied:corrections": _corrections,
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,

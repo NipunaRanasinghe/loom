@@ -880,11 +880,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue and the knowledge reports among them; a boot would do both under the
-   startup probe's budget. No sync state is read before that copy ends (rules 322, 370 and
-   403 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries
-   that size the sync states, the learnings queue and the knowledge reports). A boot runs a
-   step still open, as after a `--target` migrate, before it is ready, and resumes one
+   learnings queue, the knowledge reports and the corrections among them; a boot would do
+   both under the startup probe's budget. No sync state is read before that copy ends
+   (rules 322, 370, 403 and 404 of [rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
+   sync states, the learnings queue, the knowledge reports and the corrections). A boot runs
+   a step still open, as after a `--target` migrate, before it is ready, and resumes one
    stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and

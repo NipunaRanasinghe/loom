@@ -49,6 +49,7 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.app.report_refs import Inspected, RefRead
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
+from server.knowledge.store.pg_corrections import CorrectionPage
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import CURATOR_ACTOR
 from server.operations.base import Role
@@ -98,7 +99,7 @@ class _Store:
         are its own and run as SQL in test_corrections_list_sql.py."""
         self.listings.append(asked)
         rows = sorted(self.rows.values(), key=lambda r: r["correction_id"], reverse=True)
-        return [{**r, "interrupted": False} for r in rows][: asked["limit"]]
+        return CorrectionPage([{**r, "interrupted": False} for r in rows][: asked["limit"]])
 
     async def read_each(
         self, scope: dict[str, Any], refs: list[str], *, admin: bool, person: str | None
@@ -135,6 +136,11 @@ class _Store:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    return installed_store(monkeypatch)
+
+
+def installed_store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    """A `_Store` in place of the store, the leases and the reference reads."""
     s = _Store()
     for name in ("latest", "newest_attempt", "insert_version", "list_corrections"):
         monkeypatch.setattr(corrections_store, name, getattr(s, name))

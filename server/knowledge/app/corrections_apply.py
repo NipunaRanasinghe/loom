@@ -238,7 +238,9 @@ async def _store(
     """The next version of `row` with `results`, items' outcomes, stored, and with
     `lines` in place of the reports' lines when given: the plan's state and applied
     count follow them, and `decided_by` is the reviewer whose accept stores them, as a
-    cancel stores its person: the version's writer is the person its erasure finds."""
+    cancel stores its person: the version's writer is the person its erasure finds.
+    Under the Postgres authority a head another writer changed since `row` means the
+    claim expired: the accept is cut off, as a claim past its lifetime is."""
     items = plan_rules.stored_items(row["plan"])
     order = [item["item"] for item in items]
     outcomes = json.loads(row["outcomes"])
@@ -259,13 +261,11 @@ async def _store(
         "updated_at": corrections.now_ms(),
     }
     changed = record_writes.stamped(changed, caller.opener)
-    await record_writes.fenced_insert(
-        changed,
-        started_s,
-        {*changed["people"], changed["decided_by"]},
-        lease=rules.writer_lease_name(row["org"]),
-        insert=corrections_store.insert_version,
-    )
+    people = {*changed["people"], changed["decided_by"]}
+    try:
+        await corrections.write_version(changed, started_s, people, read=row)
+    except corrections.HeadMoved:
+        raise leases.ClaimExpired("another change of the correction landed first") from None
     return changed
 
 

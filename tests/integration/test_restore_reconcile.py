@@ -670,7 +670,8 @@ async def test_a_postgres_restore_is_reconciled(
     # Each Postgres step is recorded in the ledger row in the transaction it committed
     # in, which the restore below undoes with the rest.
     marked = await pg.fetchval("SELECT pg_steps FROM loom.erasure_ledger WHERE org = $1", o.org)
-    assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= set(marked)
+    steps = {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"}
+    assert {*steps, "pg_corrections.delete"} <= set(marked)
 
     await _put_back(o.org, tag)
     heads = await pg.fetchval(

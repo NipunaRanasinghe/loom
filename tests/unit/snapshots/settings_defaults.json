@@ -671,6 +671,7 @@
  "knowledge_connected_sources_max_per_namespace": 64,
  "knowledge_connected_sources_max_per_person": 8,
  "knowledge_connected_stop_timeout_s": 20.0,
+ "knowledge_corrections_scan_cap": 20000,
  "knowledge_crawl_directory_max_pages": 256,
  "knowledge_crawl_directory_max_response_bytes": 1048576,
  "knowledge_crawl_max_files": 10000,

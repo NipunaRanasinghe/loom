@@ -477,7 +477,10 @@ promotion and a report's resolution) says `single_user: true`
 3. **The claim.** Everything below runs under the correction's claim, held for at most
    120 seconds after a wait of at most 5. A claim that stays held answers 503
    `OVERLOADED`; send the same call again. The correction is read again under the claim
-   and step 2 repeats.
+   and step 2 repeats. Under the Postgres authority each version the accept stores
+   replaces the head only while it is still at the version the accept read, so an
+   accept whose claim expired while another change landed stores nothing and is cut off
+   as below.
 4. **The resume read.** For every item without an `applied` outcome, the head at the
    item's key is read with sequential consistency. A served head under exactly the
    item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
@@ -678,8 +681,8 @@ The lines are stored with the items' outcomes in the `outcomes` column, in one r
 version after the last report, with the reviewer as its `actor`; a repeat that changes
 no line stores no version. An accept that stopped
 after a resolve and before that write loses nothing: the next accept reads the report's
-own state first, so no report is resolved twice. The correction's write fence is not
-held across a report's update, which takes the report's own claim and fence. Each
+own state first, so no report is resolved twice. No correction write is in progress
+across a report's update, which writes the report as `knowledge.reports.update` does. Each
 resolve the accept made leaves the audit row of `knowledge.reports.update`.
 
 ### Retries
@@ -714,7 +717,9 @@ serves `proposed: null` and `redacted: true` for the item, and an empty
 the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
 row still serves the same text, the redaction of an older version leaves the plan, as it
 leaves a private draft of that text; a redaction made once the head holds another text,
-or the key is deleted, removes it.
+or the key is deleted, removes it. Under the Postgres authority the redaction of a
+correction the first boot copied rewrites its frozen ClickHouse versions first ([deletes
+and mutations](clickhouse.md#deletes-and-mutations)).
 
 ## Listing
 
@@ -732,6 +737,17 @@ other caller lists the ones they opened. The caller needs the writer role.
 The plan states are `awaiting_review`, `partly_applied`, `applied`, `rejected` and
 `stale`. Every filter is part of the one statement that reads the page, so a page holds
 `limit` rows while more match. `limit` is 1 to 100 and defaults to 50.
+
+Under the Postgres authority a page reads at most `knowledge_corrections_scan_cap`
+corrections (20,000 by default, live), walking one index in the list's order from the
+cursor: the caller's own corrections for a caller below admin; the corrections that wait
+(open, or with a plan `awaiting_review` or `partly_applied`) when every match waits, which
+`plan_states` among those two, `states` of `open` alone and `interrupted: true` each say;
+otherwise every correction of the namespace. The other filters keep some of the rows the
+walk read, so a page can hold fewer than `limit` rows, or none, with a `next_cursor` that
+goes on where the walk stopped: follow it until it is empty. The corrections opened on a
+`report_id` that at most the cap's corrections name are read whole, through the index of
+report ids.
 
 Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
 `plan_items`, `applied_items`, `opened_by`, `report_ids`, `attempt`, `cost_usd`,
@@ -833,10 +849,18 @@ attempt of its id base, a key range that holds at most 20 rows. A listing is one
 statement over the namespace's key range that reads no JSON column (`inputs`, `limits`,
 `stages`, `plan`, `outcomes`), ordered by `(updated_at, correction_id)` and cut at one
 row more than the page, whose presence says another page follows. The table has no
-partition and no TTL: a correction is the record of why a later revision exists. The
-table is in ClickHouse today under either storage authority, since a correction is not
-live memory; the [storage layout](storage-layout.md#the-clickhouse-tables) names the
-store it is planned for.
+partition and no TTL: a correction is the record of why a later revision exists.
+
+Under the Postgres authority a correction is one row of the Postgres table
+`loom.corrections`, its head (`server/knowledge/store/pg_corrections.py`), and every read
+of `server/knowledge/store/corrections.py` answers from there with the same arguments and
+rows ([listing](#listing) says how a page is bounded). The first boot under that authority
+copies each correction's newest ClickHouse version to its head (step
+`heads_copied:corrections`, `server/knowledge/app/corrections_boot.py`), a page at a time,
+a correction larger than a page alone; a correction holding text Postgres cannot store
+outside its words, or a version past bigint, gets no head and is logged by its key. The
+ClickHouse rows stay, frozen: no build writes them there, and the corrections' ClickHouse
+erasure steps still reach them.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write; the version a redaction stores keeps those of the
@@ -871,18 +895,29 @@ cancel landed is refused as a close of a cancelled correction is, and a close an
 cancel at once leave one final state. A claim that stays held answers
 503 `OVERLOADED` with `retry_after_s: 1`.
 
-Every correction write of one organisation runs inside one write fence,
+ClickHouse-only, every correction write of one organisation runs inside one write fence,
 `corrections.writer/<org>`, which both correction erasure steps also take. The writes of
 an organisation therefore run one at a time. A fence that stays contended answers 503
 `BACKEND_UNAVAILABLE`; resend the same call, which is safe for every op of the family.
 
+Under the Postgres authority the claim stays, a row of `loom.leases`, and a write takes no
+fence. It runs in one transaction that takes the org's corrections lock shared, reads the
+erasure ledger on its connection and writes (`record_writes.committed`): an open inserts
+the head, and every change replaces it only while it is still at the version read under
+the claim. A write whose claim expired while another change landed stores nothing and
+answers 503 `OVERLOADED` with `retry_after_s: 1`. A wait for the lock, or for a head
+another write holds, past `pg_commit_lock_timeout_ms` answers 503 with a retry.
+
 ## Erasure
 
-Inside the fence, before the insert, every write of a correction checks the erasure
+Before it stores a version, inside the fence ClickHouse-only and in the write's
+transaction under the Postgres authority, every write of a correction checks the erasure
 ledger for the namespace and every person the row names, the canceller among them. An erasure that
 reaches the row and is unfinished, or finished after the request began, refuses the call
 with 409 `ERASURE_RUNNING`, and nothing is stored. A ledger that cannot be read counts as
-an erasure.
+an erasure. Under the Postgres authority, while a user erasure is open, the spellings of
+the people the write names are read with no transaction open, as a report write reads them
+([knowledge reports](knowledge-reports.md#erasure)).
 
 - A namespace erasure deletes every version of the namespace's corrections
   (`corrections.delete`).
@@ -893,8 +928,10 @@ an erasure.
   the `reason` of a cancelled correction, which is the canceller's words. A closed
   correction's `reason` is its opener's and stays.
 
-Both steps run inside the write fence, after any write in flight, and the residue census
-counts the table in both scopes.
+ClickHouse-only, both steps run inside the write fence, after any write in flight, and the
+residue census counts the table in both scopes. Under the Postgres authority they take no
+fence: no build writes the ClickHouse table there, so the rows they reach are the frozen
+ones the first boot copied.
 
 Under the Postgres authority the step `pg_corrections.delete`
 (`server/erasure/store/steps_pg.py`) does the same to the corrections' Postgres table after
@@ -906,8 +943,7 @@ included, so such a writer waits for one bounded page. A user's pages read only 
 corrections that name the user, through the GIN index on `person_keys`: `<org>/<name>` for
 each person in `people`, the user id and `decided_by`, lower-cased, which every write of a
 row sets. The Postgres row is the newest version alone, and a stage only adds to `people`,
-so the row names everyone a correction rests on. A cleared correction keeps its version. No
-op writes the Postgres table yet, so the step finds no row there.
+so the row names everyone a correction rests on. A cleared correction keeps its version.
 
 ## Rolling upgrades
 
@@ -974,7 +1010,8 @@ $ loom corrections accept <correction_id> --namespace <ns> --sha256 <plan_sha256
 
 `list` prints one line per correction: its id, its state (`open, interrupted` for a
 stopped one), its result, the plan state with the applied and planned counts, its opener
-and the age of its last write, then the `--cursor` of the next page when there is one.
+and the age of its last write, then the `--cursor` of the next page when there is one; a
+page that holds no row but has a next page says no correction on the page matches.
 `--state` and `--plan-state` repeat, and `--report <id>` keeps the corrections opened on
 one report. `show` prints the correction with each input's kind, reference and revision
 (an input the caller cannot read prints as its kind and "not readable by you"), one line

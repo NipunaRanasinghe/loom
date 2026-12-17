@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -29,8 +30,13 @@ def record_statements(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statem
     return sent
 
 
-def _literal(value: str | int | Sequence[Any]) -> str:
-    """`value` as a SQL literal: text, a bigint, or an array of text or of bigint."""
+def _literal(value: str | int | datetime | Sequence[Any]) -> str:
+    """`value` as a SQL literal: text, a bigint, a boolean, a timestamptz, or an array of
+    text or of bigint."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, datetime):
+        return f"'{value.isoformat()}'::timestamptz"
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
@@ -40,7 +46,11 @@ def _literal(value: str | int | Sequence[Any]) -> str:
     return f"ARRAY[{', '.join(_literal(v) for v in value)}]::text[]"
 
 
-def _type(value: str | int | Sequence[Any]) -> str:
+def _type(value: str | int | datetime | Sequence[Any]) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, datetime):
+        return "timestamptz"
     if isinstance(value, int):
         return "bigint"
     if isinstance(value, str):
@@ -51,7 +61,7 @@ def _type(value: str | int | Sequence[Any]) -> str:
 async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
     """Every node of the plan Postgres runs a sent `statement` with under `plan` (a
     `plan_cache_mode`), with its actual rows and loops. Its arguments may be text, a
-    bigint, or arrays of text or of bigint."""
+    bigint, a boolean, a timestamptz, or arrays of text or of bigint."""
     sql, args = statement
     await conn.execute(f"SET plan_cache_mode = {plan}")
     await conn.execute(f"PREPARE q({', '.join(_type(a) for a in args)}) AS {sql}")

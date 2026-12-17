@@ -628,14 +628,15 @@ _REPORT_SCRUB = (
 
 
 @asynccontextmanager
-async def _report_fence(org: str, ch: _CHClient | None) -> AsyncIterator[Callable[[bool], None]]:
-    """The reports' write fence, which ClickHouse-only writers write inside. Under the
-    Postgres authority no build writes the ClickHouse table, so none is taken: its rows are
-    the ones the first boot copied, frozen, and `pg_reports.delete` erases the heads."""
+async def _writers_fence(lease: str, ch: _CHClient | None) -> AsyncIterator[Callable[[bool], None]]:
+    """The write fence `lease` of the reports or the corrections, which ClickHouse-only
+    writers write inside. Under the Postgres authority no build writes either ClickHouse
+    table, so none is taken: its rows are the ones the first boot copied, frozen, and
+    `pg_reports.delete` and `pg_corrections.delete` erase the heads."""
     if pg.enabled():
         yield lambda _: None
         return
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with lease_writes.fenced(lease, ch=ch) as uncertain:
         yield uncertain
 
 
@@ -648,7 +649,7 @@ async def delete_knowledge_reports_by_user(
     and counts in sequence: a replica behind an acknowledged report counts none."""
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
-    async with _report_fence(org, ch) as uncertain:
+    async with _writers_fence(report_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -672,7 +673,7 @@ async def delete_knowledge_reports_by_namespace(
 ) -> int:
     """Runs inside the reports' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with _report_fence(org, ch) as uncertain:
+    async with _writers_fence(report_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -711,7 +712,7 @@ async def delete_corrections_by_user(
     client = ch or _default_client()
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
-    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(correction_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             resting = await client.query_all(
@@ -750,7 +751,7 @@ async def delete_corrections_by_namespace(
 ) -> int:
     """Runs inside the corrections' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+    async with _writers_fence(correction_writer_lease_name(org), ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(

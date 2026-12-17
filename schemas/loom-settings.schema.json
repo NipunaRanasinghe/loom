@@ -3821,6 +3821,12 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
+        "knowledge_corrections_scan_cap": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole."
+        },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
           "minimum": 1,

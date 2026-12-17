@@ -215,26 +215,30 @@ def render_list(answer: Mapping[str, Any]) -> str:
     """The listing as lines: id, state, result, plan, opener and the age of the last
     write, then the cursor of the next page when there is one."""
     rows = [r for r in answer.get("items") or [] if isinstance(r, Mapping)]
+    more = answer.get("next_cursor")
     if not rows:
-        return "No correction in this namespace matches the filters."
-    cells = [
-        (
-            _line(r.get("correction_id")),
-            _state(r),
-            _line(r.get("result") or "-"),
-            _plan(r),
-            _line(r.get("opened_by") or "-"),
-            _age(r.get("updated_at")),
-        )
-        for r in rows
-    ]
-    widths = [max(len(row[column]) for row in cells) for column in range(6)]
-    lines = [
-        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
-        for row in cells
-    ]
-    if answer.get("next_cursor"):
-        lines.append(f"more: --cursor {_line(answer['next_cursor'])}")
+        # A page the server's scan cap cut short can hold no row and still go on.
+        where = "on this page" if more else "in this namespace"
+        lines = [f"No correction {where} matches the filters."]
+    else:
+        cells = [
+            (
+                _line(r.get("correction_id")),
+                _state(r),
+                _line(r.get("result") or "-"),
+                _plan(r),
+                _line(r.get("opened_by") or "-"),
+                _age(r.get("updated_at")),
+            )
+            for r in rows
+        ]
+        widths = [max(len(row[column]) for row in cells) for column in range(6)]
+        lines = [
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+            for row in cells
+        ]
+    if more:
+        lines.append(f"more: --cursor {_line(more)}")
     return "\n".join(lines)
 
 

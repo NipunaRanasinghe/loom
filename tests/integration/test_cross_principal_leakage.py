@@ -735,13 +735,19 @@ _SEED_CACHE: dict[str, _Seed] = {}
 
 async def _idle_for_an_hour(org: str, namespace: str, correction_id: str) -> None:
     """The next version of the correction, last written an hour ago: the record of a host
-    that wrote nothing since."""
-    from server.knowledge.store import corrections
+    that wrote nothing since. Under the Postgres authority it replaces the correction's
+    Postgres head."""
+    from server.core import pg
+    from server.knowledge.store import corrections, pg_corrections
 
     row = await corrections.latest(org, namespace, correction_id)
     assert row is not None, correction_id
     idle = {"version": row["version"] + 1, "updated_at": row["updated_at"] - timedelta(hours=1)}
-    await corrections.insert_version({**row, **idle})
+    if not pg.enabled():
+        await corrections.insert_version({**row, **idle})
+        return
+    async with pg.transaction() as conn:
+        assert await pg_corrections.update_at_version(conn, {**row, **idle}, row["version"])
 
 
 @pytest.fixture

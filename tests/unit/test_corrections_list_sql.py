@@ -1,6 +1,7 @@
 """The listing of corrections, run as real SQL on clickhouse-local: `interrupted` in the
 statement is the rule the domain function states, every filter narrows inside the
-statement, the latest version is the one listed, and the keyset walks the order."""
+statement, the latest version is the one listed, and the keyset walks the order. The
+Postgres list spells `interrupted` term for term as the ClickHouse one."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
+from server.knowledge.store import pg_corrections
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -49,13 +51,14 @@ def _ch() -> LocalCH:
 
 
 async def _ids(**filters: Any) -> list[str]:
-    rows = await corrections_store.list_corrections("o", "ns", limit=100, ch=_ch(), **filters)
-    return sorted(str(r["correction_id"]) for r in rows)
+    page = await corrections_store.list_corrections("o", "ns", limit=100, ch=_ch(), **filters)
+    assert page.resume is None
+    return sorted(str(r["correction_id"]) for r in page.rows)
 
 
 @pytest.mark.asyncio
 async def test_interrupted_in_the_statement_is_the_domain_rule() -> None:
-    rows = await corrections_store.list_corrections("o", "ns", limit=100, ch=_ch())
+    rows = (await corrections_store.list_corrections("o", "ns", limit=100, ch=_ch())).rows
     now = naive_utc_now()
     assert len(rows) == 7
     for row in rows:
@@ -105,7 +108,9 @@ async def test_the_keyset_walks_newest_change_first_and_serves_each_row_once() -
     seen: list[list[str]] = []
     after = None
     for _ in range(5):
-        rows = await corrections_store.list_corrections("o", "ns", limit=2, after=after, ch=ch)
+        rows = (
+            await corrections_store.list_corrections("o", "ns", limit=2, after=after, ch=ch)
+        ).rows
         if not rows:
             break
         seen.append([str(r["correction_id"]) for r in rows])
@@ -114,4 +119,16 @@ async def test_the_keyset_walks_newest_change_first_and_serves_each_row_once() -
     # A position inside a tie serves the rest of the tie, then the older rows.
     inside = (datetime.fromisoformat("2030-01-01 00:00:02.250"), "k4")
     rest = await corrections_store.list_corrections("o", "ns", limit=10, after=inside, ch=ch)
-    assert [r["correction_id"] for r in rest] == ["k3", "k2", "k1"]
+    assert [r["correction_id"] for r in rest.rows] == ["k3", "k2", "k1"]
+
+
+def test_the_postgres_list_spells_interrupted_as_the_clickhouse_one() -> None:
+    """The two stores' spellings of `domain.corrections.interrupted`, term for term: open,
+    and the last write older than the row's own bound on the store's clock."""
+    ch_terms = corrections_store.INTERRUPTED.replace("now64(3)", "NOW").replace(
+        "toIntervalSecond(max_idle_s)", "IDLE"
+    )
+    pg_terms = pg_corrections.INTERRUPTED.replace("now()", "NOW").replace(
+        "make_interval(secs => max_idle_s)", "IDLE"
+    )
+    assert ch_terms == pg_terms == "(state = 'open' AND updated_at < NOW - IDLE)"

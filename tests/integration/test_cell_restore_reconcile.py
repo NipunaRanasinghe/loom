@@ -244,9 +244,9 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
             uuid.UUID(erasure_id),
         )
         assert entry["completed_at"] is not None
-        assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= set(
-            entry["pg_steps"]
-        )
+        marked = set(entry["pg_steps"])
+        assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= marked
+        assert "pg_corrections.delete" in marked
         assert (
             await pg.fetchval("SELECT fenced_at FROM loom.idempotency_fences WHERE org=$1", org)
             > erased_fence

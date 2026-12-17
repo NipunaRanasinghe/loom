@@ -574,7 +574,8 @@ class KnowledgeCorrectionsGetOutput(BaseModel):
 class KnowledgeCorrectionsListInput(BaseModel):
     """The namespace's corrections, newest change first: all of them for an admin of the
     namespace, your own for anyone else. Each filter narrows the list, and a page holds
-    `limit` rows while more match. Pass `next_cursor` back as `cursor` for the next page."""
+    `limit` rows while more match, or fewer, with a `next_cursor`, when the read stopped at
+    its scan cap. Pass `next_cursor` back as `cursor` for the next page."""
 
     org: str
     namespace: str

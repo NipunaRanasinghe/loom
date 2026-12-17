@@ -60,10 +60,12 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     made): "redacted", "gone" when the version no longer exists, or "covered" for a
     redacted head the replay of its named version scrubs. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
-    lost): it is scrubbed in place, so its text is not served."""
+    lost): it is scrubbed in place, so its text is not served, and so is the plan item of
+    the correction that published it, which the restored copy may hold."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
     from server.memory.app.curation import redact_version
+    from server.memory.domain.delete_marks import correction_of
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
     blob = str(entry.get("redaction_reason") or "")
@@ -101,4 +103,10 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         head=(memory_id, version),
         profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
     )
+    # The scrub `redact_candidates` makes past a head check: the text goes in place here.
+    published = correction_of(target.source_trace)
+    if published is not None:
+        from server.knowledge.app import corrections
+
+        await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
     return "redacted"

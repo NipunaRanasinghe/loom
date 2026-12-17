@@ -118,6 +118,10 @@ _EXPECTED_MUTATIONS = Counter(
         # removal request the first boot copied in its frozen versions too, before its head:
         # no later version is written there to take their place. Rare, waited for.
         ("server/knowledge/store/reports.py", "knowledge_reports", "UPDATE"): 1,
+        # Under the Postgres authority a redaction of a correction the first boot copied
+        # rewrites its frozen versions too, before its head, for the same reason. Rare,
+        # waited for.
+        ("server/knowledge/store/corrections.py", "corrections", "UPDATE"): 1,
         # Expiry sweep `demote`: clears expires_at and lowers
         # confidence on the key's embedding rows in place — the same mirror
         # memory.touch performs; the memory-table side is a version row.

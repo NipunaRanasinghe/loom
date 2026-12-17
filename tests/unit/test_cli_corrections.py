@@ -279,6 +279,20 @@ def test_an_empty_listing_says_so_and_exits_0(
     assert out == "No correction in this namespace matches the filters.\n"
 
 
+def test_an_empty_page_with_a_cursor_says_the_list_goes_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A page the server's scan cap cut short can hold no row and still name the next."""
+    _wired(monkeypatch, tmp_path, _Server(next_cursor="c2"))
+    code, out, _ = _run(capsys, "list", "--interrupted")
+    assert code == 0
+    assert out.split("\n") == [
+        "No correction on this page matches the filters.",
+        "more: --cursor c2",
+        "",
+    ]
+
+
 def test_show_prints_each_input_with_its_revision_and_the_actions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
