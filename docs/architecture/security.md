@@ -702,9 +702,12 @@ memory, the membership ops before they read the namespace's directory row, and
 `collection.create` before it reads the name's rows. A registered namespace the map names
 no role on is refused before its classification is read, so a restricted one answers as
 a standard one does. A new name or a new restore target the map does not reach is refused
-with the answer to a name already in use, so none of the three can be told apart. A join
-writes a grant for the token's subject and leaves the token as it was: its map stays its
-ceiling.
+with the answer to a name already in use, before the single sign-on reservation of
+`u-<local>-<8 hex>` names is checked, so none of the three can be told apart, nor a free
+reserved name from a registered one. A token without a map but with a write claim is held
+to it the same way: `namespace.register` and `namespace.restore` take a new name only
+inside the claim, as `collection.create` does. A join writes a grant for the token's
+subject and leaves the token as it was: its map stays its ceiling.
 
 ### Presence across namespaces
 

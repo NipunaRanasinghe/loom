@@ -755,7 +755,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.guide_set`](operations/namespace.md#namespaceguide_set) | Save a new revision of the namespace's guide after you change one of its conventions: the whole text, a `note`, and `expected_revision` = the revision you read. | writer | idempotent | no | yes |
 | [`namespace.history_coverage`](operations/namespace.md#namespacehistory_coverage) | State what a read of a namespace at another time can answer for, without reading any content: from when memory history is retained, the retention window in force, whether the time is settled, and the… | viewer | read | no |  |
 | [`namespace.inventory`](operations/namespace.md#namespaceinventory) | What one namespace holds and who appears in it, with what was not counted. | viewer | read | no |  |
-| [`namespace.join`](operations/namespace.md#namespacejoin) | Self-join a namespace or ask its admins for a role, writer unless role names another. | viewer | idempotent | no | yes |
+| [`namespace.join`](operations/namespace.md#namespacejoin) | Self-join a namespace or ask its admins for a role, viewer unless role names another. | viewer | idempotent | no | yes |
 | [`namespace.leave`](operations/namespace.md#namespaceleave) | Drop the caller's grant on a namespace. | viewer | idempotent | no | yes |
 | [`namespace.list`](operations/namespace.md#namespacelist) | List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read. | org_admin | idempotent, no replay | hidden |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |

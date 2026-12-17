@@ -33,10 +33,11 @@ and `rules clear` removes them. Both name their scope: `--scope org`, or `--scop
 namespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force
 and frees the namespace's place under the server's cap on namespaces that hold rules.
 
-A never-save pattern refuses a write whose value matches it. It is matched against a
-stored value with case: `--type substring` is plain text, `--type regex` an RE2
-expression of at most 256 characters. It applies to a namespace (the default), to every
-namespace of the org (`--scope org`) or to the whole deployment (`--scope global`).
+A never-save pattern refuses a write whose value matches it, as the value is stored:
+`--type substring` is plain text matched in any case, `--type regex` an RE2 expression
+of at most 256 characters matched as written (`(?i)` ignores case). It applies to a
+namespace (the default), to every namespace of the org (`--scope org`) or to the whole
+deployment (`--scope global`).
 
 `never-save list` prints every pattern that applies to the namespace, its own, the
 org's and the deployment's, newest first: the id, the type, the scope, how many writes

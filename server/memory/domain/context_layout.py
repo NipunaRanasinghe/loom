@@ -338,7 +338,8 @@ _DEFAULT_SECTION_ORDER = [
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
 # `skills`, `other_namespaces` and `taken_up_memories` have one budget each in every
-# mode: together they are the most a pack exceeds `token_budget` by (`added_chars`).
+# mode: together, with the guides `other_namespaces` serves beside its budget, they are the
+# most a pack exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
         "skills": 200,
@@ -486,14 +487,20 @@ ADDED_SECTIONS = frozenset({"skills", "other_namespaces", "taken_up_memories"})
 
 
 def added_chars(
-    ordered: list[tuple[str, str]], names: frozenset[str], default_tokens: dict[str, int]
+    ordered: list[tuple[str, str]],
+    names: frozenset[str],
+    default_tokens: dict[str, int],
+    extra_chars: dict[str, int],
 ) -> dict[str, int]:
     """What each rendered section of `names` adds to the character budget the pack is
     trimmed to: its body, its two tags and the blank line that separates it from the
-    next part. The body counts up to the section's default budget, so a
-    `section_token_budgets` value above the default is spent from `token_budget`."""
+    next part. The body counts up to the section's default budget and what it holds past
+    its budget (`extra_chars`: the other namespaces' guides), so a `section_token_budgets`
+    value above the default is spent from `token_budget`."""
     return {
-        name: min(len(body), default_tokens[name] * 4) + 2 * len(name) + 9
+        name: min(len(body), default_tokens[name] * 4 + extra_chars.get(name, 0))
+        + 2 * len(name)
+        + 9
         for name, body in ordered
         if body and name in names
     }

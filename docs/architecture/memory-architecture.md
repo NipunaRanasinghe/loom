@@ -295,10 +295,11 @@ An embedding provider implements both methods in the `Embedder` protocol; writes
 substitute a query vector when a document batch is malformed or unavailable.
 
 **Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
-call and writes nothing. Writers that store a memory without its vector (`memory.promote` on
-an embed failure, `namespace.rollback`, `memory.copy_to`, `memory.cross_promote`, a copy
-rule's run, `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a
-zero vector. Under the Postgres authority a restore batch its request did not publish is
+call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
+way, from the texts `memory.set` embeds, and store it with its search document, so a search
+finds a copy once the call answers. Writers that store a memory without its vector
+(`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
+`namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
 queued by the delivery worker when it publishes the batch. The orphan scan of
 `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
 that stopped before its stub, once the memory is older than

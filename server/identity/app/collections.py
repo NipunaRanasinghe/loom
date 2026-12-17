@@ -302,7 +302,7 @@ async def _create_titled(input: CollectionCreateInput, caller: str) -> Collectio
     # The name the title spells; an untitled collection by it is the title's.
     plain = every[0]
     names = [n for n in every if _token_writes(org, n)]
-    if not names:  # a token scoped by ns_write lists none of them
+    if not names:  # the token's map or write claim reaches none of them
         raise AuthInsufficientError(
             f"this token writes only the namespaces it lists in {org}; give the collection "
             "one of those as its name"

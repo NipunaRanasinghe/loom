@@ -412,13 +412,15 @@ async def _search(
 def _first_match(
     patterns: list[BlacklistPattern], value: str, data: str | bytes
 ) -> BlacklistPattern | None:
-    """The first pattern that matches: a substring in `value`, a regex in `data` (the
-    value as UTF-8, which RE2 reads without copying it again per pattern)."""
+    """The first pattern that matches: a substring in `value` in any case, a regex in
+    `data` as written (the value as UTF-8, which RE2 reads without copying it again per
+    pattern; `(?i)` folds case)."""
+    folded = value.lower() if any(p.compiled is None for p in patterns) else ""
     return next(
         (
             p
             for p in patterns
-            if (p.compiled.search(data) if p.compiled is not None else p.pattern in value)
+            if (p.compiled.search(data) if p.compiled is not None else p.pattern.lower() in folded)
         ),
         None,
     )

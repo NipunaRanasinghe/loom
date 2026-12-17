@@ -327,8 +327,9 @@ class MemoryCrossPromoteInput(BaseModel):
     Crosses the namespace boundary entirely, unlike memory.promote (private →
     shared within one namespace). Caller must hold ADMIN on both source and
     target. The target row stores cross_promoted_from_memory_id +
-    cross_promoted_from_namespace for lineage. Embeddings aren't copied — the
-    target's embedding_worker regenerates them under the target's embedder.
+    cross_promoted_from_namespace for lineage. The source's vector is not copied: the
+    copy is embedded in the call under the deployment's embedder, so a search finds it
+    once the call answers.
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -377,7 +378,8 @@ class MemoryCopyToInput(BaseModel):
     can READ into any namespace they can WRITE — no ADMIN — and it is addressed
     by (namespace, memory_key), the way the dashboard holds a memory. Non-destructive:
     the source stays; the target records cross_promoted_from_* lineage and is
-    re-embedded by the target namespace's own embedding_worker.
+    embedded in the call under the deployment's embedder, so a search finds it once the
+    call answers.
     """
 
     from_org: str = Field(..., description="Org (source and target share it).")

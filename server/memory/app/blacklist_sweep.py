@@ -10,11 +10,11 @@ pattern so the ledger says what a Refuse removed, and a `memory.tombstoned` even
 row for the namespace's webhooks. A token narrowed to one user never
 reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
-Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`: `position(value,
-pattern) > 0` for a substring pattern (case-sensitive, like the in-process
-check) and `match(value, pattern)` for a regex. Both run RE2, and the write path
-compiles with `.` matching a newline as ClickHouse does, so a sweep tombstones the
-rows a write of the same value would be refused for.
+Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
+`positionCaseInsensitiveUTF8(value, pattern) > 0` for a substring pattern (in any case, like
+the in-process check) and `match(value, pattern)` for a regex, as written. Both regex
+matchers run RE2, and the write path compiles with `.` matching a newline as ClickHouse
+does, so a sweep tombstones the rows a write of the same value would be refused for.
 
 Under the Postgres authority ClickHouse may trail it. The sweep first waits until
 ClickHouse holds the memory rows committed in the pattern's scope (503
@@ -69,19 +69,21 @@ def sweep_where(pattern_type: str, scope: str, namespace: str) -> tuple[str, dic
     if pattern_type == "regex":
         parts.append("match(value, {pat:String})")
     else:
-        parts.append("position(value, {pat:String}) > 0")
+        parts.append("positionCaseInsensitiveUTF8(value, {pat:String}) > 0")
     return " AND ".join(parts), params
 
 
 def _matcher(pattern: str, pattern_type: str) -> Callable[[str], bool]:
-    """The sweep's ClickHouse predicate on a value's stored text: a substring, or the RE2
-    pattern the write path runs (`.` matching a newline, as ClickHouse's `match` has it)."""
+    """The sweep's ClickHouse predicate on a value's stored text: a substring in any case,
+    or the RE2 pattern the write path runs (`.` matching a newline, as ClickHouse's `match`
+    has it)."""
     if pattern_type == "regex":
         from server.memory.app.blacklist_guard import compile_regex
 
         compiled = compile_regex(pattern)
         return lambda text: compiled.search(text) is not None
-    return lambda text: pattern in text
+    folded = pattern.lower()
+    return lambda text: folded in text.lower()
 
 
 def sweep_error_text(e: Exception) -> str:

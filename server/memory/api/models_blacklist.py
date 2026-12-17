@@ -16,8 +16,8 @@ class BlacklistAddInput(BaseModel):
 
     org: str
     namespace: str
-    # The text to refuse, matched case-sensitively against a stored value: as a
-    # substring, or as a regex of at most 256 characters.
+    # The text to refuse in a stored value: as a substring, in any case, or as a regex of
+    # at most 256 characters, as written (`(?i)` ignores case).
     pattern: str = Field(..., min_length=1, max_length=4096)
     # `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add).
     pattern_type: PatternType = "substring"

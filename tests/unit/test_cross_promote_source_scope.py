@@ -50,10 +50,15 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def _insert(rows: list[Any], **kw: Any) -> None:
         inserted.extend(rows)
 
+    async def _documented(rows: list[Any], documents: list[Any], **kw: Any) -> bool:
+        inserted.extend(rows)
+        return True
+
     async def _noop(**kw: Any) -> None:
         return None
 
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _insert)
+    monkeypatch.setattr(memory_repo, "insert_documented_versions", _documented)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _noop)
     monkeypatch.setattr("server.observability.audit.emit", _noop)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())

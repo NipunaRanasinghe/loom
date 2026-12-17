@@ -221,7 +221,7 @@ shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 | ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below. |
 | `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                      |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the target is re-embedded by its own embedder.                                                                                                        |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once.                                                                                       |
 | `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                            |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
@@ -744,14 +744,16 @@ member's own namespace starts with the team's standing rules without asking for 
   user or under no user. A token narrowed to one user or session gets no section at all.
   When one of the section's reads fails the section is left out, the rest of the pack is
   served, and `degraded` names `other_namespaces_dropped`.
-- **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
-  namespaces served. A guide takes at most half of its namespace's share; a cut one ends
-  with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, except
-  after a session's hint note (`hint:<session>`), which is left out alone, and
-  `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
-  holds five rows of a line each beside its guide; with three namespaces that each have
-  a guide, a share holds about two. `section_token_budgets` changes the size:
+- **Its size.** The pinned rows have 400 tokens (1,600 characters) in every mode, split
+  evenly between the namespaces served. Each guide is served beside its namespace's
+  share, whole up to 2,000 characters (about 500 tokens) with its head line; a longer one
+  is cut there and ends with `(full text: namespace.guide_get namespace=<namespace>)`. So
+  the section holds at most 400 tokens with no guide, and about 1,900 with three guides
+  at their ceiling. A pinned row that does not fit in the share is not served, nor are
+  the rows after it, except after a session's hint note (`hint:<session>`), which is left
+  out alone, and `section_meta.other_namespaces.pins_cut` names the namespace. One
+  namespace's share holds five rows of a line each; with three namespaces, a share holds
+  about two. `section_token_budgets` changes the pinned rows' size, not the guides':
   `{"other_namespaces": 800}`.
 - **It costs the session's own context nothing.** The section is served on top of the
   pack's `token_budget`, so every other section is the same bytes with and without it

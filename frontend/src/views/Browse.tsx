@@ -69,7 +69,7 @@ const JOIN_ROLES: Array<{
   {
     value: "viewer",
     label: "Viewer",
-    blurb: "Read memories. Cannot write or manage. Auto-active for most namespaces.",
+    blurb: "Read memories. Cannot write or manage. Active at once on an open namespace.",
     pending: "if-required",
   },
   {
@@ -130,7 +130,6 @@ export function Browse() {
   const [adminNs, setAdminNs] = useState<MyNamespaceEntry[]>([]);
   const [query, setQuery] = useState("");
   const [joining, setJoining] = useState<string | null>(null);
-  const [requireMap, setRequireMap] = useState<Record<string, boolean>>({});
   const [joinDialog, setJoinDialog] = useState<{ ns: string; row: BrowseEntry } | null>(null);
   const [manageNs, setManageNs] = useState<string | null>(null);
   const [settingsNs, setSettingsNs] = useState<string | null>(null);
@@ -190,9 +189,6 @@ export function Browse() {
         // Excludes pending-admin requests — until approved I can't act.
         setAdminNs(mineResult.filter((r) => r.role === "admin" && r.status === "active"));
       }
-      const map: Record<string, boolean> = {};
-      for (const b of browseRows) map[b.namespace] = !!b.requires_approval;
-      setRequireMap((prev) => ({ ...prev, ...map }));
     });
   };
 
@@ -301,11 +297,6 @@ export function Browse() {
             // Counted before the code rows are dropped, as for the browse read.
             full: found.length >= BROWSE_LIMIT,
             error: null,
-          });
-          setRequireMap((prev) => {
-            const next = { ...prev };
-            for (const b of found) next[b.namespace] = !!b.requires_approval;
-            return next;
           });
         })
         .catch((e: unknown) => {
@@ -683,7 +674,9 @@ export function Browse() {
       <JoinDialog
         target={joinDialog}
         busy={joining}
-        requiresApproval={joinDialog ? !!requireMap[joinDialog.ns] : false}
+        // The resolved rule, not `requires_approval` alone: only an open namespace admits a
+        // viewer at once.
+        requiresApproval={joinDialog ? joinDialog.row.join_policy !== "open" : false}
         currentRole={joinDialog ? myRole.get(joinDialog.ns) : undefined}
         onCancel={() => setJoinDialog(null)}
         onConfirm={(role) => joinDialog && onJoin(joinDialog.ns, role)}
@@ -1065,7 +1058,8 @@ function JoinDialog({
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
   const whoami = useStore((s) => s.whoami);
-  const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
+  // A newcomer starts at viewer, as a join that names no role does; a member at the next role.
+  const defaultRole: JoinRole = currentRole === "writer" ? "admin" : currentRole === "viewer" ? "writer" : "viewer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
   useEffect(() => {

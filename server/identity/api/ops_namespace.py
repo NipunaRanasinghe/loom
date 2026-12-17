@@ -134,8 +134,8 @@ namespace_register = Operation(
     output_model=NamespaceRegisterOutput,
     handler=handle_namespace_register,
     idempotent=True,
-    # VIEWER can create a fresh namespace (auto-granted admin); updates to an
-    # existing one require an admin grant. Handler enforces fresh-vs-update.
+    # The handler checks the name: admin to update a registered namespace; a new name
+    # inside a role map's writer entries or a write claim, its caller then made admin.
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,
@@ -266,7 +266,7 @@ namespace_mark_seen = Operation(
     required_role=Role.VIEWER,
     writes=True,
     audit=False,
-    # Touching own visit row — no namespace authz required.
+    # The handler writes only the caller's own visit row, on a namespace a role map names.
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )
@@ -291,8 +291,8 @@ namespace_restore = Operation(
     output_model=NamespaceRestoreOutput,
     handler=handle_namespace_restore,
     idempotent=True,  # snapshot_id-keyed
-    # VIEWER, like namespace.register: restore into a fresh target (auto-granted
-    # admin); handler refuses an existing target unless caller is already admin.
+    # The handler checks the target as namespace.register checks the name: a new one as a
+    # new name, an existing one for its admin only.
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,

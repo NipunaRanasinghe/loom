@@ -19,7 +19,15 @@ import { Browse } from "./Browse";
 // standing and the next reader asks the server again.
 
 const browse: BrowseEntry[] = [
-  { namespace: "alpha", description: "", kind: "memory", owner_email: "", member_count: 1, created_at: "" },
+  {
+    namespace: "alpha",
+    description: "",
+    kind: "memory",
+    owner_email: "",
+    member_count: 1,
+    created_at: "",
+    join_policy: "open",
+  },
 ];
 const entry = (status: "active" | "pending"): MyNamespaceEntry => ({
   namespace: "alpha",
@@ -59,7 +67,7 @@ const row = () => screen.getByRole("button", { name: "alpha" }).closest<HTMLElem
 
 beforeEach(() => {
   invalidateShared();
-  delete browse[0].requires_approval;
+  browse[0].join_policy = "open";
   vi.mocked(toast).mockClear();
   cancelNamespaceRequest.mockClear();
   listMine.mockReset();
@@ -288,6 +296,33 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 });
 
+describe("Namespaces in your org: the join dialog follows the namespace's rule", () => {
+  it("starts a newcomer at viewer, which an open namespace grants at once", async () => {
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    expect(screen.getByRole("radio", { name: "Viewer" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    await waitFor(() => expect(joinNamespace).toHaveBeenCalledWith("acme", "alpha", { role: "viewer" }));
+  });
+
+  it("asks for approval of a viewer join where the rule is approval, whatever requires_approval says", async () => {
+    browse[0].join_policy = "approval";
+    browse[0].requires_approval = false;
+    try {
+      listMine.mockResolvedValue([]);
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      expect(screen.getByRole("button", { name: "Request viewer" })).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toHaveTextContent("This namespace requires admin approval for every join");
+    } finally {
+      delete browse[0].requires_approval;
+    }
+  });
+});
+
 describe("Namespaces in your org: a token's claim and a request are no grant", () => {
   it.each([
     [false, "Join as viewer"],
@@ -295,7 +330,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   ])(
     "tells a caller whose access is the token's claim alone that a grant caps it (approval: %s)",
     async (requires, viewerButton) => {
-      browse[0].requires_approval = requires;
+      browse[0].join_policy = requires ? "approval" : "open";
       // `namespace.list_mine` lists a `jwt` row only where the token's claim names the namespace.
       useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
       listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
@@ -488,7 +523,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   ])(
     "tells %s asking for viewer where every join needs approval whether the request gives access",
     async (_, at, told) => {
-      browse[0].requires_approval = true;
+      browse[0].join_policy = "approval";
       useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...at.whoami } });
       listMine.mockResolvedValue(at.rows.map((r) => ({ ...entry("active"), ...r }) as MyNamespaceEntry));
       const user = userEvent.setup();
@@ -604,7 +639,7 @@ describe("Browse: delegated token directory actions", () => {
 
   it.each([false, true])("does not offer a delegated token a join (approval: %s)", async (approval) => {
     delegated();
-    browse[0].requires_approval = approval;
+    browse[0].join_policy = approval ? "approval" : "open";
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
     render(<Browse />);

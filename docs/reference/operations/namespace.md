@@ -285,7 +285,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-join a namespace or ask its admins for a role, writer unless role names another.
+Self-join a namespace or ask its admins for a role, viewer unless role names another.
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -293,7 +293,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'viewer'` | Role to self-grant or ask for, viewer by default. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |

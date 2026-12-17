@@ -42,9 +42,9 @@ CLASSIFIED: dict[str, str] = {
     "memory/app/apply.py": CHANGES_NO_SEARCHABLE_ROW,  # tags and confidence of a stored key
     "memory/app/bulk_set.py": WRITES_THE_VECTOR,
     "memory/app/consolidate.py": WRITES_THE_VECTOR,
-    # memory.copy_to, memory.cross_promote and a copy rule's run: the copy is embedded
-    # by the target's embedder, after the call.
-    "memory/app/copy_ops.py": QUEUES_A_STUB,
+    # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
+    # queues a stub for the proposal it stores.
+    "memory/app/copy_ops.py": WRITES_THE_VECTOR,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
@@ -113,10 +113,10 @@ def _calls(path: Path) -> set[str]:
 
 @pytest.mark.parametrize(
     "module",
+    # copy_ops for a copy rule's run, whose proposal the worker embeds.
     ["memory/app/copy_ops.py", "memory/app/snapshot_rows.py"],
 )
 def test_a_module_that_leaves_the_vector_to_the_worker_queues_it(module: str) -> None:
-    assert CLASSIFIED[module] == QUEUES_A_STUB
     assert "queue_written" in _calls(SERVER / module), (
         f"{module} stores searchable rows with no vector and queues none of them"
     )

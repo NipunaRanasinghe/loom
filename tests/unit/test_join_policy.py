@@ -98,6 +98,50 @@ async def test_open_code_namespace_joins_at_once_as_viewer(monkeypatch: pytest.M
     )
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        directory_row(kind="memory", visibility="public", join_policy="inherit"),
+        directory_row(kind="memory", join_policy="open"),
+        directory_row(),
+    ],
+    ids=["public-memory", "open-memory", "open-repository"],
+)
+@pytest.mark.asyncio
+async def test_a_join_that_names_no_role_lands_at_viewer_on_an_open_namespace(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]
+) -> None:
+    """Fails when a join that names no role asks for writer: on an open memory namespace it
+    files a request and leaves the caller out, and on an open repository the writer
+    ceiling refuses it."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch = wire_join(monkeypatch, row)
+    out = await ns.handle_namespace_join(NamespaceJoinInput(org="clickhouse", namespace="team"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        True,
+        "active",
+        "viewer",
+        None,
+    )
+    assert [(r["role"], r["status"]) for r in ch.inserted] == [("viewer", "active")]
+
+
+@pytest.mark.asyncio
+async def test_a_join_that_names_no_role_asks_for_viewer_on_an_approval_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A join that names no role asks for the least role; more is asked for by name."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy="approval"))
+    out = await ns.handle_namespace_join(NamespaceJoinInput(org="clickhouse", namespace="team"))
+    assert (out.status, out.requested_role) == ("pending", "viewer")
+    assert [(r["role"], r["status"]) for r in ch.inserted] == [("viewer", "pending")]
+
+
 @pytest.mark.asyncio
 async def test_writer_join_on_a_code_namespace_hits_the_ceiling(
     monkeypatch: pytest.MonkeyPatch,
@@ -1296,6 +1340,6 @@ def test_the_join_help_row_is_one_whole_sentence() -> None:
 
     purpose = mcp_op._purpose(OPERATIONS_BY_NAME["namespace.join"])
     assert purpose == (
-        "Self-join a namespace or ask its admins for a role, writer unless role names another."
+        "Self-join a namespace or ask its admins for a role, viewer unless role names another."
     )
     assert TOOL_DESCRIPTIONS["namespace.join"].startswith(purpose + " ")

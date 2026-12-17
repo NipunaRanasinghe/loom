@@ -373,7 +373,12 @@ def test_the_home_sections_are_byte_equal_with_and_without_a_taken_up_namespace(
     tagged = _tagged(with_section)
     added = with_section.section_meta["other_namespaces"]["added_chars"]
     assert added == len(tagged) + 2
-    assert 1400 < len(with_section.sections["other_namespaces"]) <= 1600
+    # The guide, cut at its ceiling, beside the pins' 1,600 characters.
+    body = with_section.sections["other_namespaces"]
+    guide_item = body.split("\n- [memory:")[0]
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
+    assert body.count("\n- [memory:team/rule/") == 5
+    assert len(body) <= 1600 + len(guide_item) + 1
     # The section leads the pack whole, and what follows it is the pack without it.
     assert with_section.rendered.startswith(f"{DATA_NOTE}\n\n{tagged}\n\n")
     assert with_section.rendered.replace(f"{tagged}\n\n", "", 1) == without.rendered
@@ -398,7 +403,10 @@ def test_a_section_budget_above_the_default_adds_no_more_than_the_default(world:
     )
     out = world.pack(token_budget=1200, section_token_budgets={"other_namespaces": 4000})
     assert len(out.sections["other_namespaces"]) > 8000
-    default_chars = 400 * 4
+    # The default budget, and the guide served beside it with its newline.
+    guide_item = out.sections["other_namespaces"].split("\n- [memory:")[0]
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
+    default_chars = 400 * 4 + len(guide_item) + 1
     added = out.section_meta["other_namespaces"]["added_chars"]
     assert added == default_chars + len("<other_namespaces>\n\n</other_namespaces>\n\n")
     # The cut drops trailing whitespace before its mark, so the length is the budget's
@@ -463,7 +471,7 @@ def test_a_namespace_with_no_guide_and_no_pin_takes_no_share(world: _World) -> N
     assert out.section_meta["other_namespaces"]["namespaces"] == ["team"]
     assert "team-empty" not in out.rendered
     guide_item = out.sections["other_namespaces"].split("\n- [memory:")[0]
-    assert 700 < len(guide_item) <= 800
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
 
 
 def test_a_namespace_with_nothing_to_serve_takes_none_of_the_three_places(
@@ -562,9 +570,9 @@ def test_a_namespace_whose_pins_were_cut_is_named_in_section_meta(world: _World)
     assert meta["namespaces"] == ["team-a", "team-b"] and meta["pins_cut"] == []
 
 
-def test_the_guide_takes_at_most_half_a_namespace_share(world: _World) -> None:
-    """Fails when a long guide leaves no room for a pin, or the cut guide lacks its
-    pointer."""
+def test_a_guide_past_its_ceiling_is_cut_with_its_pointer_beside_the_pins(world: _World) -> None:
+    """Fails when a long guide leaves no room for a pin, is cut past its ceiling, or the
+    cut guide lacks its pointer."""
     world.take_up(
         "team",
         guide="A long guide line.\n" * 500,
@@ -573,10 +581,68 @@ def test_the_guide_takes_at_most_half_a_namespace_share(world: _World) -> None:
     out = world.pack()
     body = out.sections["other_namespaces"]
     guide_item, _, pins = body.partition("\n- [memory:")
-    assert len(guide_item) <= 800
+    assert len(guide_item) <= GUIDE_CHARS
     assert guide_item.endswith("\n  (full text: namespace.guide_get namespace=team)")
     assert "A pinned rule that must still be served." in pins
     assert out.section_meta["other_namespaces"]["truncated"] is False
+
+
+# The most of one namespace's guide the section serves, its head line included.
+GUIDE_CHARS = 2000
+
+
+def _team_guide(sections: int) -> str:
+    """A guide of `sections` parts, the last one its gotchas, as teams write them."""
+    parts = [
+        f"## Part {n}\nKeys are area/topic; pin what every session needs. " * 3
+        for n in range(sections)
+    ]
+    return "\n".join([*parts, "## Gotchas\nNever write to prod-shared from a sandbox."])
+
+
+def test_a_guide_under_its_ceiling_is_served_whole(world: _World) -> None:
+    """Fails when a guide that fits its ceiling is cut, here at about 800 characters, half
+    of its namespace's share, which loses its last part and adds the guide_get pointer."""
+    guide = _team_guide(8)
+    assert 1200 < len(guide) < GUIDE_CHARS - 100
+    world.take_up("team", guide=guide, rows=[_row("team", "rule", "A team rule.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    guide_item, _, pins = body.partition("\n- [memory:")
+    assert guide_item.endswith("Never write to prod-shared from a sandbox.")
+    assert "namespace.guide_get" not in body
+    assert "A team rule." in pins
+    assert out.section_meta["other_namespaces"]["truncated"] is False
+
+
+def test_three_guides_under_their_ceiling_are_each_served_whole(world: _World) -> None:
+    """Fails when three guides share one namespace's budget, which cuts each to about 260
+    characters."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(name, guide=_team_guide(8), rows=[_row(name, "rule", f"Rule of {name}.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert body.count("Never write to prod-shared from a sandbox.") == 3
+    assert "namespace.guide_get" not in body
+    assert all(f"Rule of {name}." in body for name in ("team-a", "team-b", "team-c"))
+    meta = out.section_meta["other_namespaces"]
+    assert meta["truncated"] is False and meta["pins_cut"] == []
+    # On top of `token_budget` whole: the pins' 1,600 characters and the three guides.
+    assert meta["added_chars"] == len(_tagged(out)) + 2
+    assert len(body) <= 1600 + 3 * (GUIDE_CHARS + 1)
+
+
+def test_a_section_with_no_guide_stays_within_its_budget(world: _World) -> None:
+    """Fails when a section that serves no guide grows past its 400 tokens or adds more
+    than them to the pack."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(
+            name, rows=[_row(name, f"rule/{n}", f"Rule {n} of {name}. " * 10) for n in range(5)]
+        )
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert 1400 < len(body) <= 1600
+    assert out.section_meta["other_namespaces"]["added_chars"] == len(_tagged(out)) + 2
 
 
 def test_the_section_is_absent_with_nothing_taken_up_or_a_narrowed_request(

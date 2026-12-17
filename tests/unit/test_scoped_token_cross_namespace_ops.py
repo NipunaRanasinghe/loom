@@ -12,8 +12,10 @@ on a namespace its map reaches, at the role the op needs.
 The gate has no namespace to check for them, so it admits such a token on its best role in
 its own org. A namespace the map does not reach is refused as it is for any caller without
 the role there, 403 `AUTH_INSUFFICIENT`, with nothing written, in words that do not tell a
-restricted namespace from a standard or a free one; a token of another org is refused too. Every call goes through the HTTP route, so the gate is the one the server
-runs."""
+restricted namespace from a standard or a free one, nor a free single sign-on name from a
+registered one; a token of another org is refused too. A token with no map but a write
+claim (`ns_write`) registers or restores into a new name only inside that claim. Every
+call goes through the HTTP route, so the gate is the one the server runs."""
 
 from __future__ import annotations
 
@@ -132,7 +134,7 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def _by_id(memory_id: str, *, namespace: str, **_: Any) -> MemoryRow | None:
         return _memory(namespace) if memory_id == _MID else None
 
-    async def _insert(rows: list[dict[str, Any]], **_: Any) -> None:
+    async def _insert(rows: list[dict[str, Any]], documents: Any = (), **_: Any) -> None:
         written.extend(rows)
 
     async def _none(*_: Any, **__: Any) -> None:
@@ -141,8 +143,8 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(memory_repo, "get_by_key", _by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _insert)
+    monkeypatch.setattr(memory_repo, "insert_documented_versions", _insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _none)
-    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", _none)
     monkeypatch.setattr("server.observability.audit.emit", _none)
     return written
 
@@ -347,12 +349,22 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
     http: TestClient, directory: _Directory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not viewer, not writer outside the write claim, and not for a delegated token, whose
-    creator holds no grant on a name nobody registered."""
+    creator holds no grant on a name nobody registered. The creator's account is active and
+    holds admin elsewhere in the org, so the gate admits the delegated token and the
+    handler's check is the one that refuses it, with the in-use answer."""
 
     async def _no_grant(*_: Any, **__: Any) -> None:
         return None
 
+    async def _active(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def _admin_elsewhere(*_: Any, **__: Any) -> Role:
+        return Role.ADMIN
+
     monkeypatch.setattr(authz, "_creator_grant", _no_grant)
+    monkeypatch.setattr("server.auth.delegation.creator_account_active", _active)
+    monkeypatch.setattr("server.auth.delegation.creator_best_grant", _admin_elsewhere)
     for token in (
         _token({**MAP, "fresh": "viewer"}),
         _token({**MAP, "fresh": "writer"}, writes=["a"]),
@@ -364,7 +376,68 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
         ):
             r = _post(http, op, body, token)
             assert _refused(r), r.text
+            assert r.json()["detail"]["message"].startswith(_NOT_ADMIN.format(ns="fresh")), r.text
     assert directory.written == []
+
+
+# `registration.not_admin_error`'s words: the answer to a name in use.
+_NOT_ADMIN = f"{SUBJECT!r} is not an admin of {ORG}/{{ns}}; cannot update an existing namespace"
+
+
+def test_a_free_and_a_registered_single_sign_on_name_are_refused_alike(
+    http: TestClient, directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reservation of single sign-on names is checked before the map: a free
+    `u-<local>-<8 hex>` name would answer 400 and a registered one 403, which tells a
+    scoped token whether a person's namespace exists."""
+    monkeypatch.setattr(settings, "oidc_jit_provision", True)
+    registered, free = "u-lee-0123abcd", "u-kim-89abcdef"
+    directory.rows[registered] = _registered(registered)
+    words = set()
+    for namespace in (registered, free):
+        for op, body in (
+            ("namespace.register", _register(namespace)),
+            ("namespace.restore", _restore(namespace)),
+        ):
+            r = _post(http, op, body)
+            assert _refused(r), r.text
+            words.add((op, _refusal_words(r, namespace)))
+    assert len(words) == 2, words
+    assert directory.written == []
+
+
+def _flat(writes: list[str]) -> str:
+    """A token with no role map: writer on `a` and `fresh`, writing only `writes`."""
+    return mint_token(
+        subject=SUBJECT,
+        org=ORG,
+        namespaces=["a", "fresh"],
+        roles=["writer"],
+        write_namespaces=writes,
+        ttl_seconds=300,
+        is_service_account=False,
+    )
+
+
+def test_a_token_with_a_write_claim_takes_a_new_name_only_inside_it(
+    http: TestClient, directory: _Directory
+) -> None:
+    """Fails when `namespace.register` or `namespace.restore` creates a name outside the
+    token's write claim, which `collection.create` refuses."""
+    for op, body in (
+        ("namespace.register", _register("fresh")),
+        ("namespace.restore", _restore("fresh")),
+    ):
+        r = _post(http, op, body, _flat(["a"]))
+        assert _refused(r), r.text
+        assert r.json()["detail"]["message"].startswith(_NOT_ADMIN.format(ns="fresh")), r.text
+    assert directory.written == []
+    r = _post(http, "namespace.register", _register("fresh"), _flat(["a", "fresh"]))
+    assert r.status_code == 200, r.text
+    assert directory.names() == [
+        ("loom.namespaces", "fresh"),
+        ("loom.namespace_grants", "fresh"),
+    ]
 
 
 def test_the_owner_completes_a_first_writes_namespace_only_with_a_token_that_writes_it(

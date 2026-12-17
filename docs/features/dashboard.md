@@ -114,7 +114,10 @@ The account menu names the organization. Every page has a shareable URL.
 Open **Namespaces in your org**
 (`/spaces`, the namespaces you manage and the org's public namespaces to join, with each one's
 [guide](namespaces-and-sharing.md#a-namespaces-guide) summary, and the guide itself for
-a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
+a namespace you belong to) from the namespace picker. A row's **Join** asks which role to
+join at: viewer, picked when you hold no role there, is granted at once where the
+namespace's rule resolves to `open`; a writer or admin request, and any request where the
+rule is `approval`, waits for an admin. Open **Graph** (`/graph`) from
 an entity to see its connections; the Inspector's Identity section shows which stored
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).

@@ -1507,9 +1507,9 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
 
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
-# Each join names its role: namespace.join asks for writer unless told, which a repository
-# refuses. The dashboard offers neither beside a waiting request; namespace.join still takes
-# the join then.
+# Each join names its role, so the remedy reads the same whatever namespace.join's default.
+# The dashboard offers neither beside a waiting request; namespace.join still takes the join
+# then.
 _JOIN_READER = (
     "join it with namespace.join and role viewer, or from the dashboard's Repositories page "
     "while no request waits on it"
