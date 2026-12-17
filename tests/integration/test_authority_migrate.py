@@ -1052,16 +1052,6 @@ async def _person(org: str, ns: str, uri: str, column: str) -> Any:
     )
 
 
-async def _protected_by(org: str, ns: str, uri: str) -> str | None:
-    return await pg.fetchval(
-        "SELECT row->>'protected_by' FROM loom.knowledge_heads WHERE org = $1 AND "
-        "namespace = $2 AND source_uri = $3",
-        org,
-        ns,
-        uri,
-    )
-
-
 @pytest.mark.asyncio
 async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the_copy(
     stores: Any,
@@ -1080,7 +1070,7 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     await _write_knowledge(org, (ns,))
     await _name_on_head(stores, org, ns, DOCS[2], f"human:{user}")
     await _pass(stores)
-    assert await _protected_by(org, ns, DOCS[2]) == f"human:{user}"
+    assert await _person(org, ns, DOCS[2], "protected_by") == f"human:{user}"
     # The census finds the head through the name alone: the user wrote nothing.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
     before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
@@ -1094,16 +1084,16 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     # out of the copy, counting the head.
     assert await steps_living_documents.scrub_document_people(org, spellings, ch=stores)
     assert await saga_steps.forget_copy_by_user(org, user) == 1
-    assert await _protected_by(org, ns, DOCS[2]) is None
+    assert await _person(org, ns, DOCS[2], "protected_by") is None
     counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
     assert counted["copy:loom.knowledge_heads"] == 0
     # The next pass copies the namespace again, without the name.
     await _pass(stores)
-    assert await _protected_by(org, ns, DOCS[2]) == ERASED
+    assert await _person(org, ns, DOCS[2], "protected_by") == ERASED
     # A name changed in place with no new version is a change the next pass copies.
     await _name_on_head(stores, org, ns, DOCS[2], "human:another")
     await _pass(stores)
-    assert await _protected_by(org, ns, DOCS[2]) == "human:another"
+    assert await _person(org, ns, DOCS[2], "protected_by") == "human:another"
 
 
 @pytest.mark.asyncio
