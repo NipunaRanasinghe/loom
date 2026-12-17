@@ -561,8 +561,9 @@ class MemorySetInput(_Identity):
     dry_run: bool = False
     # Write the fact as a PROPOSAL (`status='proposed'`): not
     # served by default, served to a read that passes `include_proposed`, and
-    # live only once a human administrator who is not its proposer accepts it
-    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # live only once a human administrator accepts it
+    # (`memory.proposal_decide`): its proposer only on their own call, where the
+    # namespace's `review_policy` is `off`. `memory.proposals` lists it with the graded
     # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
     # it once its failed graded runs reach `reject_after_fails` (0 = never),
     # and no policy accepts it. A proposal never retires, supersedes or

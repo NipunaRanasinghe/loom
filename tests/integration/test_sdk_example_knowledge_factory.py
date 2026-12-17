@@ -203,8 +203,8 @@ async def test_the_example_passes_against_a_live_server(
     refused = ("curator_accept_refused", "reporter_accept_refused")
     assert all(passed[name] for name in (*refused, "curator_proposal_decide_refused"))
     assert passed["published_definition_unchanged_by_the_review_checks"]
-    # A proposal's own writer does not accept it.
-    assert passed["reviewer_cannot_accept_its_own_proposal"]
+    # A proposal's own writer accepts it only as their own acceptance.
+    assert passed["reviewer_accepts_its_own_proposal_only_as_its_own"]
     # An accept names the plan its reviewer read: a rejected plan and the hash of an
     # earlier plan are refused.
     assert passed["accept_of_the_rejected_plan_refused"]
@@ -935,25 +935,28 @@ async def test_harm_and_a_fail_grade_on_the_key_leave_the_governed_hit_first(
     assert example.governed_definition(found) == amended
 
 
-async def test_the_acceptance_the_proposer_is_refused_is_decided_for_another_administrator(
+async def test_the_proposers_acceptance_is_marked_and_a_second_persons_is_not(
     first: Setup,
 ) -> None:
-    """The example's check reads no reason text. The same acceptance, naming the same
-    hash, decides nothing for the proposer and is decided for a second person."""
-    key = "note/another-proposal"
-    note = {"note": "A note its reviewer proposed."}
-    wrote = await first.call("reviewer", "memory.set", memory_key=key, value=note, proposed=True)
-    accept = {"memory_keys": [key], "decision": "accept"}
-    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+    """The example's check reads no reason text. In the team namespace, whose review rule
+    is off, the proposer's acceptance naming the hash its write answered is decided and
+    marked `self_accepted`; a second person's acceptance of another of its proposals is
+    decided unmarked."""
 
-    own = await first.call("reviewer", "memory.proposal_decide", **accept)
-    kept = [(found["decided"], found["status"]) for found in own["results"]]
-    assert (own["decided"], kept) == (0, [(False, "proposed")])
+    async def accepted(who: str, key: str) -> list[tuple[bool, str, bool]]:
+        note = {"note": f"A note its reviewer proposed: {key}."}
+        wrote = await first.call(
+            "reviewer", "memory.set", memory_key=key, value=note, proposed=True
+        )
+        accept = {"memory_keys": [key], "decision": "accept"}
+        accept["approved_sha256"] = {key: wrote["content_sha256"]}
+        got = await first.call(who, "memory.proposal_decide", **accept)
+        assert got["decided"] == 1, got
+        return [(f["decided"], f["status"], f["self_accepted"]) for f in got["results"]]
 
+    assert await accepted("reviewer", "note/another-proposal") == [(True, "active", True)]
     first.keys["second"] = token(first.org, "kf-second-reviewer", [TEAM], "admin", human=True)
-    other = await first.call("second", "memory.proposal_decide", **accept)
-    decided = [(found["decided"], found["status"]) for found in other["results"]]
-    assert (other["decided"], decided) == (1, [(True, "active")])
+    assert await accepted("second", "note/a-third-proposal") == [(True, "active", False)]
 
 
 async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Setup) -> None:

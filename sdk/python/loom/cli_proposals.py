@@ -109,7 +109,8 @@ were not found in the cited revision, or that they were not checked and why. `--
 prints the operation's answer. The server refuses a decision from a caller who is not an
 administrator of the namespace, except in a namespace that is the caller's own
 (namespace.get `own`), where a writer keeps, drops or reopens the session memories it
-wrote; an acceptance by an administrator needs a signed-in person other than the proposer.
+wrote; an acceptance by an administrator needs a signed-in person, other than the proposer
+where the namespace requires independent review.
 
 After its output, `list`, `show`, a decision and `review-policy` print on standard error
 the fields the server did not apply and the parts of an answer that could not be read.

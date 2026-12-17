@@ -429,3 +429,31 @@ def decides_as_single_user(base_url: str) -> bool:
         and reachable_only_locally()
         and is_loopback_host(urlsplit(base_url).hostname or "")
     )
+
+
+def require_independent_review(client: Any, org: str, namespace: str) -> None:
+    """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
+    it on a server that requires sign-in; a server without sign-in, as CI's main pass
+    runs, refuses the turn-on itself. A namespace with no record gets one that holds the
+    rule and nothing else, so no grant is made. `client` is the sync `ch_client`."""
+    params = {"org": org, "ns": namespace}
+    where = "WHERE org = {org:String} AND namespace = {ns:String}"
+    [(registered,)] = client.query(
+        f"SELECT count() FROM loom.namespaces FINAL {where}", parameters=params
+    ).result_rows
+    if registered:
+        client.command(
+            "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+            f"updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL {where}",
+            parameters=params,
+        )
+    else:
+        client.command(
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, review_policy) "
+            "VALUES ({org:String}, {ns:String}, '', 'independent')",
+            parameters=params,
+        )
+    stored = client.query(
+        f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
+    ).result_rows
+    assert stored == [("independent",)], stored

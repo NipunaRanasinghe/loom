@@ -998,7 +998,8 @@ class ScriptedLoom:
             if not key.startswith(body["namespace"] + "|") or name not in body["memory_keys"]:
                 continue
             # A decision names the hash of the text its reviewer read, and the reviewer
-            # who accepts is not the proposer. A key it does not decide keeps its status.
+            # who accepts is not the proposer: the team namespace here requires
+            # independent review. A key it does not decide keeps its status.
             named = body.get("approved_sha256", {}).get(name) == row["content_sha256"]
             own = row["actor"] == actor(who) and "a proposer accepts" not in self.wrong
             decided = row["status"] == "proposed" and named and not (accept and own)

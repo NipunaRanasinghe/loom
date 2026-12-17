@@ -23,7 +23,11 @@ import pytest
 
 from server.auth.jwt import mint_token
 from tests.integration._eventually import wait_until
-from tests.integration._resources import decided_nothing_for_a_writer, unique_org
+from tests.integration._resources import (
+    decided_nothing_for_a_writer,
+    require_independent_review,
+    unique_org,
+)
 
 NS = "finance"
 SUITE = "finance"
@@ -304,10 +308,10 @@ def test_turning_required_on_outdates_recorded_results(queue: _Queue) -> None:
 
 
 def test_a_service_account_and_the_proposer_cannot_accept_with_satisfied_checks(
-    queue: _Queue,
+    queue: _Queue, ch_client: Any
 ) -> None:
-    """Fails when satisfied checks let a service account, the proposer or a stale hash
-    accept."""
+    """Fails when satisfied checks let a service account, the proposer under independent
+    review or a stale hash accept."""
     queue.publish(required=True)
     sha = queue.propose(who="author")
     queue.record(sha)
@@ -315,6 +319,7 @@ def test_a_service_account_and_the_proposer_cannot_accept_with_satisfied_checks(
 
     bot = queue.decide({KEY: sha}, "runner")
     assert decided_nothing_for_a_writer(bot), bot.text
+    require_independent_review(ch_client, queue.org, NS)
     own = queue.accept({KEY: sha}, "author")[KEY]
     assert (own["decided"], own["code"]) == (False, "not_independent")
     other = ("0" if sha[0] != "0" else "1") + sha[1:]

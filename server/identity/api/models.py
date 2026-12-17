@@ -247,7 +247,7 @@ class NamespaceRegisterInput(BaseModel):
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator who is not its proposer accepts a proposal with
+    # one. A human administrator accepts a proposal with
     # `memory.proposal_decide`. None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None

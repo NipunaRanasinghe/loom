@@ -46,12 +46,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Skills:
     return skill_store.install(monkeypatch)
 
 
-async def _save(auth: AuthInfo, body: str = "one", expected: int = 0) -> SkillSaveOutput:
+async def _save(auth: AuthInfo | None, body: str = "one", expected: int = 0) -> SkillSaveOutput:
     with acting_as(auth):
         return await handle_skill_save(save_input(folder(body=body), expected))
 
 
-async def _get(auth: AuthInfo, revision: int = 0, **fields: Any) -> SkillGetOutput:
+async def _get(auth: AuthInfo | None, revision: int = 0, **fields: Any) -> SkillGetOutput:
     with acting_as(auth):
         return await handle_skill_get(
             SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=revision, **fields)
@@ -84,11 +84,18 @@ async def test_the_single_user_of_a_local_server_is_answered_no_code(
     store: Skills, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the one user of a server only this machine reaches, who publishes its
-    own drafts, is told that nobody can, or when a grant is read for it."""
+    own drafts, is told that nobody can or is not told they may, when a caller with a
+    token, who is not that user, is told they may, or when a grant is read for it."""
     single_user.serve(monkeypatch)
     out = await _save(ALICE)
-    assert (out.written, out.no_publisher) == (True, "")
+    assert (out.written, out.no_publisher, out.self_publish) == (True, "", False)
     assert (await _get(ALICE, 1)).no_publisher == ""
+    with single_user.from_peer():
+        you = await _save(None, "two", 1)
+        assert (you.written, you.no_publisher, you.self_publish) == (True, "", True)
+        assert (await _get(None, 2)).self_publish
+    # Outside the HTTP op transport, as over an agent's tool connection, they may not.
+    assert not (await _get(None, 2)).self_publish
     assert store.admins_asked == []
 
 

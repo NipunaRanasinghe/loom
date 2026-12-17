@@ -24,8 +24,8 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
-from tests.integration._skills import draft_no_publisher, folder, manifest_sha
+from tests.integration._resources import require_independent_review, unique_org
+from tests.integration._skills import draft_hint, folder, manifest_sha
 
 
 class _Pair:
@@ -127,7 +127,8 @@ def _files(pair: _Pair, body: str = "Roll back with the last tag.") -> list[dict
 def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
     """A person who administers both namespaces forks, and the row is read back field
     by field. Fails when the stored bytes differ from the original's, the row carries
-    anything of the original but where it came from, or the forker publishes it."""
+    anything of the original but where it came from, or the forker publishes it where
+    the target requires independent review."""
     files = _files(pair)
     original = pair.published_original(files)
     sha = manifest_sha(files)
@@ -150,7 +151,7 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
         "operations": [],
         "current": None,
         # The target namespace holds no admin grant.
-        "no_publisher": draft_no_publisher(),
+        **draft_hint(pair.target),
         "forked_from": lineage,
     }
     [row] = pair.rows(ch_client, pair.target)
@@ -166,6 +167,7 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
     # The original holds its two rows and no more.
     assert [r["act"] for r in pair.rows(ch_client, pair.original)] == ["save", "publish"]
 
+    require_independent_review(ch_client, pair.org, pair.target)
     refused = pair.publish(forker, pair.target, forked.json())
     assert refused.status_code == 403, refused.text
     assert "You contributed to this revision (ada@example.test)" in refused.text

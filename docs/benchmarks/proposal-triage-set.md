@@ -44,13 +44,13 @@ table, so a case added to the set changes its row here in the same change.
 Each row is one `memory.proposal_decide` of the batch route, in the order the calls are
 sent. A call refused whole decides none of its keys.
 
-| Sent by      | Decision | Keys decided | Keys sent |
-| ------------ | -------- | ------------ | --------- |
-| `reviewer`   | accept   | 2            | 7         |
-| `reviewer`   | reject   | 5            | 8         |
-| `author`     | accept   | 0            | 1         |
-| `triage_bot` | accept   | 0            | 1         |
-| `reviewer`   | reopen   | 0            | 1         |
+| Sent by        | Decision | Keys decided | Keys sent |
+| -------------- | -------- | ------------ | --------- |
+| `reviewer`     | accept   | 2            | 7         |
+| `reviewer`     | reject   | 5            | 8         |
+| `author_agent` | accept   | 0            | 1         |
+| `triage_bot`   | accept   | 0            | 1         |
+| `reviewer`     | reopen   | 0            | 1         |
 
 On the other route every call sends one key: the row of that route above gives its
 decide calls and how many of them decide their key.

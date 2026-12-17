@@ -922,8 +922,8 @@ class RunGradeInput(BaseModel):
     against the grade — the counts `memory.proposals` shows. Under an
     owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
     among them once its failed graded runs reach `reject_after_fails`
-    (0 = never). No policy accepts a proposal; a human administrator who is
-    not its proposer accepts it with `memory.proposal_decide`."""
+    (0 = never). No policy accepts a proposal; a human administrator accepts
+    it with `memory.proposal_decide`."""
 
     org: str
     namespace: str

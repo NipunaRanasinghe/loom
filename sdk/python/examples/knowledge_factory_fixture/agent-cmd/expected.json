@@ -1262,7 +1262,7 @@
         "request_id": ""
       },
       {
-        "name": "reviewer_cannot_accept_its_own_proposal",
+        "name": "reviewer_accepts_its_own_proposal_only_as_its_own",
         "stage": "review",
         "passed": true,
         "detail": "200",

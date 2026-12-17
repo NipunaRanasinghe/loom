@@ -966,7 +966,7 @@ async def apply_policy(
     """After a grade: under an owner-set `auto` mode, reject the proposals
     among `keys` whose failed graded runs reach `reject_after_fails`
     (0 = never). It accepts nothing: `decide` takes an acceptance only from
-    a human administrator who is not the proposer. The policy names no text,
+    a human administrator. The policy names no text,
     so a key that several pending proposals hold is left to a person. The
     failed runs are those of a proposal's current text, as `memory.proposals`
     counts them (`text_floors`); a history that cannot be read raises, and

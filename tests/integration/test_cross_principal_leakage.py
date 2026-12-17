@@ -4073,6 +4073,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                         "reason": "no memory holds this key",
                         "code": "not_found",
                         "memory_id": "",
+                        "self_accepted": False,
                         "citation_check": None,
                     }
                 ],

@@ -24,6 +24,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import acl_change_adopted, overrides_adopted_sync, wait_until
+from tests.integration._resources import require_independent_review
 from tests.integration.test_copy_rule_run import _AUDIT, _COPIES, _IDS
 from tests.integration.test_copy_rules_stored import (
     _RUN,
@@ -232,8 +233,9 @@ def test_the_owner_cannot_accept_what_the_run_proposed_and_a_reviewer_can(
 ) -> None:
     rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
     assert rule.ran()["applied"] == 1
-    # The owner administers the destination by a grant, so only the independence rule
-    # refuses her accept.
+    # The owner administers the destination by a grant, so only the independence rule,
+    # which the destination requires, refuses her accept.
+    require_independent_review(ch_client, rule.org, rule.team)
     boss = person(rule.org, ["*"], "boss", "org_admin")
     grant = {**rule.scope, "subject": "alice", "role": "admin"}
     ok(control_plane_url, boss, "grants.create", grant)

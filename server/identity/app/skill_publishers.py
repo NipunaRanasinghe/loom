@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.auth.authz import CachedGate
-from server.auth.single_user import reachable_only_locally
+from server.auth.single_user import reachable_only_locally, single_user_person
 from server.identity.app import reviewers
 from server.identity.domain.skill_decide import no_publisher
 from server.identity.store import grants as grants_repo
@@ -74,8 +74,9 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     """Who may publish a draft of `namespace` that `contributors` saved, for the caller.
 
     Without sign-in no grant is read: the one user of a server only this machine reaches
-    publishes its own drafts, and on any other server no caller is a person. With it,
-    the caller publishes it themselves where the rule is off and they are a person who
+    publishes its own drafts (from the dashboard, the CLI or an SDK, without a token:
+    `reviewers.Reviewer.single_user`), and on any other server no caller is a person.
+    With it, the caller publishes it themselves where the rule is off and they are a person who
     administers the namespace with a token of their own; they publish it as a reviewer
     where they administer it as a person and saved none of it (their subject alone is
     compared: no alias is read). The grants named are those of others than the
@@ -83,7 +84,7 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     if not settings.auth_actually_required():
         single_user = settings.effective_identity_provider() == "single-user"
         if single_user and reachable_only_locally():
-            return Publishing(self_publish=True, read=True)
+            return Publishing(self_publish=bool(single_user_person()), read=True)
         return Publishing(no_publisher(False, 0), read=True)
     try:
         subject, admin, own = await _caller(org, namespace)

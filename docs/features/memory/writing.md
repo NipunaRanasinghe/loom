@@ -654,7 +654,8 @@ two apart by that field.
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
 `source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
-other proposal, and the owner cannot accept it. See
+other proposal: the owner accepts it only where the rule is off, from the dashboard, the
+CLI or an SDK. See
 [copy rules](../namespaces-and-sharing.md#run-a-rule).
 
 Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`
@@ -1388,23 +1389,23 @@ the audit log.
 
 ### The labelled proposal set
 
-`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the `code`
-each one's decision answers, so a change to the decide path is checked with no reviewer
-and no model. Each case is one key: the writes that put it in the queue, the decision a
-script sends for it, and the code of that call, of the same call sent again and of the
-call after a correction. The cases are a plan made before the writer proposes other
-text, a rejection sent with the hash of another text, two pending proposals of one key
-with one text and with two, a text that gains a zero-width space after the plan, an
-acceptance by the proposer and one by a service account on a server without sign-in,
-where every namespace is the caller's own, a reopen of a proposal that is still
-pending, a value an earlier deletion refuses, a `high` row decided from the
-list and from its full read, a proposal written with no token on a server that
-requires none, an acceptance of a key a required suite covers with no results for
-its text, a proposal two graded runs relied on, a proposal filed under one user, of a
-key a required suite covers, whose graded runs are under no user, and a proposal filed
-under one user that a fact under no user contradicts. Three decisions are corrected with
-ordinary writes: the writer deletes an accepted fact and a proposal whose value is
-refused (`memory.delete`), and proposes a rejected key again.
+`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the
+`code` each one's decision answers, so a change to the decide path is checked with no
+reviewer and no model. Each case is one key: the writes that put it in the queue, the
+decision a script sends for it, and the code of that call, of the same call sent again
+and of the call after a correction. The cases are a plan made before the writer proposes
+other text, a rejection sent with the hash of another text, two pending proposals of one
+key with one text and with two, a text that gains a zero-width space after the plan, an
+acceptance by the proposer through another client's sign-in and one by a service account
+on a server without sign-in, where every namespace is the caller's own, a reopen of a
+proposal that is still pending, a value an earlier deletion refuses, a `high` row
+decided from the list and from its full read, a proposal written with no token on a
+server that requires none, an acceptance of a key a required suite covers with no
+results for its text, a proposal two graded runs relied on, a proposal filed under one
+user, of a key a required suite covers, whose graded runs are under no user, and a
+proposal filed under one user that a fact under no user contradicts. Three decisions are
+corrected with ordinary writes: the writer deletes an accepted fact and a proposal whose
+value is refused (`memory.delete`), and proposes a rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,

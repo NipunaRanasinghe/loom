@@ -221,6 +221,8 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "revision_state": "rejected",
         "published_revision": 0,
         "operations": [],
+        "self_published": False,
+        "dry_run": False,
     }
     assert decide(decision="reject", revision=1, note="Again.").json() == rejected.json()
     read = space.ok("skill.get", author, name=name, revision=1, history=True)
@@ -244,6 +246,8 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "revision_state": "withdrawn",
         "published_revision": 0,
         "operations": [],
+        "self_published": False,
+        "dry_run": False,
     }
     assert decide(decision="archive").json()["state"] == "archived"
     assert [row["act"] for row in space.acts(ch_client, name)] == [

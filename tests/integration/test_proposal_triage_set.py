@@ -200,6 +200,8 @@ class _Queue:
                 # A person narrowed below the namespace reads one user's rows.
                 read_scope=who.get("read_scope"),
                 read_user_id=who.get("read_user_id"),
+                # A person's sign-in through another client is not their own call.
+                session_id=who.get("session_id"),
             )
             for name, who in SET["people"].items()
         }

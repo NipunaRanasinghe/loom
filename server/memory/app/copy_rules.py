@@ -10,7 +10,8 @@ live rules holds and two saves of one id are ordered: the second sees the first'
 conditions select, the destination's rows at their keys and the copies the rule's runs
 proposed. A preview writes nothing. A run writes each new match as a proposal under the
 owner's name (`copy_ops.copy_one`), up to the rule's bound of undecided proposals, so
-the destination's review decides every copy and the owner cannot accept their own. On a
+the destination's review decides every copy, and the owner accepts their own only where
+its review rule is off, on their own call (`reviewers.reviews_own`). On a
 single-user server only this machine reaches, the one user saves and runs rules
 (`server.auth.single_user.single_user_subject`) and, with no second person, decides the
 copies too (`reviewers.Reviewer.single_user`). Runs of one rule write one at a time,

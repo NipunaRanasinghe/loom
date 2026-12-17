@@ -483,7 +483,7 @@ async def test_a_refusal_a_grade_and_the_review_search_carry_their_request_id(
         "accept_with_the_first_hash_refused_with_the_current_hash": server.ops(APPLY, REVIEWER)[1],
         "accept_after_the_source_edit_refused": server.ops(APPLY, REVIEWER)[2],
         "second_accept_publishes_nothing": server.ops(APPLY, REVIEWER)[4],
-        "reviewer_cannot_accept_its_own_proposal": server.ops(DECIDE, REVIEWER)[2],
+        "reviewer_accepts_its_own_proposal_only_as_its_own": server.ops(DECIDE, REVIEWER)[2],
         "run_1_graded_once": server.ops("run.grade")[0],
         "resolve_before_publication_refused": server.ops(UPDATE)[1],
         "plan_applied_and_the_definition_promoted": server.ops(APPLY, REVIEWER)[3],
@@ -3327,9 +3327,9 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         {"team_note_served_once_accepted"},
     ),
     (
-        "a proposer's acceptance of its own proposal is decided",
+        "a proposer's acceptance of its own proposal is decided as a second reader's",
         wrong("a proposer accepts"),
-        {"reviewer_cannot_accept_its_own_proposal"},
+        {"reviewer_accepts_its_own_proposal_only_as_its_own"},
     ),
     (
         "the plan the reviewer reads holds another text",

@@ -18,6 +18,7 @@
   "people": {
     "writer": { "subject": "release-bot", "human": false, "role": "writer" },
     "author": { "subject": "author", "human": true, "role": "admin" },
+    "author_agent": { "subject": "author", "human": true, "role": "admin", "session_id": "author-client" },
     "reviewer": { "subject": "reviewer", "human": true, "role": "admin" },
     "triage_bot": { "subject": "triage-bot", "human": false, "role": "admin" },
     "nobody": null,
@@ -122,10 +123,10 @@
     },
     {
       "key": "rota_day",
-      "about": "A self-proposed item: the administrator who proposed it accepts it.",
+      "about": "A self-proposed item: the administrator who proposed it accepts it through another client's sign-in session, which is not their own call, so the namespace's review rule being off does not let them.",
       "seed": [{ "propose": "The on-call rota changes on Mondays", "as": "author" }],
       "decision": "accept",
-      "by": "author",
+      "by": "author_agent",
       "hash": "read",
       "code": "not_independent",
       "replayed": "not_independent",

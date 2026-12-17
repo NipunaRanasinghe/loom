@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import acl_change_adopted, wait_until
-from tests.integration._resources import decided_nothing_for_a_writer
+from tests.integration._resources import decided_nothing_for_a_writer, require_independent_review
 from tests.integration.test_copy_rule_preview import _Pair, ok, person, post
 
 _COPIES = """
@@ -48,7 +48,8 @@ ORDER BY ts
 class _Run(_Pair):
     """The pair of `test_copy_rule_preview.py` with an enabled rule. `alice` owns the
     rule and administers both namespaces, so only the independence rule refuses her own
-    accept; `bob` is another person who administers the destination."""
+    accept where the destination requires it; `bob` is another person who administers
+    the destination."""
 
     def __init__(self, base: str, ch: Any) -> None:
         super().__init__(base)
@@ -245,15 +246,31 @@ def test_text_proposed_over_a_runs_proposal_names_no_source(
     assert origins == {"share/a": ("", ""), "share/b": (pair.source, "shared@1")}
 
 
-def test_the_owner_cannot_accept_what_the_rule_proposed(
+def test_the_owner_cannot_accept_what_the_rule_proposed_under_independent_review(
     control_plane_url: str, ch_client: Any
 ) -> None:
     pair = _proposed(control_plane_url, ch_client, "share/a")
+    require_independent_review(ch_client, pair.org, pair.team)
     r = pair.decide(pair.alice, "accept", "share/a")
     assert r.status_code == 200, r.text
     [result] = r.json()["results"]
     assert (r.json()["decided"], result["code"]) == (0, "not_independent")
     assert pair.copies()["share/a"]["status"] == "proposed"
+
+
+def test_where_the_rule_is_off_the_owner_accepts_it_and_attests_nothing(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when the owner, a person who administers the destination, cannot accept
+    what their rule proposed where its review rule is off, or when that acceptance
+    records them as its verifier or is not marked as their own."""
+    pair = _proposed(control_plane_url, ch_client, "share/a")
+    r = pair.decide(pair.alice, "accept", "share/a")
+    assert r.status_code == 200, r.text
+    [result] = r.json()["results"]
+    assert (r.json()["decided"], result["self_accepted"]) == (1, True), r.text
+    row = pair.copies()["share/a"]
+    assert (row["status"], row["verified_by"]) == ("active", "")
 
 
 def test_a_service_account_cannot_accept_it(

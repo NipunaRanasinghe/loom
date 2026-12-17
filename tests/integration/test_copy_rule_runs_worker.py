@@ -37,7 +37,7 @@ from server.memory.workers import copy_rule_runs as worker
 from server.settings import settings
 from server.workers import pass_context
 from tests.integration._eventually import acl_change_adopted_async
-from tests.integration._resources import unique_org
+from tests.integration._resources import require_independent_review, unique_org
 from tests.integration.test_copy_rule_unattended import _Scheduled
 from tests.integration.test_copy_rules_stored import (
     _insert,
@@ -213,8 +213,8 @@ async def test_two_people_a_rule_three_matches_and_two_passes(
             "copy_rule:runbooks@1",
             1,
         )
-    # The owner administers the destination by a grant, so only the independence rule
-    # refuses her accept.
+    # The owner administers the destination by a grant, so only the independence rule,
+    # which the destination requires, refuses her accept.
     boss = person(rule.org, ["*"], "boss", "org_admin")
     ok(
         control_plane_url,
@@ -222,6 +222,7 @@ async def test_two_people_a_rule_three_matches_and_two_passes(
         "grants.create",
         {**rule.scope, "subject": "alice", "role": "admin"},
     )
+    require_independent_review(ch_client, rule.org, rule.team)
     await acl_change_adopted_async()
     owner = person(rule.org, [rule.team, rule.source], "alice", "admin")
     r = rule.decide(owner, "accept", "runbook/deploys")

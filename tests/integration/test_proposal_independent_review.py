@@ -1,6 +1,9 @@
-"""Only an independent human administrator can approve a fact proposal."""
+"""Where a namespace requires independent review, only a human administrator other than the
+proposer approves a fact proposal."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import httpx
 import pytest
@@ -9,13 +12,14 @@ from server.settings import settings
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     decides_as_single_user,
+    require_independent_review,
     unique_org,
 )
 
 
 @pytest.mark.asyncio
 async def test_proposal_acceptance_requires_an_independent_human_administrator(
-    control_plane_url: str,
+    control_plane_url: str, ch_client: Any
 ) -> None:
     from server.auth.jwt import mint_token
 
@@ -65,6 +69,8 @@ async def test_proposal_acceptance_requires_an_independent_human_administrator(
         for bearer in (author, token("reviewer", human=True, role="writer")):
             refused = await post("memory.proposal_decide", decision, bearer)
             assert decided_nothing_for_a_writer(refused), refused.text
+        # Where the namespace requires independent review, the proposer accepts nothing.
+        require_independent_review(ch_client, org, ns)
         self_approval = await post(
             "memory.proposal_decide", decision, token("proposer", human=True)
         )

@@ -1,9 +1,11 @@
 """A draft's answer says when no admin grant of its namespace names someone who may
-publish it.
+publish it, and when the caller may publish it themselves.
 
 Over HTTP against a server that requires sign-in, started here, with minted tokens and
-grants made through `grants.create`. These tests fail when the author's own admin grant,
-under any case, counts as another administrator; when `skill.get` still answers the code
+grants made through `grants.create`. These tests fail when, under independent review,
+the author's own admin grant, under any case, counts as another administrator; when an
+author who administers the namespace is not told they may publish their draft where the
+review rule is off; when `skill.get` still answers the code
 after a second administrator holds a grant; when the code keeps an administrator whose
 token carries the role from publishing; or when a reader below WRITER is answered it.
 
@@ -18,6 +20,7 @@ from typing import Any
 import pytest
 
 from tests.integration._eventually import acl_change_adopted
+from tests.integration._resources import require_independent_review
 from tests.integration._skills import Space, folder
 from tests.integration._spawn import loom_server
 
@@ -54,7 +57,8 @@ def _draft(space: Space, name: str, revision: int = 1) -> dict[str, Any]:
     return got
 
 
-def test_save_answers_no_other_admin_for_a_sole_administrator(space: Space) -> None:
+def test_save_answers_no_other_admin_for_a_sole_administrator(space: Space, ch_client: Any) -> None:
+    require_independent_review(ch_client, space.org, space.ns)
     name = space.name()
     author = space.person(AUTHOR, "writer")
     # No admin grant at all: nobody the grants name may publish.
@@ -72,7 +76,8 @@ def test_save_answers_no_other_admin_for_a_sole_administrator(space: Space) -> N
     assert (same["written"], same["no_publisher"]) == (False, ""), same
 
 
-def test_code_goes_when_a_second_admin_is_granted(space: Space) -> None:
+def test_code_goes_when_a_second_admin_is_granted(space: Space, ch_client: Any) -> None:
+    require_independent_review(ch_client, space.org, space.ns)
     name = space.name()
     _grant_admin(space, AUTHOR)
     saved = space.save(space.person(AUTHOR, "writer"), folder(name))
@@ -85,6 +90,24 @@ def test_code_goes_when_a_second_admin_is_granted(space: Space) -> None:
         space.person(AUTHOR, "writer"), folder(name, body="A second cut."), expected_revision=1
     )
     assert again["no_publisher"] == "", again
+
+
+def test_a_sole_administrator_publishes_their_own_draft_where_the_rule_is_off(
+    space: Space,
+) -> None:
+    """Fails when the author, who administers the namespace by a grant, is answered a
+    code, or is not told they may publish it, where the review rule is off; or when the
+    publish that follows is refused or not recorded as their own."""
+    name = space.name()
+    _grant_admin(space, AUTHOR)
+    author = space.person(AUTHOR, "writer")
+    saved = space.save(author, folder(name))
+    assert (saved["no_publisher"], saved["self_publish"]) == ("", True), saved
+    got = space.ok("skill.get", author, name=name, revision=1)
+    assert (got["no_publisher"], got["self_publish"]) == ("", True), got
+    published = space.publish(author, name, saved)
+    assert published.status_code == 200, published.text
+    assert published.json()["self_published"] is True
 
 
 def test_a_claim_administrator_publishes_while_the_code_is_answered(space: Space) -> None:

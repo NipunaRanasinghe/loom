@@ -28,7 +28,7 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
-from tests.integration._skills import draft_no_publisher
+from tests.integration._skills import draft_hint, draft_no_publisher
 
 SKILL_MD = "---\nname: {name}\ndescription: How this team deploys.\n---\n\n{body}\n"
 REFERENCE = "# Reference\n\nCall `memory.search` first, then `loom_search`.\n"
@@ -115,7 +115,7 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         "operations": saved["operations"],
         "current": None,
         # The namespace holds no admin grant.
-        "no_publisher": draft_no_publisher(),
+        **draft_hint(space.ns),
     }
     assert [(o["name"], o["kind"], o["known"]) for o in saved["operations"]] == [
         ("memory.search", "op", True),
@@ -193,6 +193,7 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         ],
         # A draft, read by a writer, in a namespace that holds no admin grant.
         "no_publisher": draft_no_publisher(),
+        "self_publish": False,
         # A save is no fork.
         "forked": False,
         "forked_from": None,

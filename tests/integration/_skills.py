@@ -52,6 +52,18 @@ def draft_no_publisher() -> str:
     return "" if single_user and reachable_only_locally() else "sign_in_off"
 
 
+def draft_hint(namespace: str) -> dict[str, Any]:
+    """The fields a save or a fork answers about who may publish its draft, for a draft of
+    a namespace that holds no admin grant, saved by a caller who may not publish it
+    themselves (`server.identity.app.skill_publishers.publishing_of`), on the server
+    `draft_no_publisher` reads."""
+    from server.identity.domain.skill_decide import draft_next
+
+    code = draft_no_publisher()
+    told = draft_next(namespace, code=code, self_publish=False, publishers=[], more=False)
+    return {"no_publisher": code, "self_publish": False, "publishers": [], "next": told}
+
+
 class Space:
     """One org and namespace of a test, and the tokens of its callers."""
 
