@@ -156,7 +156,7 @@ describe("the Runs page's tabs", () => {
       within(statuses)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["All", "Completed", "Failed", "Cancelled"]);
+    ).toEqual(["All", "Ended", "Failed", "Cancelled"]);
   });
 
   // Fails when a tab choice is a navigation, or the default tab is written into the address.

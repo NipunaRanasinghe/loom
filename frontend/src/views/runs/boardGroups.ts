@@ -13,7 +13,8 @@ export interface RepoGroup {
 export interface Board {
   mine: RepoGroup[];
   others: RepoGroup[];
-  completed: ActiveRun[];
+  /** The closed runs: completed, failed and cancelled. */
+  closed: ActiveRun[];
   /** How many open runs `others` holds. */
   othersCount: number;
 }
@@ -41,13 +42,13 @@ function byRepo(runs: readonly ActiveRun[]): RepoGroup[] {
  *  request's) puts every open run in `mine`; otherwise `mine` holds the viewer's own (`own`,
  *  never a guess from the worktree or who sees it) and `others` the rest. */
 export function groupBoard(runs: readonly ActiveRun[], flat: boolean): Board {
-  const completed = runs.filter(isClosed);
+  const closed = runs.filter(isClosed);
   const open = runs.filter((r) => !isClosed(r));
   const others = flat ? [] : open.filter((r) => r.own !== true);
   return {
     mine: byRepo(flat ? open : open.filter((r) => r.own === true)),
     others: byRepo(others),
-    completed,
+    closed,
     othersCount: others.length,
   };
 }

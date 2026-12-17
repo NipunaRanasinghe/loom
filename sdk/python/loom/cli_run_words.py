@@ -27,10 +27,12 @@ _WAITING_DETAIL: Mapping[str, str] = {
     "asked_in_session": "question in the session, asked",
     "turn_ended": "replied",
 }
-_CLOSED_LEADS: Mapping[str, str] = {
-    "completed": "Completed",
-    "failed": "Failed",
-    "cancelled": "Cancelled",
+# A closed run's lead and detail. A completed run is one its client closed as done, which
+# says nothing of whether it succeeded, so it reads "Ended"; a grade says that.
+_CLOSED: Mapping[str, tuple[str, str]] = {
+    "completed": ("Ended", ""),
+    "failed": ("Failed", "ended"),
+    "cancelled": ("Cancelled", "ended"),
 }
 _NO_LIVE_STATUS = "No live status"
 _FAILED = frozenset({"fail", "error"})
@@ -67,8 +69,8 @@ def state_words(row: Mapping[str, Any], *, own: bool, now: float) -> tuple[str, 
     """A run's state as its lead, its detail and the time the state names (None for
     none), from `run.active`'s row or `run.get`'s state with the run's start and checks."""
     state, reason = str(row.get("state") or ""), str(row.get("reason") or "")
-    if state in _CLOSED_LEADS:
-        return _CLOSED_LEADS[state], "ended", row.get("state_since")
+    if state in _CLOSED:
+        return *_CLOSED[state], row.get("state_since")
     if state == "working":
         return "Working", "last activity", row.get("last_activity_at")
     if state == "waiting_on_person":

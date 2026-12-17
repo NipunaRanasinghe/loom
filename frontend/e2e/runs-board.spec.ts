@@ -57,7 +57,7 @@ for (const width of [1280, 375]) {
       await expect(list.getByRole("heading", { level: 2, name: "acme/web", exact: true })).toBeVisible();
       const others = list.getByRole("button", { name: "Other people on acme/api (2)" });
       await expect(others).toHaveAttribute("aria-expanded", "false");
-      await expect(list.getByRole("button", { name: "Completed (1)" })).toHaveAttribute("aria-expanded", "false");
+      await expect(list.getByRole("button", { name: "Closed (1)" })).toHaveAttribute("aria-expanded", "false");
       await expect(list.getByText("Overlap: billing/invoice.py with sam@example.com (codex, fix/tax)")).toBeVisible();
       await expect(list.getByRole("button", { name: "Answer 2 open questions" })).toBeVisible();
       expect(calls["run.active"]?.find((b) => b.my_repos)).toMatchObject({
@@ -265,7 +265,7 @@ test("a fifth run is refused for Compare, and the board says why", async ({ page
   await board(page);
   const list = page.locator("#runs-board");
   await list.getByRole("button", { name: "Other people on acme/api (2)" }).click();
-  await list.getByRole("button", { name: "Completed (1)" }).click();
+  await list.getByRole("button", { name: "Closed (1)" }).click();
   for (const id of ["cc-board-1", "cc-board-4", "cc-board-2", "cx-board-3"])
     await page.getByRole("checkbox", { name: `Compare run ${id}` }).click();
   await expect(page.getByRole("status").filter({ hasText: "You can compare up to 4 runs" })).toBeVisible();

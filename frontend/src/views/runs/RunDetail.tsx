@@ -30,6 +30,7 @@ import * as words from "../../lib/runWords";
 import { BACK_TO_RUN } from "../../lib/runsWords";
 import { openQuestion } from "../../lib/questions";
 import { useStore } from "../../lib/state";
+import { isClosed } from "./boardGroups";
 
 const RESULT_STATE: Record<CheckResult, BadgeState> = {
   pass: "success",
@@ -79,6 +80,8 @@ export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
       <p className="mb-3 text-xs text-text-muted">{words.UNREAD_STATE}</p>
     ) : null;
   }
+  // A closed run's status badge beside the head says how it ended: the chip would repeat it.
+  const open = !isClosed(state);
   const own = detail.own === true;
   const who = words.whoOf(state.actor, own);
   // A run waiting on a question links its oldest, unless every one waits where the viewer
@@ -86,16 +89,18 @@ export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
   const oldest = state.reason === "question" ? oldestWaiting(detail.questions ?? []) : undefined;
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-      <RunStateChip
-        state={state.state}
-        reason={state.reason}
-        stateSince={state.state_since}
-        lastActivityAt={state.last_activity_at}
-        startedAt={detail.run?.started_at ?? null}
-        who={who}
-        client={state.client}
-        checks={detail.checks ?? []}
-      />
+      {open && (
+        <RunStateChip
+          state={state.state}
+          reason={state.reason}
+          stateSince={state.state_since}
+          lastActivityAt={state.last_activity_at}
+          startedAt={detail.run?.started_at ?? null}
+          who={who}
+          client={state.client}
+          checks={detail.checks ?? []}
+        />
+      )}
       {oldest && <AnswerInTasks question={oldest} />}
       {(own || !!state.actor) && <span>{words.whoName(who)}</span>}
       {state.client && <Badge size="sm" text={state.client} state="neutral" />}
@@ -276,13 +281,6 @@ function CodeSection({
   onOpenPr?: OpenPr;
 }) {
   const pending = new Map(code.pending.map((p) => [`${p.repo_id}\n${p.sha}`, p.cause]));
-  if (code.prs.length === 0 && code.commits.length === 0) {
-    return (
-      <Section title={words.SECTION.code}>
-        <Empty>{words.NO_CODE}</Empty>
-      </Section>
-    );
-  }
   return (
     <Section title={words.SECTION.code}>
       {code.prs.length > 0 && (
@@ -348,7 +346,8 @@ const INTENT_HEADERS = [
   { label: words.INTENT_COLUMNS.last, width: "110px" },
 ];
 
-function IntentsSection({ intents, expired }: { intents: readonly RunIntent[]; expired: boolean }) {
+/** The run's own intents; drawn with none only once they expired. */
+function IntentsSection({ intents }: { intents: readonly RunIntent[] }) {
   // A radius row is another file, one that calls a symbol the run changes: not the run's own.
   const own = intents.filter((r) => r.kind !== "radius");
   return (
@@ -369,7 +368,7 @@ function IntentsSection({ intents, expired }: { intents: readonly RunIntent[]; e
           }))}
         />
       ) : (
-        <Empty>{expired ? words.INTENTS_EXPIRED : words.NO_INTENTS}</Empty>
+        <Empty>{words.INTENTS_EXPIRED}</Empty>
       )}
     </Section>
   );
@@ -378,43 +377,39 @@ function IntentsSection({ intents, expired }: { intents: readonly RunIntent[]; e
 function DecisionsSection({ decisions, namespace }: { decisions: readonly RunDecision[]; namespace: string }) {
   return (
     <Section title={words.SECTION.decisions}>
-      {decisions.length === 0 ? (
-        <Empty>{words.NO_DECISIONS}</Empty>
-      ) : (
-        <ul className="space-y-3">
-          {decisions.map((d) => {
-            const via = words.answeredViaWords(d.answered_via ?? "", words.decisionMaker(d.decision_maker, d.run_id));
-            return (
-              <li key={d.memory_key} className="text-sm space-y-0.5">
-                <div className="font-semibold">{d.outcome}</div>
-                {d.scenario && <div>{d.scenario}</div>}
-                {d.alternatives.length > 0 && (
-                  <ul className="list-disc pl-5 text-text-muted">
-                    {d.alternatives.map((a, i) => (
-                      // Two alternatives may read alike: the place keeps them apart.
-                      <li key={i}>{a}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                  {via && <span>{via}</span>}
-                  <DecisionDate madeAt={d.made_at} origin={d.origin} />
-                  <Link
-                    component="button"
-                    type="button"
-                    size="sm"
-                    onClick={() =>
-                      useStore.getState().inspect(d.memory_key, { agent: "*", namespace: d.namespace || namespace })
-                    }
-                  >
-                    {words.OPEN_DECISION}
-                  </Link>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <ul className="space-y-3">
+        {decisions.map((d) => {
+          const via = words.answeredViaWords(d.answered_via ?? "", words.decisionMaker(d.decision_maker, d.run_id));
+          return (
+            <li key={d.memory_key} className="text-sm space-y-0.5">
+              <div className="font-semibold">{d.outcome}</div>
+              {d.scenario && <div>{d.scenario}</div>}
+              {d.alternatives.length > 0 && (
+                <ul className="list-disc pl-5 text-text-muted">
+                  {d.alternatives.map((a, i) => (
+                    // Two alternatives may read alike: the place keeps them apart.
+                    <li key={i}>{a}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                {via && <span>{via}</span>}
+                <DecisionDate madeAt={d.made_at} origin={d.origin} />
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    useStore.getState().inspect(d.memory_key, { agent: "*", namespace: d.namespace || namespace })
+                  }
+                >
+                  {words.OPEN_DECISION}
+                </Link>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </Section>
   );
 }
@@ -496,7 +491,6 @@ function QuestionsSection({
   return (
     <Section title={words.SECTION.questions}>
       {unread && <Empty>{words.UNREAD_QUESTION}</Empty>}
-      {!unread && questions.length === 0 && <Empty>{words.NO_QUESTIONS}</Empty>}
       {questions.length > 0 && (
         <ul className={`space-y-3 ${unread ? "mt-2" : ""}`}>
           {questions.map((q) => (
@@ -515,8 +509,9 @@ function QuestionsSection({
 
 /** The run's sections, in the order a person reads a run: what it did, how it checked it,
  *  what it produced, what it touched, what it decided and what it asked. A section whose
- *  part run.get could not read says so. `namespace` is the run's, where its decisions open
- *  and which the viewer reads. */
+ *  part run.get could not read says so; one with nothing in it is not drawn, and one line
+ *  under the rest names what each holds none of. `namespace` is the run's, where its
+ *  decisions open and which the viewer reads. */
 export function RunDetailSections({
   detail,
   namespace,
@@ -530,8 +525,33 @@ export function RunDetailSections({
   onOpenPr?: OpenPr;
 }) {
   const unread = unreadParts(detail.degraded);
+  // What each part sent holds none of, in the words its section would say it with. A part
+  // the server did not send is neither: a server a release behind sends none.
+  const nothing: Partial<Record<UnreadPart, string>> = {
+    checks:
+      detail.checks &&
+      detail.checks.length === 0 &&
+      (detail.check_runs ?? []).length === 0 &&
+      (detail.requirements ?? []).length === 0
+        ? words.NO_CHECKS
+        : undefined,
+    code: detail.code && detail.code.prs.length === 0 && detail.code.commits.length === 0 ? words.NO_CODE : undefined,
+    // A radius row is another file, not the run's own; expired intents say so in their section.
+    intents:
+      detail.intents && !detail.intents_expired && detail.intents.every((r) => r.kind === "radius")
+        ? words.NO_INTENTS
+        : undefined,
+    decisions: detail.decisions && detail.decisions.length === 0 ? words.NO_DECISIONS : undefined,
+    // Waiting on a question none of which is listed, the section says it waits where the
+    // viewer does not read.
+    questions:
+      detail.questions && detail.questions.length === 0 && detail.state?.reason !== "question"
+        ? words.NO_QUESTIONS
+        : undefined,
+  };
+  const none = (Object.keys(nothing) as UnreadPart[]).filter((part) => nothing[part] && !unread.has(part));
   const orUnread = (part: UnreadPart, section: ReactNode) =>
-    unread.has(part) ? <UnreadSection part={part} /> : section;
+    unread.has(part) ? <UnreadSection part={part} /> : nothing[part] ? null : section;
   return (
     <>
       {/* A run whose live state run.get could not read is still a plugin's by its environment. */}
@@ -558,8 +578,7 @@ export function RunDetailSections({
             onOpenPr={onOpenPr}
           />,
         )}
-      {detail.intents !== undefined &&
-        orUnread("intents", <IntentsSection intents={detail.intents} expired={detail.intents_expired === true} />)}
+      {detail.intents !== undefined && orUnread("intents", <IntentsSection intents={detail.intents} />)}
       {detail.decisions !== undefined &&
         orUnread("decisions", <DecisionsSection decisions={detail.decisions} namespace={namespace} />)}
       {detail.questions !== undefined &&
@@ -571,6 +590,7 @@ export function RunDetailSections({
             namespace={namespace}
           />,
         )}
+      {none.length > 0 && <p className="text-xs text-text-muted">{none.map((part) => nothing[part]).join(" · ")}</p>}
     </>
   );
 }

@@ -60,7 +60,7 @@ describe("groupBoard", () => {
       ],
       false,
     );
-    expect(ids(board.completed)).toEqual(["b", "c", "d"]);
+    expect(ids(board.closed)).toEqual(["b", "c", "d"]);
     expect(board.mine.flatMap((g) => ids(g.runs))).toEqual(["a"]);
     expect(board.others).toEqual([]);
     expect(board.othersCount).toBe(0);
@@ -72,7 +72,7 @@ describe("groupBoard", () => {
     expect(board.mine.map((g) => ids(g.runs))).toEqual([["a", "b"]]);
     expect(board.others).toEqual([]);
     expect(board.othersCount).toBe(0);
-    expect(ids(board.completed)).toEqual(["c"]);
+    expect(ids(board.closed)).toEqual(["c"]);
   });
 
   // Fails when a run with no repository is dropped or grouped under "".

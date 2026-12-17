@@ -387,8 +387,12 @@ export type RunOrder =
   | "relied_on_desc"
   | "relied_on_asc";
 
+/** run.list's `grade`: the runs no grade was given, any graded one, or one verdict. */
+export type RunGradeFilter = "" | "ungraded" | "graded" | "pass" | "fail";
+
 export interface RunListOptions {
   status?: RunStatus | "";
+  grade?: RunGradeFilter;
   agent?: string;
   limit?: number;
   // Runs to skip before the page (0 = first page).
@@ -464,6 +468,7 @@ export async function listRunsPage(
       limit: opts.limit ?? 100,
       // The fold is a server filter so `limit` counts visible runs.
       memory_activity: opts.memoryActivity ?? "",
+      ...(opts.grade ? { grade: opts.grade } : {}),
       ...(opts.offset ? { offset: opts.offset } : {}),
       ...(opts.orderBy ? { order_by: opts.orderBy } : {}),
       ...(q ? { q } : {}),

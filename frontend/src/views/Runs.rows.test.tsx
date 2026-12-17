@@ -202,7 +202,7 @@ describe("Runs rows", () => {
     const wrote = async (goal: string) => {
       const row = (await screen.findByRole("button", { name: goal })).closest("tr") as HTMLElement;
       // The figure, after the column name Click UI's cell also holds for a stacked table.
-      return [...within(row).getAllByRole("cell")[4].querySelectorAll(".tabular-nums")].at(-1);
+      return [...within(row).getAllByRole("cell")[5].querySelectorAll(".tabular-nums")].at(-1);
     };
     expect(await wrote("claude")).toHaveTextContent(/^3 · auto memory 1$/);
     expect(await wrote("codex")).toHaveTextContent(/^3 · Codex memories 1$/);

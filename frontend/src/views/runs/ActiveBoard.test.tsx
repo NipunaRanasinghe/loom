@@ -194,13 +194,18 @@ describe("the Active board", () => {
     expect(screen.getByRole("button", { name: "split the parser" })).toBeInTheDocument();
   });
 
-  // Fails when a run closed in the last hour sits among the open ones.
-  it("keeps the runs closed in the last hour in a closed Completed fold", async () => {
+  // Fails when a run closed in the last hour sits among the open ones, or the fold of every
+  // closed run is named after one way of closing.
+  it("keeps the runs closed in the last hour in a folded Closed group", async () => {
     vi.mocked(activeRuns).mockResolvedValue(
-      answer([run(), run({ run_id: "cc-9", state: "completed", goal: "ship the release notes" })]),
+      answer([
+        run(),
+        run({ run_id: "cc-9", state: "completed", goal: "ship the release notes" }),
+        run({ run_id: "cc-8", state: "failed", goal: "bump the parser" }),
+      ]),
     );
     show();
-    const fold = await screen.findByRole("button", { name: "Completed (1)" });
+    const fold = await screen.findByRole("button", { name: "Closed (2)" });
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "ship the release notes" })).toBeNull();
   });

@@ -265,8 +265,9 @@ describe("RunDetailSections", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails when an empty field draws nothing, which reads as a server that did not send it.
-  it("says what each empty section holds", () => {
+  // Fails when an empty part draws nothing, which reads as a server that did not send it,
+  // or draws a panel of its own that says only that it is empty.
+  it("names the empty parts in one line, under no heading of their own", () => {
     sections(
       {
         ...base,
@@ -283,17 +284,18 @@ describe("RunDetailSections", () => {
       },
       "completed",
     );
-    for (const line of [
-      "Not recorded: conversation recording is off for this session.",
-      "No checks reported",
-      "No requirements declared for this run.",
-      "No commits linked yet",
-      "No edited or declared paths",
-      "No decisions recorded under this run",
-      "No questions asked",
-    ]) {
-      expect(screen.getByText(line)).toBeInTheDocument();
-    }
+    expect(screen.getByText("Not recorded: conversation recording is off for this session.")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Summary"]);
+    expect(
+      screen.getByText(
+        "No checks reported · No commits linked yet · No edited or declared paths · No decisions recorded under this run · No questions asked",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    // A part with something in it keeps its section, and the line names the rest.
+    sections({ ...base, checks: [], check_runs: [], decisions: full.decisions, questions: [] });
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Decisions"]);
+    expect(screen.getByText("No checks reported · No questions asked")).toBeInTheDocument();
   });
 
   // Fails when a run no plugin fills the summary of, such as a curator pass, is said to
@@ -392,8 +394,10 @@ describe("RunDetailSections", () => {
     );
     expect(screen.getByText("Couldn't read this run's live state.")).toBeInTheDocument();
     expect(screen.getByText("Couldn't read this run's edited and declared paths.")).toBeInTheDocument();
-    expect(screen.getByText("No checks reported")).toBeInTheDocument();
-    expect(screen.getByText("No questions asked")).toBeInTheDocument();
+    // The run's requirements keep its checks section, which says no check covers them.
+    expect(
+      screen.getByText("No commits linked yet · No decisions recorded under this run · No questions asked"),
+    ).toBeInTheDocument();
   });
 
   // Fails when a server a release behind is drawn as a run with no checks, no code, ...
@@ -556,10 +560,21 @@ describe("RunDetailHead", () => {
   // Fails when a run whose state names no actor, such as one whose state row expired and
   // run.get read from the run row alone, is called a service's run beside a plugin's client.
   it("names nobody for a run whose state names no actor", () => {
-    render(<RunDetailHead detail={{ ...full, state: state({ state: "completed", actor: "" }) }} />);
-    expect(screen.getByText("Completed")).toBeInTheDocument();
+    render(<RunDetailHead detail={{ ...full, state: state({ actor: "" }) }} />);
+    expect(screen.getByText("Working")).toBeInTheDocument();
     expect(screen.getByText("claude-code")).toBeInTheDocument();
     expect(screen.queryByText("a service run")).toBeNull();
+  });
+
+  // Fails when a closed run's head repeats the status its replay draws beside it.
+  it("draws no state for a closed run, and keeps whose run it is", () => {
+    for (const closed of ["completed", "failed", "cancelled"] as const) {
+      const { container } = render(<RunDetailHead detail={{ ...full, state: state({ state: closed }) }} />);
+      expect(container).not.toHaveTextContent(/Ended|Failed|Cancelled|ended/);
+      expect(screen.getByText("maya")).toBeInTheDocument();
+      expect(screen.getByText("feat/invoice-rename")).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("links the oldest waiting question beside a question chip", () => {

@@ -12,7 +12,7 @@ import {
 import { useStore } from "../lib/state";
 import { must } from "../test/must";
 import { opNames } from "../test/opNames";
-import { RunReliance } from "./RunReliance";
+import { RunReliance, relianceCounts } from "./RunReliance";
 // Loaded with the file: the control imports the dialog on its first press, and a test's
 // time bound is not for that first load.
 import "./ReportProblemDialog";
@@ -102,6 +102,17 @@ async function rowOf(key: string): Promise<HTMLElement> {
   const cell = within(await table()).getByText(key);
   return must(cell.closest("tr"), `row of ${key}`);
 }
+
+// Fails when an item is counted under the wrong record, or a cut list's served count reads
+// as all of them.
+describe("relianceCounts", () => {
+  it("counts the served items and the reported ones, a cut list's served as a floor", () => {
+    const item = (state: string) => ({ kind: "memory", key: state, state, revisions: [], last_served_at: "" });
+    const items = ["returned", "reported_and_served", "reported", "not_recorded"].map(item);
+    expect(relianceCounts(items, false)).toBe("2 served to this run · 3 reported as relied on");
+    expect(relianceCounts(items, true)).toBe("At least 2 served to this run · 3 reported as relied on");
+  });
+});
 
 describe("RunReliance", () => {
   beforeEach(() => {

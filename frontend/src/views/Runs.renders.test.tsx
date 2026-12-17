@@ -142,9 +142,9 @@ describe("Runs row renders", () => {
       return within(row);
     };
     await screen.findByText("Triage lane 1");
-    // The run its agent completed keeps its badge; the one the sweep closed is not green.
-    expect(rowOf("Triage lane 2").getByText("Completed")).toBeInTheDocument();
-    expect(rowOf("Triage lane 1").queryByText("Completed")).toBeNull();
+    // The run its client completed reads as ended; the one the sweep closed says so.
+    expect(rowOf("Triage lane 2").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 1").queryByText("Ended")).toBeNull();
     const target = rowOf("Triage lane 1").getByText("Idle-closed").closest<HTMLElement>('[role="note"]');
     if (!target) throw new Error("the badge has no tooltip target");
     act(() => target.focus());
@@ -153,5 +153,39 @@ describe("Runs row renders", () => {
       "No request named this run for the idle window, so Loom closed it. The agent reported no outcome.",
     );
     expect(tip).not.toHaveTextContent(/inferred this run from a connection/);
+  });
+
+  // Fails when a run closed at its MCP session's end is said to have gone idle, a run its
+  // client completed with no outcome is drawn green, or a grade is not shown.
+  it("says how each run ended, green only for a pass grade, and shows each run's grade", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        { ...run(1), metadata: { implicit: true, closed_by: "mcp_session_end" } },
+        { ...run(2), metadata: { implicit: true, closed_by: "mcp_idle" } },
+        run(3),
+        { ...run(4), grade: "pass" },
+        { ...run(5), grade: "fail" },
+      ],
+      total: 5,
+      paged: true,
+    });
+    render(<Runs />);
+    const rowOf = (goal: string) => within(screen.getByRole("button", { name: goal }).closest<HTMLElement>("tr")!);
+    await screen.findByText("Triage lane 1");
+    const target = rowOf("Triage lane 1").getByText("Session ended").closest<HTMLElement>('[role="note"]')!;
+    act(() => target.focus());
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("closed it when the session ended");
+    expect(tip).not.toHaveTextContent(/idle/);
+    act(() => target.blur());
+    expect(rowOf("Triage lane 1").queryByText("Idle-closed")).toBeNull();
+    expect(rowOf("Triage lane 2").getByText("Idle-closed")).toBeInTheDocument();
+    expect(rowOf("Triage lane 3").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 3").getByText("Ungraded")).toBeInTheDocument();
+    expect(rowOf("Triage lane 4").getByText("Completed")).toBeInTheDocument();
+    expect(rowOf("Triage lane 4").getByText("Pass")).toBeInTheDocument();
+    expect(rowOf("Triage lane 5").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 5").getByText("Fail")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Grade" })).toBeInTheDocument();
   });
 });

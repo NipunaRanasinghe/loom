@@ -80,20 +80,22 @@ export const STATE_LABELS: Record<RunStateName, string> = {
   waiting_on_person: "Waiting on a person",
   stuck: "Stuck",
   unknown: "No live status",
-  completed: "Completed",
+  // A completed run is one its client closed as done, which says nothing of whether it
+  // succeeded: a coding plugin closes every session's run so. A grade says that.
+  completed: "Ended",
   failed: "Failed",
   cancelled: "Cancelled",
 };
 
-const CLOSED: Partial<Record<RunStateName, { lead: string; tone: BadgeState }>> = {
-  completed: { lead: STATE_LABELS.completed, tone: "success" },
-  failed: { lead: STATE_LABELS.failed, tone: "danger" },
-  cancelled: { lead: STATE_LABELS.cancelled, tone: "neutral" },
+const CLOSED: Partial<Record<RunStateName, { lead: string; tone: BadgeState; detail: string }>> = {
+  completed: { lead: STATE_LABELS.completed, tone: "neutral", detail: "" },
+  failed: { lead: STATE_LABELS.failed, tone: "danger", detail: "ended" },
+  cancelled: { lead: STATE_LABELS.cancelled, tone: "neutral", detail: "ended" },
 };
 
 export function stateWords(s: StateFacts, who: Who, now: number = Date.now()): StateText {
   const closed = CLOSED[s.state];
-  if (closed) return { ...closed, detail: "ended", time: s.state_since };
+  if (closed) return { ...closed, time: s.state_since };
   switch (s.state) {
     case "working":
       return { lead: STATE_LABELS.working, detail: "last activity", tone: "success", time: s.last_activity_at };

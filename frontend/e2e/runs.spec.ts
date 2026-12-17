@@ -34,7 +34,7 @@ test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) =>
   await page.locator("main table tbody button").first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("recalled keys")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Recall history" })).toBeVisible();
   await expect(dialog.getByRole("table", { name: "What this run read" })).toBeVisible();
   expect(errors).toEqual([]);
   expect(await violations(page)).toEqual([]);
@@ -150,7 +150,7 @@ test.describe("1400 px", () => {
       return range.getBoundingClientRect().right;
     };
     const label = await took.getByRole("button", { name: "Took" }).evaluate(textRight);
-    const number = await table.locator("tbody tr").first().locator("td").nth(5).evaluate(textRight);
+    const number = await table.locator("tbody tr").first().locator("td").nth(6).evaluate(textRight);
     expect(Math.abs(label - number)).toBeLessThanOrEqual(2);
     expect(await violations(page)).toEqual([]);
   });

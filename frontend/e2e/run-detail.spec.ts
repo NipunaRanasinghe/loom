@@ -20,8 +20,9 @@ test("a run's detail shows each section in order, in the run's own words", async
   expect(headings.filter((h) => SECTIONS.includes(h))).toEqual(SECTIONS);
   expect(calls["run.get"]?.[0]).toMatchObject({ namespace: NAMESPACE, run_id: "cc-detail" });
 
-  // The head: the closed state, in words, and the run's branch.
-  await expect(dialog.locator(".run-state")).toContainText("Completed: ended");
+  // The head: a closed run's status once, with no live state beside it, and the run's branch.
+  await expect(dialog.locator(".run-state")).toHaveCount(0);
+  await expect(dialog.getByText("Ended", { exact: true })).toHaveCount(1);
   await expect(dialog.getByText("feat/invoice-rename", { exact: true }).first()).toBeVisible();
   await expect(dialog.getByText("Renamed Invoice.total to amount across billing.")).toBeVisible();
   await expect(dialog.getByText("no passing check")).toBeVisible();

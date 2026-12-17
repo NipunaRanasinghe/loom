@@ -299,9 +299,9 @@
         "client": "claude-code",
         "checks": []
       },
-      "lead": "Completed",
-      "detail": "ended",
-      "want": "Completed: ended 1 d ago"
+      "lead": "Ended",
+      "detail": "",
+      "want": "Ended 1 d ago"
     },
     {
       "name": "failed 2 d ago",

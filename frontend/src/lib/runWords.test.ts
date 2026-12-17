@@ -177,7 +177,7 @@ describe("stateWords", () => {
       "neutral",
       null,
     ],
-    ["completed", facts({ state: "completed" }), YOU, "Completed", "ended", "success", "2026-09-21T11:48:00Z"],
+    ["completed", facts({ state: "completed" }), YOU, "Ended", "", "neutral", "2026-09-21T11:48:00Z"],
     ["failed", facts({ state: "failed" }), YOU, "Failed", "ended", "danger", "2026-09-21T11:48:00Z"],
     ["cancelled", facts({ state: "cancelled" }), YOU, "Cancelled", "ended", "neutral", "2026-09-21T11:48:00Z"],
   ] as const)("%s", (_, s, who, lead, detail, tone, time) => {

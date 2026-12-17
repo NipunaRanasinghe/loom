@@ -243,7 +243,7 @@ export function ActiveBoard(p: {
   const [loading, setLoading] = useState(false);
   const [seen, setSeen] = useState<Seen>(NOTHING_SEEN);
   const [othersOpen, setOthersOpen] = useState<Record<string, boolean>>({});
-  const [completedOpen, setCompletedOpen] = useState(false);
+  const [closedOpen, setClosedOpen] = useState(false);
   const [compare, setCompare] = useState<{ runs: { namespace: string; runId: string }[]; taskNote?: string } | null>(
     null,
   );
@@ -717,13 +717,9 @@ export function ActiveBoard(p: {
           </Fold>
         ))}
         {maintainersNote}
-        {board.completed.length > 0 && (
-          <Fold
-            label={`Completed (${board.completed.length})`}
-            open={completedOpen}
-            onToggle={() => setCompletedOpen((v) => !v)}
-          >
-            <div className="space-y-2">{board.completed.map(row)}</div>
+        {board.closed.length > 0 && (
+          <Fold label={`Closed (${board.closed.length})`} open={closedOpen} onToggle={() => setClosedOpen((v) => !v)}>
+            <div className="space-y-2">{board.closed.map(row)}</div>
           </Fold>
         )}
         {out.truncated && <p className="text-xs text-text-muted">{`Showing the first ${BOARD_LIMIT} runs.`}</p>}

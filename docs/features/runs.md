@@ -682,7 +682,9 @@ names an agent, a served item or a request opens it.
 
 - **Groups.** Your runs come first, under one heading a repository. Other people's runs
   in each repository sit in a closed "Other people" group, open when you have no active
-  run. The runs closed in the last hour are in a closed "Completed" group.
+  run. The runs closed in the last hour, completed, failed or cancelled, sit in a closed
+  "Closed" group, where a completed run's state reads "Ended": a client closes a run as
+  completed whether or not its task succeeded.
 - **A row** shows the run's state, the working directory on your runs or the person on
   others', and the goal, which opens the run's detail over the board. Under it: what the
   run is doing, its client, branch, namespace (when the board reads more than one),
@@ -1292,7 +1294,9 @@ for item in answer["items"]:
 ```
 
 The dashboard's "What this run read" names the namespaces the signed-in person can read,
-at most 100 with the person's own first, and never a repository or a tracker. It shows a
+at most 100 with the person's own first, and never a repository or a tracker. Above the
+list it counts the items the run was served (`returned` and `reported_and_served`) and
+those its agent reported relying on, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
@@ -2325,11 +2329,15 @@ removes `run` and `run_namespace`, and neither adds a history entry. A reload re
 run, and so does Back from a document, the recall history or a session's code lookups
 opened from it. Switching namespace removes `run` and `run_namespace`.
 
-The replay shows what `run.get` answers of the run, under the run's id:
+The replay shows what `run.get` answers of the run, under the run's id. Under the head
+come the run's status, as History draws it, and its story: the user request, the expected
+outcome, the final response, **Did it hold up?** with its grade, the memories it relied on
+and wrote, and **Observations and cost**. What it did on the way follows:
 
 - **The head**, for every run but an `mcp-`, `cur-` or `curq-` one, which have no [live
-  state](#live-state): its [state](#states) in words, with the time the state names
-  ("Waiting on you: question, asked 12m ago"), whose run it is, its client and its branch.
+  state](#live-state): its [state](#states) in words while it is open, with the time the
+  state names ("Waiting on you: question, asked 12m ago"), then whose run it is, its client
+  and its branch. A closed run's status says how it ended, so the head draws no state for it.
   A run with no live-state row, which expires 30 days after the run's last report, takes
   its state and client from its run row and names nobody. A run waiting on a question you
   can read has **Answer in Tasks** beside its state, which opens the oldest such question.
@@ -2357,8 +2365,14 @@ The replay shows what `run.get` answers of the run, under the run's id:
   namespace. A question settled by a precedent links the precedent's decision when you
   read its namespace. A run waiting on questions all asked into inboxes you do not read
   says "It waits on a question in an inbox you do not read."
+- **What this run read** ([what a run read](#what-a-run-read)), which counts the items the run
+  was served and those its agent reported relying on, then **Recall history**: the keys
+  the searches in the recall history returned under the run and those its close listed as
+  recalled, a record apart from the reads, and the link to the run's recall history.
 
-A section shows only when `run.get` answers its field, so against a server without it
+Checks, commits and PRs, intents, decisions and questions with nothing in them are not
+drawn as sections: one line under the rest names each ("No checks reported · No commits
+linked yet"). A section shows only when `run.get` answers its field, so against a server without it
 the replay shows the run as before rather than an empty section. A section whose part
 `run.get` could not read, which it answers empty and names in `degraded`
 (`run_get: checks_failed`), says so ("Couldn't read this run's checks, or which
@@ -2367,6 +2381,15 @@ requirements they cover.") rather than drawing it empty.
 A run that names its session has **Code lookups in this session** beside its session id,
 which opens [the session's timeline](code-index/agent-use.md#a-sessions-timeline) on the
 Repositories page from the run's start.
+
+History's **Status** column says how each run ended. A run its client closed as
+completed reads **Ended**, since a client closes a run so whether or not its task
+succeeded (a coding plugin closes every session's run with outcome `none`); a `pass` grade
+draws it as a green **Completed**. A close Loom made reads **Idle-closed** when no request
+named the run for the idle window or its MCP session went idle, and **Session ended**
+when its MCP session ended (`metadata.closed_by`). The **Grade** column shows **Pass**,
+**Fail** or **Ungraded**, and the grade filter (on a phone, in the View menu) lists the
+ungraded, graded, passed or failed runs (`run.list(grade=...)`).
 
 An address that names an agent opens the page on that agent's runs, with the runs that
 have no memory activity shown. The page does not write its agent filter to the address:
