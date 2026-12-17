@@ -27,7 +27,7 @@
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely
 // acts on alone.
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
@@ -144,13 +144,14 @@ export function blockState(text) {
   return words(found[0]) === words(instructionBlock()) ? "current" : "outdated";
 }
 
-/** The files a run of setup reads: the disk, with the text the run has staged
+/** The files a run of setup reads: the disk, with the text the run stages
  *  (`changes`, {file, text} under the path `file`'s symbolic links resolve
  *  to) in place of the disk's. A run that prints its change and one that
  *  writes it stage the same changes, so both decide alike, also where one
  *  change decides the next. Keyed by that path, a change to AGENTS.md is what
  *  a CLAUDE.md that links to it reads. */
-function viewOf(changes) {
+function viewOf() {
+  const changes = new Map();
   return {
     changes,
     /** The text the run staged for `file`, undefined where it staged none. */
@@ -173,7 +174,7 @@ function viewOf(changes) {
 }
 
 /** The files as they are. Nothing stages a change here. */
-const DISK = viewOf(new Map());
+const DISK = viewOf();
 
 /** The file's text for a write, "" where there is no file. Throws for a file
  *  that cannot be read and for bytes that are not UTF-8: a write from either
@@ -334,11 +335,23 @@ export function instructionFile(root, client, view = DISK) {
 /** The CLAUDE.md that holds the Loom block and nothing else beside an
  *  AGENTS.md with text of the repository's own, "" where there is none.
  *  Only setup writes such a file, and with it Claude Code reads the block in
- *  place of the repository's instructions. */
+ *  place of the repository's instructions. Setup writes no symbolic link: a
+ *  CLAUDE.md that is one is the person's layout, and emptying it would empty
+ *  the file it links to, an AGENTS.md or one outside the repository. */
 function blockOnlyClaude(root, client, view = DISK) {
   const present = claudeFiles(root).filter((f) => hasText(f, view));
   if (client === "codex" || present.length !== 1 || !agentsFiles(root, view).some((f) => ownText(f, view))) return "";
-  return holdsBlock(present[0], view) && !ownText(present[0], view) ? present[0] : "";
+  const [claude] = present;
+  return holdsBlock(claude, view) && !ownText(claude, view) && !isLink(claude) ? claude : "";
+}
+
+/** Whether `file` is a symbolic link; false where it is missing. */
+function isLink(file) {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /** {importer, because, spelled}: the CLAUDE.md that has to import the
@@ -500,7 +513,7 @@ function stageInstructions(root, client, remove, view) {
  *  step throws; with `write`, where a file cannot be written, naming the
  *  files the run wrote before it. */
 export function applyInstructions(root, { client, remove = false, pointers = false, write = false }) {
-  const view = viewOf(new Map());
+  const view = viewOf();
   let done = stageInstructions(root, client, remove || pointers, view);
   const steps = [done];
   while (pointers && done.action === "removed") {
@@ -513,7 +526,8 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
     try {
       writeFileSync(file, text);
     } catch (e) {
-      throw new Error(written.length ? `${e.message} (setup had written ${written.join(" and ")})` : e.message);
+      if (!written.length) throw e;
+      throw new Error(`${e.message} (setup had written ${written.join(" and ")})`, { cause: e });
     }
     written.push(file);
   }

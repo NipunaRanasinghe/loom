@@ -742,8 +742,8 @@ and says why, in three cases:
 What a run of setup does and leaves alone:
 
 - **Prints by default.** Without `--write` setup changes no file. It prints a `loom:` line
-  for each change (the block to add, replace or remove and the file, a line to add) and
-  then the block, and ends its lines with one that says it changed no file.
+  for each change (the block to add, replace or remove and the file, a line to add), then
+  one that says it changed no file and any repository-documents line, then the block.
 - **Idempotent.** A second run with `--write` changes nothing. After a plugin update
   changes the wording the same command replaces the block in place; after the
   `prompt_pack` option changes, or the repository's index becomes ready, it writes the

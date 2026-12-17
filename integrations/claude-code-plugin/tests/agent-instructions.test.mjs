@@ -805,6 +805,23 @@ test("a CLAUDE.md that links to AGENTS.md is that file: setup writes the block t
   assert.equal(fs.realpathSync(again.file), fs.realpathSync(agents), "the link or its target, one file");
 });
 
+test("a CLAUDE.md that is a link to a file of the block alone is the person's layout: setup empties neither", (t) => {
+  const opts = { client: "claude-code" };
+  for (const [planted, target] of [
+    [{ "AGENTS.md": `${BLOCK}\n`, ".claude/AGENTS.md": RULES }, "AGENTS.md"],
+    [{ "AGENTS.md": RULES, ".claude/AGENTS.md": `${BLOCK}\n` }, path.join(".claude", "AGENTS.md")],
+  ]) {
+    const root = plant(planted);
+    const claude = path.join(root, "CLAUDE.md");
+    if (!linkFile(target, claude)) return t.skip("the system refuses a file symlink");
+    assert.equal(instructionStatus(root, "claude-code").state, "current", target);
+    assert.deepEqual(applyInstructions(root, opts), [{ file: claude, action: "unchanged" }], target);
+    assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged" }, target);
+    assert.equal(fs.readFileSync(path.join(root, target), "utf8"), `${BLOCK}\n`, target);
+    assert.ok(fs.lstatSync(claude).isSymbolicLink(), target);
+  }
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
@@ -817,11 +834,10 @@ test("a write that fails after another names the file setup wrote first", (t) =>
   } catch {
     writable = false;
   }
-  // Root, and a file system without permission bits, write it anyway.
-  if (writable) return;
+  if (writable) return t.skip("root, or a file system without permission bits, writes the file anyway");
   assert.throws(
     () => apply(root, { client: "claude-code" }),
-    (e) => e.code === undefined && e.message.endsWith(`(setup had written ${agents})`),
+    (e) => e.cause instanceof Error && e.message.endsWith(`(setup had written ${agents})`),
   );
   assert.deepEqual(tree(root), { "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.md": `${BLOCK}\n` });
 });
