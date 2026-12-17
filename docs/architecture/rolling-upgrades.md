@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fifteen steps:
+     the start runs them first. N names sixteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,7 +6552,9 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     compiler-tier batches still to apply (rule 408), `head_copied:namespaces`, which copies
+     the namespace registry into its Postgres head and keeps the ClickHouse table as the
+     head's mirror (rule 424), `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
      (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
      abandoned projection failures (rule 423). A step may be added only by a release whose

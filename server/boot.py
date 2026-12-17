@@ -542,6 +542,17 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+# The registry's rows into its Postgres head (`server.core.pg_registry`).
+COPY_NAMESPACES = "head_copied:namespaces"
+
+
+def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its registry steps on the head."""
+    from server.core import pg_registry
+
+    return pg_registry.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -558,17 +569,6 @@ def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
     from server.memory.app import projection_repair_boot
 
     return projection_repair_boot.mode_step(ch, unfinished)
-
-
-# The registry's rows into its Postgres head (`server.core.pg_registry`).
-COPY_NAMESPACES = "head_copied:namespaces"
-
-
-def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: an erasure saga still open runs its registry steps on the head."""
-    from server.core import pg_registry
-
-    return pg_registry.copy_step(ch)
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
@@ -599,12 +599,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    COPY_NAMESPACES: _copy_namespaces,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
-    COPY_NAMESPACES: _copy_namespaces,
 }
 
 

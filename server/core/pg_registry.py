@@ -26,7 +26,15 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import ch_params, grant_cache, mode_steps, pg, pg_generations, pg_mirrors
+from server.core import (
+    boot_copies,
+    ch_params,
+    grant_cache,
+    mode_steps,
+    pg,
+    pg_generations,
+    pg_mirrors,
+)
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.numbers import FLOAT32_MAX
@@ -559,8 +567,6 @@ def skipping(column: str = "org") -> Iterator[Skipping]:
 
 # -- the boot's copy ----------------------------------------------------------------------
 
-_COPY_PAGE = 1000  # not a setting: rows a page of the copy reads and inserts
-
 
 def sanitized(row: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     """A ClickHouse row as the copy stores it, and whether it changed anything: free text
@@ -591,23 +597,17 @@ def _surrogates_out(text: str) -> str:
 
 def copy_step(ch: Any) -> mode_steps.Step:
     """The one-time step that copies ClickHouse's rows into the head, a page at a time in
-    key order (`server.core.mode_steps`), at the first boot of this build. Each page reads
-    the ClickHouse table as its source (`pg_mirrors.source_read`), so it waits on no
-    delivery; a row the copy had to change owes its delivery, so the mirror then holds what
-    Postgres does. A row already copied is left as it is."""
+    key order (`server.core.mode_steps`, `server.core.boot_copies`), at the first boot of
+    this build. Each page reads the ClickHouse table as its source
+    (`pg_mirrors.source_read`), so it waits on no delivery; a row the copy had to change
+    owes its delivery, so the mirror then holds what Postgres does. A row already copied
+    is left as it is."""
 
     async def page(after: Any) -> mode_steps.Page:
-        org, namespace = after if after else ("", "")
         with pg_mirrors.source_read():
-            rows = await ch.query_all(
-                "SELECT * FROM loom.namespaces FINAL "
-                "WHERE (org, namespace) > ({org:String}, {ns:String}) "
-                "ORDER BY org, namespace LIMIT {n:UInt32}",
-                params={"org": org, "ns": namespace, "n": _COPY_PAGE},
+            rows, last = await boot_copies.walk(
+                ch, TABLE, ("org", "namespace"), NAMES, after, partition=("org",)
             )
-        if not rows:
-            return mode_steps.Page(None, None)
-        last = [str(rows[-1]["org"]), str(rows[-1]["namespace"])]
 
         async def insert(conn: Any) -> int:
             return await _copy_page(conn, rows)
@@ -672,7 +672,7 @@ async def rebuild_mirror(ch: Any) -> int:
                 "ORDER BY org, namespace LIMIT $3",
                 after[0],
                 after[1],
-                _COPY_PAGE,
+                _WALK_PAGE,
             )
             if not rows:
                 break
