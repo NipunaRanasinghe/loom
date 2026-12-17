@@ -109,8 +109,8 @@ describe("relianceCounts", () => {
   it("counts the served items and the reported ones, a cut list's served as a floor", () => {
     const item = (state: string) => ({ kind: "memory", key: state, state, revisions: [], last_served_at: "" });
     const items = ["returned", "reported_and_served", "reported", "not_recorded"].map(item);
-    expect(relianceCounts(items, false)).toBe("2 served to this run · 3 reported as relied on");
-    expect(relianceCounts(items, true)).toBe("At least 2 served to this run · 3 reported as relied on");
+    expect(relianceCounts(items, false)).toBe("3 served to this run · 3 reported as relied on");
+    expect(relianceCounts(items, true)).toBe("At least 3 served to this run · 3 reported as relied on");
   });
 });
 

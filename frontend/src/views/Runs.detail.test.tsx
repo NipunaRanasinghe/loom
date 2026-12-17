@@ -592,7 +592,7 @@ describe("Runs page", () => {
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("2 served to this run · 2 reported as relied on")).toBeInTheDocument();
+    expect(await within(dialog).findByText("3 served to this run · 2 reported as relied on")).toBeInTheDocument();
     expect(within(dialog).queryByText("Recalled", { selector: "dt" })).toBeNull();
     expect(dialog).not.toHaveTextContent("n/a");
   });
@@ -663,6 +663,41 @@ describe("Runs page", () => {
     dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Working")).toBeInTheDocument();
     expect(within(dialog).queryByText("Active")).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
+
+    // Listed while active, opened after its close: run.get's status is drawn.
+    listRuns.mockResolvedValue([active]);
+    getRun.mockResolvedValue(detail({ run: full, state: live("completed") }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Ended")).toBeInTheDocument();
+  });
+
+  // Fails when an open run is said to have reported no memory activity: its close reports.
+  it("says nothing of memory activity on an open run", async () => {
+    const open = row({ status: "active", duration_ms: 0 });
+    listRuns.mockResolvedValue([open]);
+    getRun.mockResolvedValue(detail({ run: open }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Observations");
+    expect(within(dialog).queryByText(/reported no memory activity|inferred from a connection/)).toBeNull();
+  });
+
+  // Fails when a close the client sent is said to be Loom's: a `closed_by` Loom never writes.
+  it("says an inferred run its client closed was closed by its client", async () => {
+    listRuns.mockResolvedValue([row({ metadata: { implicit: true, closed_by: "sdk_close" } })]);
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    const alert = within(dialog).getByText(/inferred from a connection/);
+    expect(alert).toHaveTextContent("its client closed it rather than the agent completing it");
+    expect(alert).not.toHaveTextContent("Loom closed it");
   });
 
   // Fails when a run Loom closed at its MCP session's end is said to have closed on idle.

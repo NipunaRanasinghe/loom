@@ -76,8 +76,9 @@ interface Listing {
   request: boolean;
 }
 
-// The states of an item the run was served, and of one its agent reported relying on.
-const SERVED = new Set(["returned", "reported_and_served"]);
+// The states of an item the run was served, and of one its agent reported relying on. A
+// `reported` item was served too: its report names no version, or another one.
+const SERVED = new Set(["returned", "reported", "reported_and_served"]);
 const REPORTED = new Set(["reported", "reported_and_served", "not_recorded"]);
 
 /** The list's counts: how many items it holds that the run was served, and how many the

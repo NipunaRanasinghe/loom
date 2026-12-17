@@ -165,8 +165,9 @@ describe("Runs row renders", () => {
         run(3),
         { ...run(4), grade: "pass" },
         { ...run(5), grade: "fail" },
+        { ...run(6), agent: "loom-curator", run_id: "cur-1790000000" },
       ],
-      total: 5,
+      total: 6,
       paged: true,
     });
     render(<Runs />);
@@ -186,6 +187,8 @@ describe("Runs row renders", () => {
     expect(rowOf("Triage lane 4").getByText("Pass")).toBeInTheDocument();
     expect(rowOf("Triage lane 5").getByText("Ended")).toBeInTheDocument();
     expect(rowOf("Triage lane 5").getByText("Fail")).toBeInTheDocument();
+    // A curator pass takes no grade, so it is not drawn as owed one.
+    expect(rowOf("Triage lane 6").queryByText("Ungraded")).toBeNull();
     expect(screen.getByRole("columnheader", { name: "Grade" })).toBeInTheDocument();
   });
 });

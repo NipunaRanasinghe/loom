@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunRow } from "../api";
 import { StoreWritesSection, WroteCell, storeWrites } from "./StoreWrites";
@@ -74,9 +75,11 @@ describe("WroteCell", () => {
 
   // Fails when an active run reads as having written nothing: run.list's list is the one
   // its close stores.
-  it("shows no figure for an active run, whose close counts what it wrote", () => {
+  it("shows no figure for an active run, whose close counts what it wrote", async () => {
     render(<WroteCell run={{ ...run(counts(), []), status: "active" }} />);
-    expect(screen.getByText("—")).toHaveAttribute("title", "Counted when the run closes");
+    expect(screen.getByRole("note")).toHaveTextContent(/^—$/);
+    await userEvent.tab();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Counted when the run closes");
   });
 });
 

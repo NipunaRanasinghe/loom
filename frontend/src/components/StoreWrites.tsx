@@ -1,5 +1,5 @@
 import type { RunRow } from "../api";
-import { Panel, SectionHeading } from "./ui";
+import { Panel, SectionHeading, TipTarget } from "./ui";
 
 /**
  * Which store a coding session saved to, as its run carries it (`metadata.store_writes`,
@@ -45,9 +45,9 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
   // run.list's list is the one the run's close stores: an active run's would read 0.
   if (run.status === "active")
     return (
-      <span className={className} title="Counted when the run closes">
-        —
-      </span>
+      <TipTarget tip="Counted when the run closes">
+        <span className={className}>—</span>
+      </TipTarget>
     );
   const native = storeWrites(run);
   return (

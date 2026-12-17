@@ -90,7 +90,7 @@ const ReviewBriefDrawer = lazy(() =>
   import("./code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
 );
 
-// The eleven fields a run row reads of the twenty a run carries; the replay reads the rest
+// The eleven fields a run row reads of those a run carries; the replay reads the rest
 // (the request, the expected outcome, the response, the confidence) from run.get.
 export const RUNS_FIELDS = [
   "run_id",
@@ -115,11 +115,9 @@ export const RUNS_FIELDS = [
  * a request. The run detail dialog opens over either.
  *
  * History has one row per run: what the agent set out to do, how it ended, which
- * memories it RELIED on (its own report), what it wrote (derived from
- * loom.memory.run_id), and — in the replay — what it recalled, observed
- * and cost. Everything except goal / status / memories_used is derived at
- * read time by run.get, so this view never disagrees with the planes it
- * summarises.
+ * memories it RELIED on (its own report), what it wrote (the memories under its run_id,
+ * as its close counted them), and — in the replay — what it recalled, observed and cost,
+ * which run.get derives at read time with what the run wrote so far.
  *
  * run.list pages, sorts and searches on the server: the page asks for one page (offset,
  * limit, order_by, q and the filters) and shows the server's total. A server a release
@@ -204,14 +202,26 @@ function StatusBadge({ run }: { run: Pick<RunRow, "status" | "metadata" | "grade
 }
 
 /** Who closed the run when Loom did (`metadata.closed_by`: `idle`, `mcp_idle`,
- *  `mcp_session_end`); "" for a close its client sent. */
+ *  `mcp_session_end`); "" for a close its client sent, which an SDK once marked
+ *  `sdk_close`. */
 function closedBy(m: Record<string, unknown> | undefined): string {
   const by = m?.closed_by;
-  return typeof by === "string" ? by : "";
+  return typeof by === "string" && Object.hasOwn(CLOSED_BY, by) ? by : "";
 }
 
-/** A run's grade: whether its result held up, once someone said so. */
-function GradeBadge({ grade }: { grade: string }) {
+/** How an inferred run was closed, in the words of its replay. */
+const INFERRED_CLOSE: Record<string, string> = {
+  idle: "Loom closed it when the session went idle",
+  mcp_idle: "Loom closed it when the session went idle",
+  mcp_session_end: "Loom closed it when its session ended",
+  "": "its client closed it",
+};
+
+/** A run's grade: whether its result held up, once someone said so. A curator pass takes
+ *  none, so it draws nothing. */
+function GradeBadge({ run }: { run: RunRow }) {
+  const grade = run.grade ?? "";
+  if (isPassRun(run)) return null;
   if (grade === "pass") return <Badge text="Pass" state="success" size="sm" />;
   if (grade === "fail") return <Badge text="Fail" state="danger" size="sm" />;
   return <span className="text-text-muted">Ungraded</span>;
@@ -492,7 +502,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
         ),
       },
       { label: <StatusBadge run={r} /> },
-      { label: <GradeBadge grade={r.grade ?? ""} /> },
+      { label: <GradeBadge run={r} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
       { label: <WroteCell run={r} className={NUMERIC} /> },
@@ -574,7 +584,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
               </span>
               {r.grade && (
                 <span className="list-row-control shrink-0">
-                  <GradeBadge grade={r.grade} />
+                  <GradeBadge run={r} />
                 </span>
               )}
             </div>
@@ -1197,8 +1207,8 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
         <ListState
           kind="filtered"
           things={hideConn ? "runs with memory activity" : "runs"}
-          // The typed words alone; with a status or agent picked too, "the filters in force".
-          filter={(!filter && !agent && !servedKey && q) || undefined}
+          // The typed words alone; with a status, grade or agent picked too, "the filters in force".
+          filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
           // The word that found no run may be a request's id: a status, an agent or a served
           // key alone has no word to look for.
@@ -1466,15 +1476,15 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
-  // The memories written under the run: run.get's live read, else the list row's.
-  // run.get's live list, top-level or in its run row as a server sends it.
+  // The memories written under the run: run.get's live read (top-level, or in its run row
+  // on a server that sends none there), else the list row's.
   const written = detail?.memories_written || fetched?.memories_written || open?.memories_written || [];
   const notFound = opened?.row === null && missing === opened.id;
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
   const elsewhere = runScope.namespace !== identity.namespace;
-  // The open run with what it wrote as `written` reads it.
-  const liveRow = open && { ...open, memories_written: written };
+  // The run as run.get answers it, with what it wrote as `written` reads it.
+  const liveRow = replayed && { ...replayed, memories_written: written };
   // Grading stays in view for a role that cannot grade, with the role it needs on the run's
   // namespace.
   const gradeReason = callReason(
@@ -1574,7 +1584,7 @@ export function Runs() {
         {open && (
           <div className="text-xs text-text-muted mt-1 mb-4 flex items-center gap-2 flex-wrap">
             {/* An open run's live state above says what it is doing: "Active" would repeat it. */}
-            {(open.status !== "active" || !detail?.state) && <StatusBadge run={replayed ?? open} />}
+            {(replayed?.status !== "active" || !detail?.state) && <StatusBadge run={replayed ?? open} />}
             {offRecord(open) && <OffRecordBadge />}
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
@@ -1617,22 +1627,25 @@ export function Runs() {
               <Alert
                 state="neutral"
                 size="small"
-                text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and Loom closed it when ${
-                  closedBy(liveRow.metadata) === "mcp_session_end" ? "its session ended" : "the session went idle"
+                text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
+                  INFERRED_CLOSE[closedBy(liveRow.metadata)]
                 } rather than the agent completing it. Its status is not a reported outcome.`}
               />
             )}
-          {liveRow && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
-            <Alert
-              state="neutral"
-              size="small"
-              text={`This run reported no memory activity: the agent started it and ${
-                closedBy(liveRow.metadata)
-                  ? "never completed it"
-                  : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
-              }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
-            />
-          )}
+          {liveRow &&
+            liveRow.status !== "active" &&
+            reportedNoMemory(liveRow) &&
+            !metaBool(liveRow.metadata, "implicit") && (
+              <Alert
+                state="neutral"
+                size="small"
+                text={`This run reported no memory activity: the agent started it and ${
+                  closedBy(liveRow.metadata)
+                    ? "never completed it"
+                    : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
+                }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
+              />
+            )}
           {open && detailLoading && <Loading layout="inline" label={DETAILS_LOADING} />}
           {/* The run's story comes first: what it was asked, how it ended and whether that held
               up, the memory it relied on and wrote, and what it cost. What it did on the way

@@ -1295,7 +1295,7 @@ for item in answer["items"]:
 
 The dashboard's "What this run read" names the namespaces the signed-in person can read,
 at most 100 with the person's own first, and never a repository or a tracker. Above the
-list it counts the items the run was served (`returned` and `reported_and_served`) and
+list it counts the items the run was served (`returned`, `reported` and `reported_and_served`) and
 those its agent reported relying on, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
@@ -2329,20 +2329,21 @@ removes `run` and `run_namespace`, and neither adds a history entry. A reload re
 run, and so does Back from a document, the recall history or a session's code lookups
 opened from it. Switching namespace removes `run` and `run_namespace`.
 
-The replay shows what `run.get` answers of the run, under the run's id. Under the head
-come the run's status, as History draws it, and its story: the user request, the expected
-outcome, the final response, **Did it hold up?** with its grade, the memories it relied on
-and wrote, and **Observations and cost**. What it did on the way follows:
+The replay shows what `run.get` answers of the run, under the run's id. Its head, for
+every run but an `mcp-`, `cur-` or `curq-` one, which have no [live state](#live-state),
+shows the run's [state](#states) in words while it is open, with the time the state names
+("Waiting on you: question, asked 12m ago"), then whose run it is, its client and its
+branch. A run with no live-state row, which expires 30 days after the run's last report,
+takes its state and client from its run row and names nobody. A run waiting on a question
+you can read has **Answer in Tasks** beside its state, which opens the oldest such
+question. A run whose live state `run.get` could not read says "Couldn't read this run's
+live state." in its place.
 
-- **The head**, for every run but an `mcp-`, `cur-` or `curq-` one, which have no [live
-  state](#live-state): its [state](#states) in words while it is open, with the time the
-  state names ("Waiting on you: question, asked 12m ago"), then whose run it is, its client
-  and its branch. A closed run's status says how it ended, so the head draws no state for it.
-  A run with no live-state row, which expires 30 days after the run's last report, takes
-  its state and client from its run row and names nobody. A run waiting on a question you
-  can read has **Answer in Tasks** beside its state, which opens the oldest such question.
-  A run whose live state `run.get` could not read says "Couldn't read this run's live
-  state." in its place.
+Under the head come the run's status, as History draws it, for a closed run and for one
+with no live state to say it, and its story: the user request, the expected outcome, the
+final response, **Did it hold up?** with its grade, the memories it relied on and wrote,
+and **Observations and cost**. What it did on the way follows:
+
 - **Summary**: what it did and the items it dropped. The Claude Code and Codex plugins
   fill it from the session's briefs ([a summary from a session
   brief](#change-summary-and-requirements)), so with none their active run reads "Written

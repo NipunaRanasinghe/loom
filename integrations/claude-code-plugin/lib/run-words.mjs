@@ -20,10 +20,12 @@ const WAITING_DETAIL = new Map([
   ["asked_in_session", "question in the session, asked"],
   ["turn_ended", "replied"],
 ]);
-const CLOSED_LEADS = new Map([
-  ["completed", "Completed"],
-  ["failed", "Failed"],
-  ["cancelled", "Cancelled"],
+// A closed run's lead and detail. A completed run is one its client closed as done, which
+// says nothing of whether it succeeded, so it reads "Ended"; a grade says that.
+const CLOSED = new Map([
+  ["completed", ["Ended", ""]],
+  ["failed", ["Failed", "ended"]],
+  ["cancelled", ["Cancelled", "ended"]],
 ]);
 const NO_LIVE_STATUS = "No live status";
 const FAILED = new Set(["fail", "error"]);
@@ -47,7 +49,7 @@ function who(actor, own) {
 export function stateWords(row, { own, now = Date.now() }) {
   const state = String(row.state || "");
   const reason = String(row.reason || "");
-  if (CLOSED_LEADS.has(state)) return [CLOSED_LEADS.get(state), "ended", row.state_since];
+  if (CLOSED.has(state)) return [...CLOSED.get(state), row.state_since];
   if (state === "working") return ["Working", "last activity", row.last_activity_at];
   if (state === "waiting_on_person") {
     return [`Waiting on ${who(String(row.actor || ""), own)}`, WAITING_DETAIL.get(reason) ?? "", row.state_since];
