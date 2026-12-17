@@ -174,6 +174,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.namespaces", (("namespace", "text"),)),
     Batch("loom.namespace_grants", (("namespace", "text"), ("subject", "text"))),
+    # A group's member rows before the group.
+    Batch("loom.principal_group_members", (("group_id", "text"), ("member", "text"))),
+    Batch("loom.principal_groups", (("group_id", "text"),)),
+    Batch("loom.collections", (("namespace", "text"),)),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).

@@ -678,15 +678,10 @@ def sanitized(row: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
         elif column == "released_aliases":
             out[column] = [v for v in value if not pg.unstorable(v)]
         elif isinstance(value, list):
-            out[column] = [_surrogates_out(v) for v in value]
+            out[column] = [pg.storable_text(v) for v in value]
         else:
-            out[column] = _surrogates_out(value)
+            out[column] = pg.storable_text(value)
     return out, changed
-
-
-def _surrogates_out(text: str) -> str:
-    """Free text as Postgres can store it: no NUL, a lone surrogate as U+FFFD."""
-    return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text if c != "\x00")
 
 
 def copy_step(ch: Any) -> mode_steps.Step:

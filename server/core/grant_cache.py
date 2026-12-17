@@ -97,10 +97,17 @@ _entries: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.grants", maxsize
 _org_values: TtlCache[_Key, _Entry] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.org_values", maxsize=10_000
 )
+# Each principal's groups under the Postgres authority (`member_value`), keyed (org,
+# principal): one read of the members' index a principal, kept as an org value is and
+# dropped with the org's GROUPS value.
+_member_values: TtlCache[_Key, _Entry] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.member_values", maxsize=10_000
+)
 # The read in flight per key of each, and the mark when it began.
 _Loading = dict[_Key, tuple[asyncio.Task[Any], int | None]]
 _loading: _Loading = {}
 _org_loading: _Loading = {}
+_member_loading: _Loading = {}
 # Every read until it ends: an invalidation drops it from its `_loading`, not from here.
 _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
@@ -136,6 +143,22 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
         return served
     loaded: T = await shared_load(
         _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
+    )
+    return loaded
+
+
+async def member_value[T](org: str, principal: str, load: Callable[[str, str], Awaitable[T]]) -> T:
+    """`load(org, principal)`, kept per principal as `org_value` keeps the org's groups:
+    until this process makes a group change in the org, the org's GROUPS watermark moves,
+    or the TTL passes."""
+    key = (org, principal)
+    writes = _writes(org, GROUPS)
+    hit = _member_values.get(key)
+    if hit is not None and _served(hit, writes):
+        served: T = hit[2]
+        return served
+    loaded: T = await shared_load(
+        _member_loading, key, writes, lambda: _load_member_value(key, load, writes)
     )
     return loaded
 
@@ -203,12 +226,26 @@ async def _load_org_value(
     return value
 
 
+async def _load_member_value(
+    key: _Key, load: Callable[[str, str], Awaitable[Any]], writes: int | None
+) -> Any:
+    generation = _generation[(key[0], GROUPS)]
+    value = await load(*key)
+    if _generation[(key[0], GROUPS)] == generation and not _unread(writes):
+        _keep(_member_values, key, writes, value)
+    return value
+
+
 def invalidate(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
     """Drop, in this process, what a change of `kind` in `org` makes stale, and
     any read of it in flight: for GRANTS the cached grants whose read covered
-    one of `subjects` (every one with None), else the org's value of `kind`.
-    `changed` also tells every other process."""
+    one of `subjects` (every one with None), else the org's value of `kind`, and
+    for GROUPS each principal's groups. `changed` also tells every other process."""
     _generation[(org, kind)] += 1
+    if kind == GROUPS:
+        _member_values.pop_where(lambda key, _entry: key[0] == org)
+        for key in [k for k in _member_loading if k[0] == org]:
+            del _member_loading[key]
     if kind != GRANTS:
         _org_values.pop((org, kind))
         _org_loading.pop((org, kind), None)
@@ -233,6 +270,19 @@ async def announced(
         yield
     finally:
         await changed(org, subjects, kind=kind)
+
+
+@asynccontextmanager
+async def clickhouse_announced(org: str, *, kind: str) -> AsyncIterator[None]:
+    """`announced` under ClickHouse-only. Under Postgres nothing: each head write of the
+    block moves the generation of `kind` in its own transaction (`writing`)."""
+    from server.core import pg
+
+    if pg.enabled():
+        yield
+        return
+    async with announced(org, kind=kind):
+        yield
 
 
 async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
@@ -376,6 +426,8 @@ def clear() -> None:
     _loading.clear()
     _org_values.clear()
     _org_loading.clear()
+    _member_values.clear()
+    _member_loading.clear()
     _watching = False
     _polled_at = None
     _seen.clear()

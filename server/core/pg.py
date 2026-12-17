@@ -393,6 +393,11 @@ def refuse_unstorable(values: Mapping[str, Any]) -> None:
             )
 
 
+def storable_text(text: str) -> str:
+    """Free text as Postgres can store it: no NUL, a lone surrogate as U+FFFD."""
+    return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text if c != "\x00")
+
+
 # A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
 # surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
 ENCODED = "$loom_base64"

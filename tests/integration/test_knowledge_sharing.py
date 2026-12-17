@@ -16,7 +16,15 @@ import pytest
 
 from tests import end_user_issuer
 from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
-from tests.integration._resources import connected, grant_rows, stored_grants, unique_org
+from tests.integration._resources import (
+    connected,
+    grant_rows,
+    stored_grants,
+    stored_groups,
+    stored_tree,
+    tree_rows,
+    unique_org,
+)
 from tests.integration._sources import CONFIG, NAME, retirement, seed_source
 
 pytestmark = pytest.mark.slow
@@ -505,11 +513,7 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
         parameters={"o": gw.org},
     ).result_rows[0][0]
     grants = sum(g["subject"] == "user:bob" and g["revoked_at"] is None for g in _grants_of(gw.org))
-    groups = ch_client.query(
-        "SELECT count() FROM loom.principal_groups FINAL WHERE org = {o:String} "
-        "AND has(members, 'user:bob') AND NOT deleted",
-        parameters={"o": gw.org},
-    ).result_rows[0][0]
+    groups = sum("user:bob" in g["members"] and not g["deleted"] for g in _groups_of(gw.org))
     edited = ch_client.query(
         "SELECT count() FROM loom.documents FINAL WHERE org = {o:String} AND namespace = {n:String}"
         " AND source_uri = {u:String} AND superseded_at IS NULL",
@@ -546,16 +550,13 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
     assert [row["message_id"] for row in rows] == ["m1"], rows
 
 
-def test_a_create_cut_short_is_finished_by_its_creator_alone(gw: Gateway, ch_client: Any) -> None:
+def test_a_create_cut_short_is_finished_by_its_creator_alone(gw: Gateway) -> None:
     import time
 
     name = f"col-cut-{uuid.uuid4().hex[:6]}"
     # The tree row and the creator's grant landed; the directory row did not.
-    ch_client.insert(
-        "loom.collections",
-        [[gw.org, name, "", "user:alice", 0, time.time_ns()]],
-        column_names=["org", "namespace", "parent", "owner", "deleted", "version"],
-    )
+    row = {"org": gw.org, "namespace": name, "parent": "", "owner": "user:alice"}
+    _plant_tree_row(row | {"deleted": False, "version": time.time_ns()})
     assert gw.call("bob", "collection.create", {"namespace": name}).status_code == 409
     out = gw.ok("alice", "collection.create", {"namespace": name})
     assert out["created"] is True
@@ -899,12 +900,12 @@ def test_an_erased_users_id_leaves_the_collections_and_grants_they_made(
             parameters={"o": gw.org},
         ).result_rows[0][0]
         for table, where in (
-            ("loom.collections", "owner = 'user:bob'"),
             ("loom.namespaces", "owner_email = 'user:bob'"),
             ("loom.subject_last_seen", "subject = 'user:bob'"),
         )
     }
     left["loom.namespace_grants"] = sum(g["granted_by"] == "user:bob" for g in _grants_of(gw.org))
+    left["loom.collections"] = sum(r["owner"] == "user:bob" for r in _tree_of(gw.org))
     assert left == dict.fromkeys(left, 0), left
     assert _ledgered() == 0, "bob's calls stay in the ledger for cost, with no subject"
     carol = gw.ok("carol", "collection.list", {})["collections"]
@@ -1231,3 +1232,24 @@ def _plant_grant(org: str, namespace: str, subject: str, version: int) -> None:
     row = {"org": org, "namespace": namespace, "subject": subject, "role": "admin"}
     row |= {"granted_by": "test", "version": version, "status": "active"}
     asyncio.run(connected(lambda: grant_rows(get_client(), [row])))
+
+
+def _groups_of(org: str) -> list[dict[str, Any]]:
+    """Every group of `org` with its members, where the server stores them."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_groups(get_client(), org)))
+
+
+def _tree_of(org: str) -> list[dict[str, Any]]:
+    """Every collection tree row of `org`, where the server stores it."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_tree(get_client(), org)))
+
+
+def _plant_tree_row(row: dict[str, Any]) -> None:
+    """A tree row written straight to the store, as no op would write it."""
+    from server.core.ch import get_client
+
+    asyncio.run(connected(lambda: tree_rows(get_client(), [row])))

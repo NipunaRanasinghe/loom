@@ -128,10 +128,11 @@ STATE_TABLES: dict[str, str] = {
     f" AND {LIVE_SESSION_ROWS}",
 }
 
-# The state tables whose rows live in Postgres under its authority, their ClickHouse rows
-# left frozen by their copy: the Postgres in-use reads (`steps_pg.pg_holds_namespace`,
-# `pg_holds_org`) take their place.
-POSTGRES_HEADS = frozenset({"loom.namespace_grants"})
+# The tables whose rows live in Postgres under its authority, their ClickHouse rows left
+# frozen by their copy: the state legs of `in_use` and the org probe leave them out, and
+# the Postgres in-use reads (`steps_pg.pg_holds_namespace`, `pg_holds_org`) take their
+# place. `loom.principal_groups` is not a state table; only the org probe reads it.
+POSTGRES_HEADS = frozenset({"loom.namespace_grants", "loom.collections", "loom.principal_groups"})
 
 # The census tables a request writes a row about itself in, under the name it names,
 # registered or not: a latency reading, an exposure, a search's trace. They record that

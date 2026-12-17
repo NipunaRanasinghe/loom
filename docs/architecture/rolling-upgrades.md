@@ -7277,6 +7277,28 @@ full stop covers it.
      it. Under the ClickHouse authority N reads and writes the table as N-1. A rollback is
      the full stop's restore of both stores. The mixed-version gate does not check this
      rule.
+376. **Principal groups and the collection tree in Postgres** (`loom.principal_groups`,
+     `loom.principal_group_members` and `loom.collections`, Postgres migration
+     `070_principal_groups_collections.sql`): under the Postgres authority N reads and
+     writes every group, with one member row a member, and every tree row in their Postgres
+     heads. Each group write, and each tree write but a user erasure's blanking of a
+     creator, which changes no access, runs in the transaction that moves the org's groups
+     or collections generation (rule 348). The first boot of N copies ClickHouse's rows into
+     the heads once, deleted ones too; a member Postgres cannot store is left out and
+     logged, which closes the access it gave, and an owner or parent it cannot store is
+     blanked. The ClickHouse rows stay, frozen: no statement of N reads or writes them but
+     that copy, an org's deletion and a user erasure. A Postgres restored to a point before
+     a copy ended has no record of it, and `loom reconcile` (or the next boot) copies the
+     frozen rows again; a ClickHouse restore needs nothing, since nothing else reads them. A
+     user erasure takes the user out of the group head in the Postgres step
+     `pg_groups.remove_member`, and blanks the user as a creator in the tree head within
+     `pg_collections.forget_owner` (rule 375), each marking itself in
+     `erasure_ledger.pg_steps`; the ClickHouse steps `groups.remove_member` and
+     `collections.forget_owner` do the same to the frozen rows, so `loom reconcile` runs
+     only the restored store's steps again. N-1 reads and writes the ClickHouse tables; N
+     is part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the tables as N-1. A rollback is the full
+     stop's restore of both stores. The mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -275,24 +275,6 @@ async def test_postgres_reads_the_live_grant_leg_of_in_use_from_the_head(
     assert "namespace_grants" not in ch.reads[0]
 
 
-async def test_a_reconcile_runs_the_grants_copy_and_sends_clickhouse_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.cli import restore
-    from server.core import mode_steps
-
-    ran: list[tuple[str, Any]] = []
-
-    async def run_once(name: str, step: Any) -> None:
-        ran.append((name, step.clear))
-
-    monkeypatch.setattr(mode_steps, "run_once", run_once)
-    ch = _CH([])
-    await restore._grants_head(ch, [])
-    assert ran == [("head_copied:namespace_grants", None)]
-    assert ch.sent == []
-
-
 # -- Postgres-mode reads ------------------------------------------------------------------
 
 

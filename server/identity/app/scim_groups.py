@@ -10,7 +10,9 @@ expects, and writes nothing.
 
 `loom.principal_groups` holds one whole row per group, so every change rewrites
 it and moves the org's grant watermark: a member removed is refused everywhere
-at the next poll.
+at the next poll. Under the Postgres authority the group is a head with one row a
+member (`server.core.pg_groups`): a change writes the members it changes, and moves
+the org's groups generation in its transaction.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from server.auth.scim_routes import (
     patch_operations,
     read_body,
 )
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_groups
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.principals import USER, is_principal_id
 from server.observability import audit
@@ -154,6 +156,8 @@ async def _stored_version(org: str, group_id: str) -> int:
 
 async def fetch_group(org: str, group_id: str) -> dict[str, Any] | None:
     """The live group `group_id` of `org`, or None."""
+    if pg.enabled():
+        return await pg_groups.group(org, group_id)
     with own_write_reads():
         return await get_client().query_one(
             f"""
@@ -166,14 +170,21 @@ async def fetch_group(org: str, group_id: str) -> dict[str, Any] | None:
 
 async def _write(row: dict[str, Any], *, event: str, actor: str) -> None:
     """The group's row, announced and audited even when the insert's reply is
-    lost: it may have landed, and a client that does not retry never asks again."""
+    lost: it may have landed, and a client that does not retry never asks again. Under
+    Postgres the head's write moves the groups generation in its own transaction, and a
+    row Postgres cannot store is refused before anything is written or audited."""
+    if pg.enabled():
+        pg_groups.check_group(row)
     try:
-        async with grant_cache.announced(row["org"], kind=grant_cache.GROUPS):
-            await get_client().insert(
-                "loom.principal_groups",
-                [row],
-                settings={"async_insert": 0, "wait_for_async_insert": 1},
-            )
+        async with grant_cache.clickhouse_announced(row["org"], kind=grant_cache.GROUPS):
+            if pg.enabled():
+                await pg_groups.write_group(row)
+            else:
+                await get_client().insert(
+                    "loom.principal_groups",
+                    [row],
+                    settings={"async_insert": 0, "wait_for_async_insert": 1},
+                )
     finally:
         await audit.emit(
             event,
@@ -234,6 +245,25 @@ async def _existing(org: str, group_id: str) -> dict[str, Any]:
 _EQ = re.compile(r"(?<!\s)\s+eq\s+", re.IGNORECASE)
 
 
+def _filtered(request: Request) -> tuple[str, str] | None:
+    """The column a list's filter compares and its value; None for no filter."""
+    text = request.query_params.get("filter") or ""
+    if not text:
+        return None
+    # Operators are case-insensitive (RFC 7644 §3.4.2.2).
+    attribute, _, value = _EQ.sub(" eq ", text, count=1).partition(" eq ")
+    column = {"displayname": "display_name", "externalid": "external_id"}.get(
+        attribute.strip().lower()
+    )
+    if column is None or not value.strip().startswith('"'):
+        raise ScimError(
+            400,
+            'the filters served are displayName eq "x" and externalId eq "x"',
+            "invalidFilter",
+        )
+    return column, value.strip().strip('"')
+
+
 @router.get("/Groups")
 async def list_groups(request: Request, caller: _Caller = _CALLER) -> JSONResponse:
     start = min(LAST_INDEX, max(1, int_param(request, "startIndex", 1)))
@@ -241,24 +271,15 @@ async def list_groups(request: Request, caller: _Caller = _CALLER) -> JSONRespon
     rows: list[dict[str, Any]] = []
     total = 0
     org = caller.org
-    if org:
+    if org and pg.enabled():
+        total, rows = await pg_groups.group_page(org, _filtered(request), count, start - 1)
+    elif org:
         where = "org = {org:String} AND NOT deleted"
         params: dict[str, Any] = {"org": org}
-        text = request.query_params.get("filter") or ""
-        if text:
-            # Operators are case-insensitive (RFC 7644 §3.4.2.2).
-            attribute, _, value = _EQ.sub(" eq ", text, count=1).partition(" eq ")
-            column = {"displayname": "display_name", "externalid": "external_id"}.get(
-                attribute.strip().lower()
-            )
-            if column is None or not value.strip().startswith('"'):
-                raise ScimError(
-                    400,
-                    'the filters served are displayName eq "x" and externalId eq "x"',
-                    "invalidFilter",
-                )
+        filtered = _filtered(request)
+        if filtered is not None:
+            column, params["v"] = filtered
             where += f" AND {column} = {{v:String}}"
-            params["v"] = value.strip().strip('"')
         with own_write_reads():
             counted = await get_client().query_one(
                 f"SELECT count() AS n FROM loom.principal_groups FINAL WHERE {where}",
@@ -304,7 +325,8 @@ async def create_group(request: Request, caller: _Caller = _CALLER) -> JSONRespo
             display_name=str(body.get("displayname") or ""),
             external_id=external,
             members=members,
-            after=await _stored_version(org, group_id),  # above a deleted group of this id
+            # Above a deleted group of this id; Postgres versions it under the row lock.
+            after=0 if pg.enabled() else await _stored_version(org, group_id),
         )
         await _write(row, event="scim.group_created", actor=caller.actor)
     resource = _resource(request, row)

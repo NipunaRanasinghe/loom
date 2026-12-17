@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.principals import (
     COLLECTION_PREFIX,
@@ -122,6 +122,8 @@ async def load_tree(org: str) -> Tree:
 
 
 async def tree_rows(org: str) -> list[dict[str, Any]]:
+    if pg.enabled():
+        return await pg_groups.tree_rows(org)
     from server.core.ch import get_client, own_write_reads
 
     with own_write_reads():
@@ -136,16 +138,30 @@ async def tree_rows(org: str) -> list[dict[str, Any]]:
 
 
 async def groups_of(org: str, principal: str) -> list[str]:
-    """The `group:<id>` principals whose members include `principal`."""
+    """The `group:<id>` principals whose members include `principal`. Under Postgres one
+    read of the members' index for the principal, cached for it alone; else the org's
+    memberships, read once for every principal."""
+    if pg.enabled():
+        return await grant_cache.member_value(org, principal, _member_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return members.get(principal, [])
 
 
 async def groups_with_members(org: str) -> frozenset[str]:
-    """The `group:<id>` principals of the org that are live and have a member, from
-    the value `groups_of` reads: a deleted or empty group appears for no member."""
+    """The `group:<id>` principals of the org that are live and have a member: a deleted
+    or empty group is not one. Under ClickHouse-only from the value `groups_of` reads."""
+    if pg.enabled():
+        return await grant_cache.org_value(grant_cache.GROUPS, org, _live_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return frozenset(group for groups in members.values() for group in groups)
+
+
+async def _member_groups(org: str, principal: str) -> list[str]:
+    return [f"group:{g}" for g in await pg_groups.member_groups(org, principal)]
+
+
+async def _live_groups(org: str) -> frozenset[str]:
+    return frozenset(f"group:{g}" for g in await pg_groups.groups_with_members(org))
 
 
 async def _load_groups(org: str) -> dict[str, list[str]]:

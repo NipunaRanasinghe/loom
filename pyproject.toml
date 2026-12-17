@@ -234,6 +234,7 @@ markers = [
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
+  "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",

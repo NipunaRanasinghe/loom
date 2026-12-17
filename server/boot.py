@@ -518,6 +518,26 @@ def _copy_grants(ch: Any, unfinished: Unfinished) -> Step:
     return pg_grants.copy_step(ch)
 
 
+# The groups' and the collection tree's rows into their Postgres heads
+# (`server.core.pg_groups`), each leaving its ClickHouse rows frozen.
+COPY_GROUPS = "head_copied:principal_groups"
+COPY_COLLECTIONS = "head_copied:collections"
+
+
+def _copy_groups(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its group steps on the head."""
+    from server.core import pg_groups
+
+    return pg_groups.groups_copy_step(ch)
+
+
+def _copy_collections(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its tree steps on the head."""
+    from server.core import pg_groups
+
+    return pg_groups.collections_copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -531,6 +551,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "learnings_copied": _learnings_copied,
     COPY_NAMESPACES: _copy_namespaces,
     COPY_GRANTS: _copy_grants,
+    COPY_GROUPS: _copy_groups,
+    COPY_COLLECTIONS: _copy_collections,
 }
 
 

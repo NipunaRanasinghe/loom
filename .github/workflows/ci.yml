@@ -1792,6 +1792,7 @@ jobs:
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_namespace_grants_head_pg.py
+          tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_registry_plane_reads_pg.py

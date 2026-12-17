@@ -126,17 +126,15 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
         check_placement(await sharing.load_tree(org), namespace, parent)
     await _copy_parent_rules(org, parent, namespace)
     ch = get_client()
-    await collections_repo.write(
-        collections_repo.collection_row(
-            org,
-            namespace,
-            parent=parent,
-            owner=caller,
-            after=await collections_repo.stored_version(org, namespace),
-        ),
-        ch=ch,
-    )
-    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    # Under Postgres the head versions the row above the one it replaces.
+    after = 0 if pg.enabled() else await collections_repo.stored_version(org, namespace)
+    async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
+        await collections_repo.write(
+            collections_repo.collection_row(
+                org, namespace, parent=parent, owner=caller, after=after
+            ),
+            ch=ch,
+        )
     await insert_admin_grant(ch, org, namespace, caller)
     row = registry_row(
         NamespaceRegisterInput(
@@ -380,7 +378,7 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
             created_at=current["created_at"],
             after=current["version"],
         )
-        async with grant_cache.announced(org, kind=grant_cache.COLLECTIONS):
+        async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
             await collections_repo.write(row)
     return CollectionMoveOutput(namespace=namespace, parent=parent, moved=True)
 
@@ -502,24 +500,25 @@ async def retire(org: str, namespace: str) -> bool:
         current = await collections_repo.fetch(org, namespace)
         if current is None:
             return False
-        async with grant_cache.announced(org, kind=grant_cache.COLLECTIONS):
+        async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
             await _retire_rows(org, namespace, current)
     return True
 
 
 async def _retire_rows(org: str, namespace: str, current: dict[str, Any]) -> None:
-    """The children become top-level, then the collection's own row is deleted."""
-    for child in await collections_repo.children(org, namespace):
-        await collections_repo.write(
-            collections_repo.collection_row(
-                org,
-                child["namespace"],
-                owner=child["owner"],
-                created_at=child["created_at"],
-                after=child["version"],
-            )
+    """The children become top-level, then the collection's own row is deleted (under
+    Postgres, in one transaction)."""
+    rows = [
+        collections_repo.collection_row(
+            org,
+            child["namespace"],
+            owner=child["owner"],
+            created_at=child["created_at"],
+            after=child["version"],
         )
-    await collections_repo.write(
+        for child in await collections_repo.children(org, namespace)
+    ]
+    rows.append(
         collections_repo.collection_row(
             org,
             namespace,
@@ -530,3 +529,4 @@ async def _retire_rows(org: str, namespace: str, current: dict[str, Any]) -> Non
             after=current["version"],
         )
     )
+    await collections_repo.write_rows(rows)

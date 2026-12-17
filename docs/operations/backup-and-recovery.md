@@ -546,12 +546,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
   sync state before it has ended;
-- after a Postgres restore, before the erasures (step `grants_head`): runs the copy of the
-  namespace grants from ClickHouse, which reads only its record when the restored Postgres
-  holds its end; after a restore to a point before the copy ended it copies again the
-  ClickHouse rows that copy left frozen: the grants as they were at the copy, less the rows
-  a user erasure deleted since
-  ([rolling-upgrade rule 375](../architecture/rolling-upgrades.md#the-rules));
+- after a Postgres restore, before the erasures (step `access_heads`): runs the copies of
+  the namespace grants, the principal groups and the collection tree from ClickHouse, each
+  of which reads only its record when the restored Postgres holds its end; after a restore
+  to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
+  the rows as they were at the copy, less what a user erasure deleted or took the user out
+  of since ([rolling-upgrade rules 375 and 376](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a

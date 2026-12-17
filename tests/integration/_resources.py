@@ -261,6 +261,52 @@ async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
     return list(await ch.query_all(sql, params={"org": org}))
 
 
+async def tree_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Collection tree rows as a server stores them: under the Postgres authority in the
+    head, in a transaction that moves each org's collections generation; else in
+    `loom.collections` through `ch`, a `server.core.ch` client."""
+    from server.core import pg, pg_groups
+
+    if pg.enabled():
+        await pg_groups.write_collections(rows)
+    else:
+        await ch.insert("loom.collections", rows)
+
+
+async def stored_tree(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every tree row of `org` at its latest version, deleted ones too, where a server
+    stores it: the head under the Postgres authority, else `loom.collections`."""
+    from server.core import pg
+
+    if pg.enabled():
+        return await pg.fetch_rows("SELECT * FROM loom.collections WHERE org = $1", org)
+    sql = (
+        "SELECT * FROM loom.collections FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
+async def stored_groups(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every group of `org` at its latest version with its members, deleted ones too,
+    where a server stores it: the head under the Postgres authority, else
+    `loom.principal_groups`."""
+    from server.core import pg
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT g.*, ARRAY(SELECT m.member FROM loom.principal_group_members m"
+            " WHERE m.org = g.org AND m.group_id = g.group_id ORDER BY m.member) AS members"
+            " FROM loom.principal_groups g WHERE g.org = $1",
+            org,
+        )
+    sql = (
+        "SELECT * FROM loom.principal_groups FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
 async def connected(work: Callable[[], Awaitable[Any]]) -> Any:
     """`work()` with this process's ClickHouse client connected, as a worker's is, on the
     loop `asyncio.run` gives it. Under the Postgres authority the work opens this process's
@@ -410,6 +456,9 @@ _PG_TABLES = (
     "loom.cursor_entries",
     "loom.cursors",
     "loom.namespace_grants",
+    "loom.principal_group_members",
+    "loom.principal_groups",
+    "loom.collections",
 )
 
 

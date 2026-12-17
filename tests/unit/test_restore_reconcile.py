@@ -48,6 +48,7 @@ def _names(steps: Any) -> set[str]:
 # A user's access steps: each Postgres step, and the ClickHouse step that follows it.
 _ACCESS = {
     "pg_grants.revoke": "grants.revoke",
+    "pg_groups.remove_member": "groups.remove_member",
     "pg_personal.retire": "personal.retire",
     "pg_collections.forget_owner": "collections.forget_owner",
 }
@@ -102,8 +103,8 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`reconcile` copies the registry and the grants to their heads if it must and rebuilds
-    the registry's mirror; no Postgres or ClickHouse here."""
+    """`reconcile` copies the registry, the grants, the groups and the tree to their heads if
+    it must and rebuilds the registry's mirror; no Postgres or ClickHouse here."""
     from server.core import mode_steps, pg_registry
 
     async def nothing(*args: Any) -> int:
@@ -438,18 +439,22 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
     assert not asked
-    # A user's access steps: the grants naming the user as subject or issuer, by their
-    # version, then the personal collection's row and the collections the user made, by a
-    # write time in whole seconds, from the second `after` names.
-    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 6
-    grants, personal, collections = asked
+    # A user's access steps: the grants naming the user as subject or issuer and the groups
+    # listing the user, by their version, then the personal collection's row and the
+    # collections the user made, in the registry by a write time in whole seconds, from the
+    # second `after` names, and in the tree by their version.
+    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 8
+    grants, groups, personal, collections = asked
     asked.clear()
     assert grants == (steps_pg._ACCESS_WRITES["pg_grants.revoke"][0], ("o", "user:u1", after))
     assert "(subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3" in grants[0]
+    assert groups[1] == ("o", "user:u1", after)
+    assert "m.member = $2 AND NOT g.deleted AND to_timestamp(g.version / 1e9) > $3" in groups[0]
     assert personal[1] == ("o", personal_name("o", "user:u1"), after)
     assert "namespace = $2 AND active AND updated_at >= $3" in personal[0]
     assert collections[1] == ("o", "user:u1", after)
     assert "kind = 'collection' AND owner_email = $2 AND updated_at >= $3" in collections[0]
+    assert "owner = $2 AND to_timestamp(version / 1e9) > $3" in collections[0]
     assert asyncio.run(count("o", "user_id", "u\x00", after, set(_ACCESS))) == 0
     assert not asked
 
@@ -664,7 +669,7 @@ def test_refusals_not_copied_back_run_no_erasure(
         "mirror_latch",
         "list",
         "namespaces_mirror",
-        "grants_head",
+        "access_heads",
         "source_cleanup",
         "source_requests",
         "refusals",
@@ -802,7 +807,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
     assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
         "  list: 1.000 s, rows: 3",
         "  namespaces_mirror: 0.000 s, rows: 0",
-        "  grants_head: 0.000 s",
+        "  access_heads: 0.000 s",
         # No rows: one revision can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
@@ -837,7 +842,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "mirror_latch",
                 "list",
                 "namespaces_mirror",
-                "grants_head",
+                "access_heads",
                 "source_cleanup",
                 "source_requests",
                 "refusals",
@@ -908,7 +913,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         "mirror_latch",
         "list",
         "namespaces_mirror",
-        "grants_head",
+        "access_heads",
         "source_cleanup",
     ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
@@ -1068,7 +1073,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     assert [s["step"] for s in steps] == [
         "list",
         "namespaces_mirror",
-        "grants_head",
+        "access_heads",
         "hold",
         "source_cleanup",
         "erasures",
@@ -1382,12 +1387,12 @@ def test_a_postgres_restore_requeue_reruns_both_captures(
 def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under Postgres a user's grants and the registry's personal and collection rows are
-    heads, each erased by a Postgres step that marks itself, then a ClickHouse step for the
-    invitations, the frozen grant rows and the tree. A restore replays only its own store's
-    half: run over the other store, which holds what the user was given after the erasure, a
-    step would revoke or retire it. A requeue after a Postgres restore reopens the Postgres
-    halves the restored ledger row does not mark."""
+    """Under Postgres a user's grants, groups and tree rows and the registry's personal and
+    collection rows are heads, each erased by a Postgres step that marks itself, then a
+    ClickHouse step for the invitations and the rows the heads' copies left frozen. A
+    restore replays only its own store's half: run over the other store, which holds what
+    the user was given after the erasure, a step would revoke or retire it. A requeue after
+    a Postgres restore reopens the Postgres halves the restored ledger row does not mark."""
     from server.erasure.store import pg_ledger
 
     names = [n for n, _ in USER_STEPS]
@@ -1426,9 +1431,9 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
 ) -> None:
     """The access steps a ClickHouse restore replays send their statements to ClickHouse
     alone, which the restore rolled back: the frozen grant rows naming the user as subject
-    or issuer and the tree's collections are counted there, and no Postgres statement is
-    sent, so no grant, personal collection or collection owner written after the erasure is
-    touched."""
+    or issuer, the frozen groups listing them and the frozen tree rows naming them are
+    counted there, and no Postgres statement is sent, so no grant, group, personal
+    collection or collection owner written after the erasure is touched."""
     from server.core import ch, pg
     from server.erasure.app import saga_steps
     from server.identity.app import invites
@@ -1480,18 +1485,19 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     monkeypatch.setattr(replay.audit, "emit", none)
     assert asyncio.run(replay.replay(_completed(), "clickhouse", _now())) == "completed"
     assert "forget_maker user:u" in order
-    frozen, *tree = restored.sent
-    assert "FROM loom.namespace_grants" in frozen
-    assert frozen.endswith("AND (subject = {p:String} OR granted_by = {p:String})")
-    assert tree and all("FROM loom.collections FINAL" in sql for sql in tree)
+    grants, groups, tree = restored.sent
+    assert "FROM loom.namespace_grants" in grants
+    assert grants.endswith("AND (subject = {p:String} OR granted_by = {p:String})")
+    assert "FROM loom.principal_groups" in groups and groups.endswith("has(members, {p:String})")
+    assert "FROM loom.collections" in tree and tree.endswith("AND owner = {p:String}")
 
 
 def test_the_failover_check_counts_the_access_heads_left_to_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On a promoted node an access step the ledger row does not mark would change the grant
-    and registry rows naming the user, those committed after the erasure among them: the
-    later-writes count asks for them."""
+    """On a promoted node an access step the ledger row does not mark would change the grant,
+    group, registry and tree rows naming the user, those committed after the erasure among
+    them: the later-writes count asks for them."""
     from server.erasure.store import pg_ledger, steps_pg
 
     asked: list[set[str]] = []

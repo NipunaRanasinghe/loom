@@ -1219,13 +1219,15 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """The namespace gate caps a token's claim at the grant its subject holds
     there (`authz.claim_cap`), read through the grant cache. Unit fakes answer
     statements by shape, so the cache reads no grant rows (every claim stands)
-    unless a test is marked `claim_cap`."""
+    unless a test is marked `claim_cap`, and no tree or group rows unless it is
+    marked `sharing_loads`."""
     from server.auth import sharing
     from server.core import grant_cache
 
     grant_cache.clear()
     before = grant_cache._read
-    before_tree, before_groups = sharing.load_tree, sharing._load_groups
+    loads = ("load_tree", "_load_groups", "_member_groups", "_live_groups")
+    before_loads = {name: getattr(sharing, name) for name in loads}
     if not request.node.get_closest_marker("claim_cap"):
 
         async def _none(org: str, subject: str) -> grant_cache.GrantMap:
@@ -1240,11 +1242,21 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_groups(org: str) -> dict[str, list[str]]:
         return {}
 
-    sharing.load_tree = _no_tree  # type: ignore[assignment]
-    sharing._load_groups = _no_groups  # type: ignore[assignment]
+    async def _no_member_groups(org: str, principal: str) -> list[str]:
+        return []
+
+    async def _no_live_groups(org: str) -> frozenset[str]:
+        return frozenset()
+
+    if not request.node.get_closest_marker("sharing_loads"):
+        sharing.load_tree = _no_tree  # type: ignore[assignment]
+        sharing._load_groups = _no_groups  # type: ignore[assignment]
+        sharing._member_groups = _no_member_groups  # type: ignore[assignment]
+        sharing._live_groups = _no_live_groups  # type: ignore[assignment]
     yield
     grant_cache._read = before  # type: ignore[assignment]
-    sharing.load_tree, sharing._load_groups = before_tree, before_groups  # type: ignore[assignment]
+    for name, load in before_loads.items():
+        setattr(sharing, name, load)
     grant_cache.clear()
 
 

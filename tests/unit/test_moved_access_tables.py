@@ -1,7 +1,8 @@
 """The censuses of the tables moved to Postgres: every statement on `loom.namespaces` and
 how it reads under the Postgres authority, where the table is the head's mirror
-(`server.core.pg_registry`), and every statement on `loom.namespace_grants`, whose head
-holds every row (`server.core.pg_grants`).
+(`server.core.pg_registry`), and every statement on `loom.namespace_grants`,
+`loom.principal_groups`, `loom.principal_group_members` and `loom.collections`, whose heads
+hold every row (`server.core.pg_grants`, `server.core.pg_groups`).
 
 Each function whose statement names the table, directly or through a module constant, or
 that reads the mirror through `pg_registry.patching` or `pg_registry.skipping`, is listed
@@ -13,7 +14,7 @@ with what it is:
   reads, or, for the two `REQUEST_PATH` reads alone, that it waits for its own change; a
   `skip` scan never waits, and an org owing a delivery waits for a later pass;
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
-  user erasure's delete from the grants' frozen source;
+  user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
@@ -342,6 +343,91 @@ GRANT_SITES = {
 }
 GRANT_KINDS = ("pg", "copy", "ch_only", "builder", "mention")
 
+# The groups' and the tree's censuses, as the grants' (`server.core.pg_groups`), but a user
+# erasure updates the frozen rows rather than deleting them.
+GROUPS = "loom.principal_groups"
+GROUP_SITES = {
+    "server/auth/sharing.py::_load_groups": "ch_only: _member_groups and _live_groups read the head under Postgres",
+    "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
+    "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
+    "server/core/pg_groups.py::group": "pg: the head's own statements",
+    "server/core/pg_groups.py::group_page": "pg: the head's own statements",
+    "server/core/pg_groups.py::group_values": "mention: the table's name in a refusal",
+    "server/core/pg_groups.py::groups_copy_step": "copy: the boot copy",
+    "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
+    "server/core/pg_groups.py::write_group": "pg: the head's own statements",
+    "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
+    "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
+    "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
+    "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
+    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+    "server/erasure/store/steps_principals.py::groups_of_user": "ch_only: the head under Postgres",
+    "server/erasure/store/steps_principals.py::remove_from_frozen_groups": "copy: a user erasure's update of the copy's frozen rows under Postgres",
+    "server/erasure/store/steps_principals.py::remove_from_group": "ch_only: the head under Postgres",
+    "server/identity/app/scim_groups.py::_stored_version": "ch_only: Postgres versions the row under its lock",
+    "server/identity/app/scim_groups.py::_write": "ch_only: the head under Postgres",
+    "server/identity/app/scim_groups.py::fetch_group": "ch_only: the head under Postgres",
+    "server/identity/app/scim_groups.py::list_groups": "ch_only: the head under Postgres",
+    "server/identity/store/namespace_census.py::_org_probe": "mention: POSTGRES_HEADS, left out under Postgres, where pg_holds_org reads the head",
+    "server/identity/store/namespace_census.py::in_use": "mention: POSTGRES_HEADS, the heads a ClickHouse leg leaves out under Postgres",
+}
+MEMBERS = "loom.principal_group_members"
+MEMBER_SITES = {
+    "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
+    "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
+    "server/core/pg_groups.py::group": "pg: the head's own statements",
+    "server/core/pg_groups.py::group_page": "pg: the head's own statements",
+    "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
+    "server/core/pg_groups.py::write_group": "pg: the head's own statements",
+    "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
+    "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
+    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+}
+COLLECTIONS = "loom.collections"
+COLLECTION_SITES = {
+    "server/auth/sharing.py::tree_rows": "ch_only: the head under Postgres",
+    "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
+    "server/core/pg_groups.py::_copy_collection": "copy: the boot copy",
+    "server/core/pg_groups.py::children": "pg: the head's own statements",
+    "server/core/pg_groups.py::collection": "pg: the head's own statements",
+    "server/core/pg_groups.py::collection_values": "mention: the table's name in a refusal",
+    "server/core/pg_groups.py::collections_copy_step": "copy: the boot copy",
+    "server/core/pg_groups.py::forget_owner": "pg: the head's own statements",
+    "server/core/pg_groups.py::owned": "pg: the head's own statements",
+    "server/core/pg_groups.py::tree_rows": "pg: the head's own statements",
+    "server/core/pg_groups.py::write_collections": "pg: the head's own statements",
+    "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
+    "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
+    "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
+    "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg: in_use's Postgres leg",
+    "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
+    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+    "server/erasure/store/steps_principals.py::collections_created_by": "ch_only: the heads under Postgres",
+    "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": "ch_only: the heads under Postgres",
+    "server/erasure/store/steps_principals.py::forget_frozen_owner": "copy: a user erasure's update of the copy's frozen rows under Postgres",
+    "server/identity/store/collections.py::children": "ch_only: the head under Postgres",
+    "server/identity/store/collections.py::fetch": "ch_only: the head under Postgres",
+    "server/identity/store/collections.py::stored_version": "ch_only: Postgres versions the row under its lock",
+    "server/identity/store/collections.py::write": "ch_only: the head under Postgres",
+    "server/identity/store/namespace_census.py::_org_probe": "mention: POSTGRES_HEADS, left out under Postgres, where pg_holds_org reads the head",
+    "server/identity/store/namespace_census.py::in_use": "ch_only: the live-collection leg; pg_holds_namespace reads the head under Postgres",
+}
+# Every census of a head with no mirror, by its table.
+HEADS = {
+    GRANTS: GRANT_SITES,
+    GROUPS: GROUP_SITES,
+    MEMBERS: MEMBER_SITES,
+    COLLECTIONS: COLLECTION_SITES,
+}
+
 # The scans that may leave out the orgs owing a registry delivery: their work for such an
 # org waits for a later pass, and leaving it out admits, deletes, keeps and records nothing
 # for good.
@@ -383,6 +469,25 @@ BRANCHED_BY = {
     "server/observability/budget.py::spend_sql": "server/observability/budget.py::_read",
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
         "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user"
+    ),
+    "server/erasure/store/steps_principals.py::groups_of_user": (
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+    ),
+    "server/erasure/store/steps_principals.py::remove_from_group": (
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+    ),
+    "server/erasure/store/steps_principals.py::collections_created_by": (
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+    ),
+    "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": (
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+    ),
+    "server/auth/sharing.py::_load_groups": "server/auth/sharing.py::groups_of",
+    "server/identity/app/scim_groups.py::_stored_version": (
+        "server/identity/app/scim_groups.py::create_group"
+    ),
+    "server/identity/store/collections.py::stored_version": (
+        "server/identity/app/collections.py::_write_new"
     ),
 }
 
@@ -535,7 +640,7 @@ def _source(site: str) -> str:
     return ast.unparse(fn)
 
 
-@pytest.mark.parametrize("table, sites", [(TABLE, SITES), (GRANTS, GRANT_SITES)])
+@pytest.mark.parametrize("table, sites", [(TABLE, SITES), *HEADS.items()])
 def test_every_statement_on_a_moved_table_is_listed(table: str, sites: dict[str, str]) -> None:
     found = set(_sites(table))
     assert sorted(found - sites.keys()) == [], (
@@ -545,7 +650,9 @@ def test_every_statement_on_a_moved_table_is_listed(table: str, sites: dict[str,
     assert sorted(sites.keys() - found) == [], "a census entry names no such statement"
 
 
-@pytest.mark.parametrize("kinds, sites", [(KINDS, SITES), (GRANT_KINDS, GRANT_SITES)])
+@pytest.mark.parametrize(
+    "kinds, sites", [(KINDS, SITES), *((GRANT_KINDS, sites) for sites in HEADS.values())]
+)
 def test_each_entry_names_a_known_kind(kinds: tuple[str, ...], sites: dict[str, str]) -> None:
     for site, entry in sites.items():
         assert entry.split(":", 1)[0] in kinds, site
@@ -640,7 +747,7 @@ def test_the_skip_list_is_closed() -> None:
     )
 
 
-@pytest.mark.parametrize("sites", [SITES, GRANT_SITES])
+@pytest.mark.parametrize("sites", [SITES, *HEADS.values()])
 def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, str]) -> None:
     for site, entry in sites.items():
         if not entry.startswith("ch_only:"):

@@ -11,9 +11,10 @@ rows holds; it moves the groups watermark after a group change. The grant rows,
 already revoked under each grant's claim, are deleted
 (server/erasure/app/saga_steps.py).
 
-Under the Postgres authority the grants and the directory are heads, which the steps of
-`server.erasure.store.steps_pg` erase: these steps change only what ClickHouse holds, the
-grant rows the head's copy left frozen and the tree.
+Under the Postgres authority the grants, the groups, the directory and the tree are heads,
+which the steps of `server.erasure.store.steps_pg` erase: these steps change only the rows
+the heads' copies left frozen in ClickHouse, which a copy run again after a Postgres restore
+reads.
 """
 
 from __future__ import annotations
@@ -103,16 +104,8 @@ async def collections_created_by(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> list[str]:
     """The collections whose tree row or directory row names the user as their
-    creator (a create cut short has the first without the second). Under
-    Postgres the tree's alone: the directory is a head."""
+    creator (a create cut short has the first without the second)."""
     ch = ch or _default_client()
-    if pg.enabled():
-        tree = await ch.query_all(
-            "SELECT namespace FROM loom.collections FINAL WHERE org = {org:String}"
-            " AND owner = {p:String}",
-            params={"org": org, "p": "user:" + user_id},
-        )
-        return sorted(str(r["namespace"]) for r in tree)
     rows = await ch.query_all(
         "SELECT namespace FROM ("
         " SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}"
@@ -129,8 +122,8 @@ async def forget_collection_owner_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     """Blank the user as the creator of the collections they made: in the tree
-    and, under ClickHouse-only, in the directory. The collections and other
-    writers' documents stay. Returns the rows rewritten."""
+    and in the directory. The collections and other writers' documents stay.
+    Returns the rows rewritten in both."""
     ch = ch or _default_client()
     params = {"org": org, "p": "user:" + user_id}
     tree = await rewrite_live_rows(
@@ -140,8 +133,6 @@ async def forget_collection_owner_by_user(
         params,
         ch,
     )
-    if pg.enabled():
-        return tree
     directory = await rewrite_live_rows(
         "loom.namespaces",
         "org = {org:String} AND kind = 'collection' AND owner_email = {p:String}",
@@ -150,6 +141,46 @@ async def forget_collection_owner_by_user(
         ch,
     )
     return tree + directory
+
+
+async def remove_from_frozen_groups(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Under Postgres, take the user out of the ClickHouse groups the head's copy left
+    frozen; how many rows."""
+    return await _mutate_frozen(
+        "loom.principal_groups",
+        "UPDATE members = arrayFilter(m -> m != {p:String}, members)",
+        "has(members, {p:String})",
+        org,
+        user_id,
+        ch,
+    )
+
+
+async def forget_frozen_owner(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Under Postgres, blank the user as a creator in the ClickHouse tree the head's copy
+    left frozen; how many rows."""
+    return await _mutate_frozen(
+        "loom.collections", "UPDATE owner = ''", "owner = {p:String}", org, user_id, ch
+    )
+
+
+async def _mutate_frozen(
+    table: str, mutation: str, match: str, org: str, user_id: str, ch: _CHClient | None
+) -> int:
+    """`mutation` on the rows of `table` in `org` that `match`, with the user bound as `p`,
+    after their count; how many. No writer but a head's copy touches these rows."""
+    from server.erasure.store.mutations import count_then_mutate
+
+    where = "org = {org:String} AND " + match
+    return await count_then_mutate(
+        table,
+        count_where=where,
+        mutation=mutation,
+        mutation_where=where,
+        params={"org": org, "p": "user:" + user_id},
+        final=False,
+        ch=ch,
+    )
 
 
 async def delete_grant_rows_of_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:

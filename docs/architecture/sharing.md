@@ -436,7 +436,9 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
 ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
 this granule size. Under the Postgres authority it reads the subject's rows alone, on the
-head's `(lower(subject), org)` index.
+head's `(lower(subject), org)` index. There a group change re-reads, per principal that
+asks, the groups listing that principal, on the member rows' `(org, member)` index, in
+place of the org's groups, and the tree comes from its head.
 
 ## Erasure
 

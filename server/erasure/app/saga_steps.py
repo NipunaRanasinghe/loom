@@ -16,7 +16,7 @@ from typing import Any
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
-from server.core import grant_cache, pg
+from server.core import grant_cache, pg, pg_groups
 from server.core.ch import sequential_reads
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
@@ -392,7 +392,12 @@ async def _revoke_and_forget_granter(org: str, principal: str) -> int:
 
 async def _step_remove_from_groups_by_user(org: str, user_id: str) -> int:
     """Each group under the claim a SCIM change of it holds, so a PATCH that
-    read the group first cannot put the user back."""
+    read the group first cannot put the user back. Under Postgres the groups are a
+    head, which `pg_groups.remove_member` changes, and this step takes the user out
+    of the ClickHouse groups its copy left frozen."""
+    if pg.enabled():
+        await principal_steps.remove_from_frozen_groups(org, user_id)
+        return 0
     removed = 0
     groups = await principal_steps.groups_of_user(org, user_id)
     if not groups:
@@ -401,6 +406,17 @@ async def _step_remove_from_groups_by_user(org: str, user_id: str) -> int:
         for group_id in groups:
             async with group_change(org, group_id):
                 removed += await principal_steps.remove_from_group(org, group_id, user_id)
+    return removed
+
+
+async def _step_remove_from_pg_groups_by_user(org: str, user_id: str) -> int:
+    """`groups.remove_member` in the Postgres head: each group under its SCIM claim, each
+    removal in its own transaction moving the groups generation, then the step's mark."""
+    removed = 0
+    for group_id in await pg_steps.pg_groups_of_user(org, user_id):
+        async with group_change(org, group_id):
+            removed += await pg_groups.remove_member(org, group_id, "user:" + user_id)
+    await pg_steps.mark_pg_step(org)
     return removed
 
 
@@ -481,8 +497,13 @@ async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
-    """The tree's rows, and under ClickHouse-only the directory's. Under Postgres the
-    directory is a head, which `pg_collections.forget_owner` rewrites."""
+    """The tree's rows, and under ClickHouse-only the directory's. Under Postgres the tree
+    and the directory are heads, which `pg_collections.forget_owner` rewrites, and this
+    step blanks the user in the ClickHouse tree the head's copy left frozen: no writer but
+    the copy touches it, so no claim covers it."""
+    if pg.enabled():
+        await principal_steps.forget_frozen_owner(org, user_id)
+        return 0
     created = await principal_steps.collections_created_by(org, user_id)
     return await _forget_owner(
         org, user_id, created, principal_steps.forget_collection_owner_by_user
@@ -969,6 +990,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_learnings.delete",
         "pg_run_claims.delete",
         "pg_grants.revoke",
+        "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
     }
@@ -1086,8 +1108,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # document before the tombstone is residue the census finds.
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the tree still
-    # says about them. Under Postgres the grants and the directory are heads, each with its
-    # step ahead of the ClickHouse one.
+    # says about them. Under Postgres the grants, the groups, the directory and the tree
+    # are heads, each with its step ahead of the ClickHouse one.
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
     # An assignment made after the step can name the user again: the census counts that
@@ -1106,6 +1128,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the step can write a row version that still holds the brief: the census
     # counts it, and a resumed saga runs the step again.
     ("tasks.person_delete", _step_delete_person_tasks_by_user),
+    ("pg_groups.remove_member", _step_remove_from_pg_groups_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("pg_personal.retire", _step_retire_pg_personal_collection_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
