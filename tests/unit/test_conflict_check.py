@@ -206,6 +206,49 @@ def test_duplicate_step_requires_the_same_content_words() -> None:
     assert not same_content_words("the plan has 1,000 seats", "the plan has 1,500 seats")
 
 
+# A statement and its negation: the negated side holds every word of the other, which
+# reads as a restatement that adds words.
+_NEGATED = [
+    (
+        "The ingest worker supports resumable uploads",
+        "The ingest worker does not support resumable uploads",
+    ),
+    (
+        "The search service caches empty results",
+        "The search service never caches empty results",
+    ),
+    ("The importer retries failed uploads", "The importer doesn't retry failed uploads"),
+    ("The bot can merge its own pull requests", "The bot cannot merge its own pull requests"),
+    ("Deploys need a review", "Deploys need no review"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), _NEGATED)
+def test_a_negation_on_one_side_only_is_not_the_same_content(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert not same_content_words(old, new) and not same_content_words(new, old)
+
+
+def test_a_negation_on_both_sides_is_judged_by_its_words() -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert same_content_words(
+        "The ingest worker does not support resumable uploads",
+        "The ingest worker does not support resumable uploads from the browser",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new"), _NEGATED)
+async def test_a_negation_above_the_duplicate_gate_is_a_conflict(
+    env: NS, old: str, new: str
+) -> None:
+    env.rows[:] = [_row(_P1, "old_key", old, dist=0.02)]
+    res = await _check(new)
+    assert (res.verdict, [p.memory_id for p in res.peers]) == ("conflict", [_P1])
+
+
 def test_later_valid_peers_needs_both_dates() -> None:
     from server.memory.domain.conflicts import later_valid_peers
 

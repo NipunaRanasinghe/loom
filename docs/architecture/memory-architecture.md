@@ -158,7 +158,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       when the peer's `valid_at` is later than the new row's or its standing is above
       the new row's ([standing](#standing-of-a-retiring-row));
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
-      each side states a value the other lacks (`values_differ`): `duplicate`;
+      each side states a value the other lacks (`values_differ`) or one side alone
+      states a negation (`merge_guard.negates`): `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in

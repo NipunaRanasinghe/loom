@@ -59,6 +59,12 @@ _NEGATION_RE = re.compile(
 )
 
 
+def negates(text: str) -> bool:
+    """Whether `text` states a negation: "not", "never", "no", "no longer", a "n't"
+    contraction, "cannot", "without", "stopped" or "quit"."""
+    return _NEGATION_RE.search(text or "") is not None
+
+
 def _norm(v: str) -> str:
     return re.sub(r"[\s,]+", " ", v.strip().lower()).rstrip(".")
 
@@ -81,7 +87,7 @@ def distinguishing_values(text: str) -> dict[str, set[str]]:
         if m.group(1).lower() not in _COMMON_STARTERS
         and not re.fullmatch(_MONTHS, m.group(1).lower())
     }
-    negation = {"negated"} if _NEGATION_RE.search(t) else set()
+    negation = {"negated"} if negates(t) else set()
     return {
         "dates": dates,
         "quantities": quantities,

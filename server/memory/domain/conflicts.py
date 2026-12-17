@@ -12,6 +12,7 @@ from typing import Any
 
 from server.core.datetimes import to_naive_utc
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
+from server.memory.domain.merge_guard import negates
 
 
 @dataclass(frozen=True)
@@ -204,9 +205,10 @@ def same_content_words(a: str, b: str) -> bool:
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30")."""
+    "beat my PB, 26:30"). A value that negates the other says the opposite, though
+    its words hold all of the other's ("supports X" / "does not support X")."""
     a, b = strip_parentheticals(a), strip_parentheticals(b)
-    if values_differ(a, b):
+    if values_differ(a, b) or negates(a) != negates(b):
         return False
 
     def words(t: str) -> set[str]:
