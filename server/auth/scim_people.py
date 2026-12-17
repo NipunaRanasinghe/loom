@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import cell, ch
+from server.core import cell, ch, pg_mirrors
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -220,18 +220,20 @@ class _Decision:
         return mandatory, witnesses
 
     async def owner(self, subject: str) -> str | None:
-        rows = await self.query(
-            f"""SELECT DISTINCT
-                if(length(lower(owner_email)) <= {{bytes:UInt32}}, lower(owner_email), '') AS owner,
-                length(lower(owner_email)) > {{bytes:UInt32}} AS oversized
-            FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND ifNull(active, true) = true
-              AND (lower(owner_email) = {{sub:String}}
-                OR (lower(contact_email) = {{sub:String}} AND {VERIFIED_EMAIL_SQL}))
-            LIMIT 2""",
-            {"org": self.org, "sub": subject, "bytes": MAX_BYTES - self.transferred},
-            many=True,
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([self.org])):
+            rows = await self.query(
+                f"""SELECT DISTINCT
+                    if(length(lower(owner_email)) <= {{bytes:UInt32}}, lower(owner_email), '')
+                        AS owner,
+                    length(lower(owner_email)) > {{bytes:UInt32}} AS oversized
+                FROM loom.namespaces FINAL
+                WHERE org = {{org:String}} AND ifNull(active, true) = true
+                  AND (lower(owner_email) = {{sub:String}}
+                    OR (lower(contact_email) = {{sub:String}} AND {VERIFIED_EMAIL_SQL}))
+                LIMIT 2""",
+                {"org": self.org, "sub": subject, "bytes": MAX_BYTES - self.transferred},
+                many=True,
+            )
         if len(rows) > 1 or any(r["oversized"] for r in rows):
             raise _Refused
         if not rows:
@@ -245,23 +247,24 @@ class _Decision:
     async def contacts(self, owner: str, mandatory: set[str], witnesses: set[str]) -> None:
         from server.auth import scim
 
-        row = await self.query(
-            f"""SELECT count() AS account_count, sum(length(contact_email)) AS account_bytes,
-                if(account_count <= {{items:UInt32}} AND account_bytes <= {{bytes:UInt32}},
-                   groupArray({MAX_ITEMS + 1})((
-                     if(length(contact_email) <= {{bytes:UInt32}}, lower(contact_email), ''),
-                     {VERIFIED_EMAIL_SQL})), []) AS accounts
-            FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND lower(owner_email) = {{owner:String}}
-              AND ifNull(active, true) = true
-            LIMIT 1""",
-            {
-                "org": self.org,
-                "owner": owner,
-                "items": MAX_ITEMS - self.accounts,
-                "bytes": MAX_BYTES - self.transferred,
-            },
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([self.org])):
+            row = await self.query(
+                f"""SELECT count() AS account_count, sum(length(contact_email)) AS account_bytes,
+                    if(account_count <= {{items:UInt32}} AND account_bytes <= {{bytes:UInt32}},
+                       groupArray({MAX_ITEMS + 1})((
+                         if(length(contact_email) <= {{bytes:UInt32}}, lower(contact_email), ''),
+                         {VERIFIED_EMAIL_SQL})), []) AS accounts
+                FROM loom.namespaces FINAL
+                WHERE org = {{org:String}} AND lower(owner_email) = {{owner:String}}
+                  AND ifNull(active, true) = true
+                LIMIT 1""",
+                {
+                    "org": self.org,
+                    "owner": owner,
+                    "items": MAX_ITEMS - self.accounts,
+                    "bytes": MAX_BYTES - self.transferred,
+                },
+            )
         self.accounts += int(row["account_count"])
         if self.accounts > MAX_ITEMS:
             raise _Refused

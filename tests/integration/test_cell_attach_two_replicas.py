@@ -45,6 +45,7 @@ from tests.integration._resources import unique_org
 from tests.integration._spawn import ROOT, loom_server
 from tests.integration.test_cell_attach import (
     _args,
+    _insert_mirror_rows,
     _mode,
     _placed,
     _row,
@@ -451,8 +452,8 @@ async def test_attach_with_two_live_api_replicas(
                     )
                     await _live(stores["ch"], identities, "recording")
                     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", org)
-                    await stores["ch"].insert(
-                        "loom.namespaces", [{"org": org, "namespace": "n", "owner_email": ""}]
+                    await _insert_mirror_rows(
+                        stores["ch"], [{"org": org, "namespace": "n", "owner_email": ""}]
                     )
                     capsys.readouterr()
                     assert (

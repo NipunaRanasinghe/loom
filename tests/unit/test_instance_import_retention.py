@@ -19,7 +19,7 @@ import pytest
 from server.cli import instance_import as imp
 from server.cli.instance_bundle import Bundle, BundleWriter, TransferRefused
 from server.cli.instance_plan import NsDecision, Plan, TargetOrg
-from server.core import pg
+from server.core import pg, pg_registry
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS
 from server.settings import settings
 from server.storage import retention_admission, retention_overrides, retention_state
@@ -119,10 +119,14 @@ def _land_run(monkeypatch: pytest.MonkeyPatch, held: dict[str, Any] | None = Non
     async def insert(table: str, rows: list[Any], **_: Any) -> None:
         written.extend(rows)
 
+    async def write(rows: list[Any], **_: Any) -> None:  # the registry's head
+        written.extend(rows)
+
     def count(d: NsDecision, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
 
     monkeypatch.setattr(grant_claims, "account_change", change)
+    monkeypatch.setattr(pg_registry, "write", write)
     monkeypatch.setattr(repo, "fetch_row", fetch_row)
     monkeypatch.setattr(self_signup, "refuse_empowered", nothing)
     _in_use(monkeypatch)

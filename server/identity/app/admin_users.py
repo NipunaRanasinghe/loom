@@ -7,7 +7,8 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
-from server.core.ch import get_client
+from server.core import pg_mirrors
+from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -87,6 +88,25 @@ async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]]
     return where, params
 
 
+async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
+    """Each subject's contact email, verified email and password presence (humans vs
+    service accounts)."""
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        return await ch.query_all(
+            """
+            SELECT owner_email AS subject,
+                   -- An owner's other rows (a personal namespace) name no email.
+                   anyIf(contact_email, contact_email != '') AS contact,
+                   max(password_hash != '') AS has_pw,
+                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
+            GROUP BY owner_email
+            """.replace("{verified}", VERIFIED_EMAIL_SQL),
+            params={"org": org, "subjects": subjects},
+        )
+
+
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     """Aggregate subjects from namespace_grants + namespaces.owner_email,
     join in last-active from the audit log, mark configured platform
@@ -121,28 +141,30 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     everyone = _memberships(ns_filter, ns_filter)
     humans = "" if input.include_service_accounts else _HUMANS
 
-    picked = await ch.query_all(
-        f"""
-        SELECT DISTINCT subject FROM ({everyone})
-        WHERE subject > {{after:String}} {humans}
-        ORDER BY subject
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
-    counted = await ch.query_all(
-        f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        picked = await ch.query_all(
+            f"""
+            SELECT DISTINCT subject FROM ({everyone})
+            WHERE subject > {{after:String}} {humans}
+            ORDER BY subject
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+        counted = await ch.query_all(
+            f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
+        )
     page = [str(r["subject"]) for r in picked[: input.limit]]
     rows: list[dict[str, Any]] = []
     if page:
-        rows = await ch.query_all(
-            _memberships(
-                ns_filter + " AND subject IN {page:Array(String)}",
-                ns_filter + " AND owner_email IN {page:Array(String)}",
-            ),
-            params={**params, "page": page},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+            rows = await ch.query_all(
+                _memberships(
+                    ns_filter + " AND subject IN {page:Array(String)}",
+                    ns_filter + " AND owner_email IN {page:Array(String)}",
+                ),
+                params={**params, "page": page},
+            )
 
     # Group by subject, dedup (subject, namespace) — owner row beats
     # grant row when both exist.
@@ -174,19 +196,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     # Contact emails + password presence (humans vs service accounts).
     contact_map: dict[str, dict[str, Any]] = {}
     if subjects:
-        contact_rows = await ch.query_all(
-            """
-            SELECT owner_email AS subject,
-                   -- An owner's other rows (a personal namespace) name no email.
-                   anyIf(contact_email, contact_email != '') AS contact,
-                   max(password_hash != '') AS has_pw,
-                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
-            GROUP BY owner_email
-            """.replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": input.org, "subjects": subjects},
-        )
+        contact_rows = await _contacts(ch, input.org, subjects)
         contact_map = {
             str(r["subject"]): {
                 "contact_email": str(r.get("contact") or ""),

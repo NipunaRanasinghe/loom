@@ -993,6 +993,33 @@ async def test_one_process_sends_each_mirror_table_and_another_takes_over_a_lost
     assert pg_mirrors.sender_readings() == {}
 
 
+async def test_run_senders_sends_each_mirror_table_and_takes_no_lane_or_presence(
+    table: _Deliveries, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _Leases()
+    passes: list[str] = []
+
+    async def release_shielded(lease: Any) -> None:
+        await lease.release()
+
+    async def send_pass(name: str, **_: Any) -> pg_mirrors.Pass:
+        passes.append(name)
+        return pg_mirrors.Pass()
+
+    monkeypatch.setattr(leases, "take", rows.take)
+    monkeypatch.setattr(leases, "release_shielded", release_shielded)
+    monkeypatch.setattr(pg_mirrors, "_senders", {})
+    monkeypatch.setattr(pg_mirrors, "send_pass", send_pass)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 10)
+    running = asyncio.create_task(pg_lanes.run_senders())
+    await asyncio.sleep(0.05)
+    assert set(rows.rows) == {"mirror_sender/" + TABLE, "mirror_sender/" + OTHER}
+    assert set(passes) == {TABLE, OTHER}
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert rows.rows == {}  # the cancel releases the sender rows
+
+
 async def test_a_sender_pass_that_landed_a_full_batch_passes_again_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

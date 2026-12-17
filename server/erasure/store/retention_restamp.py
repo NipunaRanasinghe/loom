@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
@@ -20,50 +21,64 @@ from server.core.retention_stamps import read_time
 from server.core.table_settings import table_setting
 from server.erasure.domain.retention_restamp import Entry, Statement, key
 
+# The registry columns `pending` reads, an org owing a mirror delivery's from Postgres.
+_CHANGED = (
+    "org",
+    "namespace",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+    "retention_days",
+    "warm_days",
+)
+
 
 async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
     """The namespaces and org defaults whose last retention change `table` has not
     restamped, or whose restamp is in flight, oldest change first. A namespace that
     never changed is never read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT n.org AS org, n.namespace AS namespace, n.changed_at AS changed_at,
-               n.lowered_at AS lowered_at, n.lengthened_at AS lengthened_at,
-               n.days AS days, n.warm AS warm,
-               r.done_changed_at AS done_changed_at,
-               r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
-               r.issued_at AS issued_at, r.recalc_lowered_at AS recalc_lowered_at,
-               r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
-               r.recalc_issued_at AS recalc_issued_at
-        FROM (
-            SELECT org, namespace, retention_changed_at AS changed_at,
-                   retention_lowered_at AS lowered_at,
-                   retention_lengthened_at AS lengthened_at,
-                   retention_days AS days, warm_days AS warm
-            FROM loom.namespaces FINAL
-            WHERE retention_changed_at > 0
-            UNION ALL
-            SELECT org, '' AS namespace, retention_changed_at AS changed_at,
-                   retention_lowered_at AS lowered_at,
-                   retention_lengthened_at AS lengthened_at,
-                   retention_days AS days, toUInt16(0) AS warm
-            FROM loom.org_retention FINAL
-            WHERE retention_changed_at > 0
-        ) AS n
-        LEFT JOIN (
-            SELECT org, namespace, done_changed_at, issued_changed_at, issued_tag,
-                   issued_at, recalc_lowered_at, recalc_issued_lowered_at,
-                   recalc_issued_at
-            FROM loom.retention_restamps FINAL
-            WHERE table_name = {t:String}
-        ) AS r ON r.org = n.org AND r.namespace = n.namespace
-        WHERE n.changed_at > r.done_changed_at OR r.issued_tag != ''
-        ORDER BY changed_at, org, namespace
-        SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
-        """,
-        params={"t": table},
-    )
+    params: dict[str, Any] = {"t": table}
+    with pg_registry.patching(_CHANGED, "retention_changed_at > 'epoch'") as registry:
+        source = await registry.source(params)
+        rows = await ch.query_all(
+            """
+            SELECT n.org AS org, n.namespace AS namespace, n.changed_at AS changed_at,
+                   n.lowered_at AS lowered_at, n.lengthened_at AS lengthened_at,
+                   n.days AS days, n.warm AS warm,
+                   r.done_changed_at AS done_changed_at,
+                   r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
+                   r.issued_at AS issued_at, r.recalc_lowered_at AS recalc_lowered_at,
+                   r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
+                   r.recalc_issued_at AS recalc_issued_at
+            FROM (
+                SELECT org, namespace, retention_changed_at AS changed_at,
+                       retention_lowered_at AS lowered_at,
+                       retention_lengthened_at AS lengthened_at,
+                       retention_days AS days, warm_days AS warm
+                FROM {namespaces}
+                WHERE retention_changed_at > 0
+                UNION ALL
+                SELECT org, '' AS namespace, retention_changed_at AS changed_at,
+                       retention_lowered_at AS lowered_at,
+                       retention_lengthened_at AS lengthened_at,
+                       retention_days AS days, toUInt16(0) AS warm
+                FROM loom.org_retention FINAL
+                WHERE retention_changed_at > 0
+            ) AS n
+            LEFT JOIN (
+                SELECT org, namespace, done_changed_at, issued_changed_at, issued_tag,
+                       issued_at, recalc_lowered_at, recalc_issued_lowered_at,
+                       recalc_issued_at
+                FROM loom.retention_restamps FINAL
+                WHERE table_name = {t:String}
+            ) AS r ON r.org = n.org AND r.namespace = n.namespace
+            WHERE n.changed_at > r.done_changed_at OR r.issued_tag != ''
+            ORDER BY changed_at, org, namespace
+            SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
+            """.replace("{namespaces}", source),
+            params=params,
+        )
     return [
         Entry(
             org=str(r["org"]),

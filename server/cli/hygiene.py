@@ -12,6 +12,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
+from server.core import pg_mirrors
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
@@ -156,21 +157,22 @@ async def _gc_candidates(
     # to delete can be finished. Prefix scans stay
     # live-only — a tombstoned namespace is not a candidate, it is done.
     live_pred = "" if explicit else "AND tombstoned_at IS NULL"
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"""
-        SELECT namespace, count() AS rows, max(created_at) AS last_write,
-               countIf({RECALL_COUNT} > 0) AS recalled_rows,
-               countIf(tombstoned_at IS NULL) AS live_rows
-        FROM loom.memory FINAL
-        {usage_join("org")}
-        WHERE org = {{org:String}} {live_pred} AND ({name_pred})
-          {registered_pred} {exclude_pred}
-        GROUP BY namespace
-        HAVING max(created_at) < now() - INTERVAL {{idle:UInt32}} HOUR
-        ORDER BY last_write ASC
-        """,
-        params,
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"""
+            SELECT namespace, count() AS rows, max(created_at) AS last_write,
+                   countIf({RECALL_COUNT} > 0) AS recalled_rows,
+                   countIf(tombstoned_at IS NULL) AS live_rows
+            FROM loom.memory FINAL
+            {usage_join("org")}
+            WHERE org = {{org:String}} {live_pred} AND ({name_pred})
+              {registered_pred} {exclude_pred}
+            GROUP BY namespace
+            HAVING max(created_at) < now() - INTERVAL {{idle:UInt32}} HOUR
+            ORDER BY last_write ASC
+            """,
+            params,
+        )
     return rows
 
 
@@ -198,14 +200,13 @@ async def _gc_memoryless_explicit(
         )
     }
     if not include_registered:
-        present |= {
-            str(r["namespace"])
-            for r in await ch.query_all(
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            registered = await ch.query_all(
                 "SELECT namespace FROM loom.namespaces FINAL "
                 "WHERE org = {org:String} AND namespace IN {names:Array(String)}",
                 params,
             )
-        }
+        present |= {str(r["namespace"]) for r in registered}
     return [n for n in names if n not in present]
 
 
@@ -316,6 +317,7 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
 
     import server.operations  # noqa: F401 — wires handlers before importing one
     from server.auth.authz import identity_write
+    from server.core import pg, pg_registry
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import registry_row
     from server.identity.app.namespace_autoregister import (
@@ -374,6 +376,10 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     for row in batch:
         row["updated_at"] = AUTO_ROW_VERSION  # an explicit row always wins
     for i in range(0, len(batch), 500):
+        if pg.enabled():
+            # Beside an autoregistration's: below any explicit row's version.
+            await pg_registry.autoregister(batch[i : i + 500])
+            continue
         with identity_write(args.org):
             await ch.insert("loom.namespaces", batch[i : i + 500])
     print(f"adopted {len(batch)} namespace(s); retention_days=0 on every row, no TTL altered")

@@ -22,6 +22,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
+from server.core import pg_mirrors
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.table_settings import table_setting
@@ -197,24 +198,25 @@ async def _merge_with_ttl_timeouts(ch: Any) -> dict[str, timedelta]:
 
 async def _org_backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:
     """Per table, the org's changes that the table has not restamped yet."""
-    rows = await ch.query_all(
-        """
-        SELECT n.table_name AS table_name, count() AS n
-        FROM (
-            SELECT namespace, retention_changed_at AS changed_at,
-                   arrayJoin({tables:Array(String)}) AS table_name
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND retention_changed_at > 0
-        ) AS n
-        LEFT JOIN (
-            SELECT namespace, table_name, done_changed_at
-            FROM loom.retention_restamps FINAL
-            WHERE org = {org:String}
-        ) AS r ON r.namespace = n.namespace AND r.table_name = n.table_name
-        WHERE n.changed_at > r.done_changed_at
-        GROUP BY table_name
-        SETTINGS join_use_nulls = 0
-        """,
-        params={"org": org, "tables": tables},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await ch.query_all(
+            """
+            SELECT n.table_name AS table_name, count() AS n
+            FROM (
+                SELECT namespace, retention_changed_at AS changed_at,
+                       arrayJoin({tables:Array(String)}) AS table_name
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND retention_changed_at > 0
+            ) AS n
+            LEFT JOIN (
+                SELECT namespace, table_name, done_changed_at
+                FROM loom.retention_restamps FINAL
+                WHERE org = {org:String}
+            ) AS r ON r.namespace = n.namespace AND r.table_name = n.table_name
+            WHERE n.changed_at > r.done_changed_at
+            GROUP BY table_name
+            SETTINGS join_use_nulls = 0
+            """,
+            params={"org": org, "tables": tables},
+        )
     return {str(r["table_name"]): int(r["n"]) for r in rows}

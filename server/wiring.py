@@ -24,7 +24,7 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
-    from server.core import pg, pg_mirrors
+    from server.core import pg, pg_mirrors, pg_registry
     from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
@@ -59,6 +59,7 @@ def wire() -> None:
     add_insert_observer(graph_settle.observe_insert)
     if pg.enabled():
         add_statement_guard(pg_mirrors.guard)
+        pg_registry.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
     use_directory(IdentityDirectory())
     use_observer(schedule)

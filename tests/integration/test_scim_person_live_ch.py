@@ -14,7 +14,7 @@ import pytest
 from server.auth import authz, oauth, scim, service_accounts
 from server.core import cell, ch
 from server.settings import settings
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -35,8 +35,8 @@ class People:
     async def account(self, owner: str, email: str, *, password: bool = False) -> str:
         namespace = "account-" + uuid.uuid4().hex[:12]
         now = datetime.now(UTC)
-        await self.client.insert(
-            "loom.namespaces",
+        await register_rows(
+            self.client,
             [
                 {
                     "org": self.org,

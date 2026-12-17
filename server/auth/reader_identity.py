@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.auth.jwt import AuthInfo
+from server.core import pg_mirrors
 from server.settings import settings
 
 
@@ -47,27 +48,28 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     ch = ch or get_client()
     with own_write_reads():
         canonical = await canonical_subject(org, subject, ch=ch)
-        rows = await ch.query_all(
-            f"""
-            SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash,
-                   s.hosted_domain, s.issuer
-            FROM (
-                SELECT org, namespace, owner_email, contact_email, password_hash
-                FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
-                  AND {VERIFIED_EMAIL_SQL}
-                  AND (lower(owner_email) = lower({{owner:String}})
-                       OR lower(contact_email) = lower({{sub:String}}))
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await ch.query_all(
+                f"""
+                SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash,
+                       s.hosted_domain, s.issuer
+                FROM (
+                    SELECT org, namespace, owner_email, contact_email, password_hash
+                    FROM loom.namespaces FINAL
+                    WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
+                      AND {VERIFIED_EMAIL_SQL}
+                      AND (lower(owner_email) = lower({{owner:String}})
+                           OR lower(contact_email) = lower({{sub:String}}))
+                    LIMIT 129
+                ) AS n
+                LEFT JOIN (
+                    SELECT org, namespace, email, hosted_domain, issuer
+                    FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
+                ) AS s ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
                 LIMIT 129
-            ) AS n
-            LEFT JOIN (
-                SELECT org, namespace, email, hosted_domain, issuer
-                FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
-            ) AS s ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
-            LIMIT 129
-            """,
-            params={"org": org, "sub": subject, "owner": canonical},
-        )
+                """,
+                params={"org": org, "sub": subject, "owner": canonical},
+            )
     if len(rows) > 128:
         return None
     if not rows:

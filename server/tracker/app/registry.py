@@ -19,6 +19,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import pg, pg_registry
 from server.core.ttl_cache import TtlCache
 
 logger = logging.getLogger("loom.tracker.registry")
@@ -58,10 +59,16 @@ async def ensure_tracker_registered(
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     if row is not None and not (taken_back and soft_deleted(row)):
         if restricted and str(row.get("classification") or "standard") != "restricted":
-            narrowed = dict(row)
-            narrowed.update(classification="restricted", visibility="private", updated_at=now)
-            with identity_write(org):
-                await client.insert("loom.namespaces", [narrowed])
+            narrowing = {"classification": "restricted", "visibility": "private", "updated_at": now}
+            if pg.enabled():
+                await pg_registry.change(
+                    org, namespace, lambda held: held and {**held, **narrowing}
+                )
+            else:
+                narrowed = dict(row)
+                narrowed.update(narrowing)
+                with identity_write(org):
+                    await client.insert("loom.namespaces", [narrowed])
             from server.identity.app.namespace_classification import note_restricted
 
             note_restricted(org, namespace)
@@ -70,38 +77,36 @@ async def ensure_tracker_registered(
         return False
     from server.identity.domain.take_back import kept_policy
 
-    with identity_write(org):
-        await client.insert(
-            "loom.namespaces",
-            [
-                {
-                    **kept_policy(row),
-                    "org": org,
-                    "namespace": namespace,
-                    "owner_email": "",
-                    "description": (
-                        "tracker record, read live (issues, PRs, triage, risk; "
-                        "read-only reference data)"
-                    ),
-                    "tags": ["tracker"],
-                    "active": True,
-                    "kind": "tracker",
-                    "visibility": "private",
-                    "classification": "restricted" if restricted else "standard",
-                    # A public tracker namespace is joined, not granted — any
-                    # principal in the org joins it directly; a restricted one asks
-                    # (a registrant may choose `approval` for a public one)
-                    "join_policy": (
-                        ("closed" if join_policy == "closed" else "approval")
-                        if restricted
-                        else (join_policy or "open")
-                    ),
-                    "created_at": now,
-                    # Never behind the row it replaces: on a tie the row inserted last wins.
-                    "updated_at": max(now, row["updated_at"]) if row is not None else now,
-                }
-            ],
-        )
+    first = {
+        **kept_policy(row),
+        "org": org,
+        "namespace": namespace,
+        "owner_email": "",
+        "description": (
+            "tracker record, read live (issues, PRs, triage, risk; read-only reference data)"
+        ),
+        "tags": ["tracker"],
+        "active": True,
+        "kind": "tracker",
+        "visibility": "private",
+        "classification": "restricted" if restricted else "standard",
+        # A public tracker namespace is joined, not granted — any
+        # principal in the org joins it directly; a restricted one asks
+        # (a registrant may choose `approval` for a public one)
+        "join_policy": (
+            ("closed" if join_policy == "closed" else "approval")
+            if restricted
+            else (join_policy or "open")
+        ),
+        "created_at": now,
+        # Never behind the row it replaces: on a tie the row inserted last wins.
+        "updated_at": max(now, row["updated_at"]) if row is not None else now,
+    }
+    if pg.enabled():
+        await pg_registry.write([first])
+    else:
+        with identity_write(org):
+            await client.insert("loom.namespaces", [first])
     if restricted:
         from server.identity.app.namespace_classification import note_restricted
 

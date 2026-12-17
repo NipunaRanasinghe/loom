@@ -289,6 +289,24 @@ async def _send_pass(table: str, outage: bool, lease: leases.Lease) -> tuple[boo
 _lanes: Lanes | None = None
 
 
+async def run_senders() -> None:
+    """Hold and run the security mirrors' senders, with no lane slot and no presence row,
+    until cancelled: the process that stands for a deployment's worker process beside web
+    processes that run no background work (dev/ci_mirror_sender.py), so a registry write
+    lands while those processes leave memory deliveries alone."""
+    lanes = Lanes()
+    set_query_tag(TAG)
+    try:
+        while True:
+            try:
+                await lanes._take_senders()
+            except Exception as e:  # noqa: BLE001 — the next check tries again
+                log.warning("pg_lanes: senders not checked: %s", error_summary(e))
+            await asyncio.sleep(CHECK_S)
+    finally:
+        await lanes.stop()
+
+
 def start() -> asyncio.Task[None] | None:
     """This process's lanes, in Postgres mode with delivery on (`LOOM_PG_DELIVERY_ENABLED`);
     None otherwise. ClickHouse-only runs none. Every serving process runs them, whether

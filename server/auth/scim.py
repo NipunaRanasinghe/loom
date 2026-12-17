@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth import login, revocation, service_accounts
 from server.auth.scim_people import refuses_subject as refuses_subject
 from server.auth.scim_people import requires_provisioning as requires_provisioning
-from server.core import ch_params, leases, scim_tokens, shielded
+from server.core import ch_params, leases, pg_registry, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -574,21 +574,29 @@ async def _audit_transition(row: dict[str, Any], new: dict[str, Any]) -> None:
         await _audit("auth.scim_deleted", new)
 
 
+# The registry columns `_subjects` and `_held_by_another_inactive` name.
+_ACCOUNT_COLUMNS = ("org", "namespace", "owner_email", "contact_email", "password_hash", "active")
+
+
 async def _subjects(email: str) -> dict[str, set[str]]:
     """Every subject an SSO sign-in with `email` could reach, in any org, and
     the orgs it is reached in. Unlike sign-in, several are no reason to stop:
     each is revoked."""
-    with own_write_reads():
+    # Every org's accounts: one that owes the mirror its row is read from the head.
+    reached = "contact_email = $2 AND active AND owner_email <> ''"
+    with own_write_reads(), pg_registry.patching(_ACCOUNT_COLUMNS, reached, email) as patch:
+        params: dict[str, Any] = {"email": email}
+        source = await patch.source(params)
         rows = await get_client().query_all(
-            """
-            SELECT DISTINCT owner_email, org FROM loom.namespaces FINAL
-            WHERE contact_email = {email:String} AND active = 1 AND owner_email != ''
+            f"""
+            SELECT DISTINCT owner_email, org FROM {source}
+            WHERE contact_email = {{email:String}} AND active = 1 AND owner_email != ''
               AND (password_hash = '' OR (org, namespace) IN (
                   SELECT org, namespace FROM loom.sso_links FINAL
-                  WHERE email = {email:String} AND linked = 1
+                  WHERE email = {{email:String}} AND linked = 1
               ))
             """,
-            params={"email": email},
+            params=params,
         )
     found: dict[str, set[str]] = {}
     for r in rows:
@@ -622,19 +630,25 @@ async def _flag_collateral(uid: str, subject: str, orgs: set[str]) -> None:
 
 async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
     """The orgs other than `orgs` where `subject` owns an account or holds a grant."""
-    rows = await get_client().query_all(
-        f"""
-        SELECT DISTINCT org FROM (
-            SELECT org FROM loom.namespaces FINAL WHERE owner_email = {{s:String}} AND active = 1
-            UNION ALL
-            SELECT org FROM loom.namespace_grants FINAL
-            WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
+    # `orgs` are the ones left out, so the scope is declared, not read from them.
+    with pg_registry.patching(
+        ("org", "owner_email", "active"), "owner_email = $2 AND active", subject
+    ) as patch:
+        params: dict[str, Any] = {"s": subject, "orgs": sorted(orgs)}
+        source = await patch.source(params)
+        rows = await get_client().query_all(
+            f"""
+            SELECT DISTINCT org FROM (
+                SELECT org FROM {source} WHERE owner_email = {{s:String}} AND active = 1
+                UNION ALL
+                SELECT org FROM loom.namespace_grants FINAL
+                WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
+            )
+            WHERE org NOT IN {{orgs:Array(String)}}
+            ORDER BY org
+            """,
+            params=params,
         )
-        WHERE org NOT IN {{orgs:Array(String)}}
-        ORDER BY org
-        """,
-        params={"s": subject, "orgs": sorted(orgs)},
-    )
     return [r["org"] for r in rows]
 
 
@@ -679,12 +693,15 @@ def _newest_cutoff(rows: dict[str, dict[str, Any]]) -> datetime | None:
 async def _held_by_another_inactive(uid: str, subject: str) -> bool:
     """Whether another deactivated (or deleted) user's email reaches `subject`
     now, by `_subjects`' rules."""
-    with own_write_reads():
+    held = "owner_email = $2 AND active"
+    with own_write_reads(), pg_registry.patching(_ACCOUNT_COLUMNS, held, subject) as patch:
+        params: dict[str, Any] = {"id": uid, "s": subject}
+        source = await patch.source(params)
         row = await get_client().query_one(
             f"""
             SELECT 1 AS x FROM {TABLE} FINAL
             WHERE active = 0 AND id != {{id:String}} AND email IN (
-                SELECT contact_email FROM loom.namespaces FINAL
+                SELECT contact_email FROM {source}
                 WHERE owner_email = {{s:String}} AND active = 1
                   AND (password_hash = '' OR (org, namespace, contact_email) IN (
                       SELECT org, namespace, email FROM loom.sso_links FINAL
@@ -693,7 +710,7 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
             )
             LIMIT 1
             """,
-            params={"id": uid, "s": subject},
+            params=params,
         )
     return row is not None
 

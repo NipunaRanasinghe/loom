@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
-from server.core import org_registry
+from server.core import org_registry, pg_registry
 from server.core.datetimes import naive_utc_now
 from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
@@ -199,15 +199,18 @@ async def _opted_in_namespaces(
 ) -> list[tuple[str, str]]:
     where, params = _scope_where(cfg, "e")
     # The namespaces that asked for offline consolidation
-    # are the ones whose outline and profile fold read communities.
-    sql = (
-        "SELECT DISTINCT e.org AS org, e.namespace AS namespace "
-        "FROM loom.entity_edges AS e "
-        "INNER JOIN loom.namespaces AS n FINAL ON e.org = n.org AND e.namespace = n.namespace "
-        f"WHERE n.active = true AND n.consolidation_enabled = true AND {' AND '.join(where)} "
-        "ORDER BY org, namespace"
-    )
-    rows = await ch.query_all(sql, params=params)
+    # are the ones whose outline and profile fold read communities. An org owing a
+    # registry delivery waits for a later pass.
+    with pg_registry.skipping("n.org") as registry:
+        left_out = await registry.term(params)
+        sql = (
+            "SELECT DISTINCT e.org AS org, e.namespace AS namespace "
+            "FROM loom.entity_edges AS e "
+            "INNER JOIN loom.namespaces AS n FINAL ON e.org = n.org AND e.namespace = n.namespace "
+            f"WHERE n.active = true AND n.consolidation_enabled = true AND {' AND '.join(where)}"
+            f"{left_out} ORDER BY org, namespace"
+        )
+        rows = await ch.query_all(sql, params=params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
@@ -219,16 +222,18 @@ async def _walked_namespaces(ch: _CHClient, cfg: EntityCommunitiesConfig) -> lis
     thousand namespaces of events stays under 100 ms)."""
     where, params = _scope_where(cfg, "a")
     params.update({"days": int(cfg.walked_days), "ops": list(WALK_OPERATIONS)})
-    sql = (
-        "SELECT DISTINCT a.org AS org, a.namespace AS namespace "
-        f"FROM {MASKED_EVENTS} AS a "
-        "INNER JOIN loom.namespaces AS n FINAL ON a.org = n.org AND a.namespace = n.namespace "
-        "WHERE a.ts >= now() - INTERVAL {days:UInt32} DAY "
-        "AND a.operation IN {ops:Array(String)} AND a.success = true "
-        f"AND n.active = true AND {' AND '.join(where)} "
-        "ORDER BY org, namespace"
-    )
-    rows = await ch.query_all(sql, params=params)
+    with pg_registry.skipping("n.org") as registry:  # an owing org waits for a later pass
+        left_out = await registry.term(params)
+        sql = (
+            "SELECT DISTINCT a.org AS org, a.namespace AS namespace "
+            f"FROM {MASKED_EVENTS} AS a "
+            "INNER JOIN loom.namespaces AS n FINAL ON a.org = n.org AND a.namespace = n.namespace "
+            "WHERE a.ts >= now() - INTERVAL {days:UInt32} DAY "
+            "AND a.operation IN {ops:Array(String)} AND a.success = true "
+            f"AND n.active = true AND {' AND '.join(where)}{left_out} "
+            "ORDER BY org, namespace"
+        )
+        rows = await ch.query_all(sql, params=params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 

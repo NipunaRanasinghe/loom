@@ -8279,6 +8279,20 @@ those tables in ClickHouse as before.
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
+424. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
+     `089_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
+     ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
+     `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
+     row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
+     wait). The first boot of N copies ClickHouse's rows into the head once
+     (`server/core/mode_steps.py`), and reads behind the mirror's barrier from then on. N-1
+     writes `loom.namespaces` in ClickHouse directly, which N's guard and sender would
+     overwrite; N is part of the full stop after 1.4, so no N-1 process serves beside it.
+     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is the
+     full stop's restore; N-1 does not read the head. The mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

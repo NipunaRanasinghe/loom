@@ -40,6 +40,7 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     leaves live a name whose take-back landed."""
     from server.auth.authz import identity_write
     from server.auth.grant_claims import to_its_end_within_claims
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.domain.take_back import soft_deleted
@@ -52,6 +53,9 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     org = str(deleted[0]["org"])  # one add: one org
 
     async def _write() -> None:
+        if pg.enabled():
+            await pg_registry.write(back)
+            return
         with identity_write(org):
             await get_client().insert("loom.namespaces", back)
 

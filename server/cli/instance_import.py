@@ -60,6 +60,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
+from server.core import pg, pg_registry
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -74,6 +75,7 @@ from server.core.principals import USER
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
+from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
@@ -126,6 +128,20 @@ SIGNS_IN = (
 )
 
 
+# The registry columns `load_target` reads of each target org.
+_TARGET_COLUMNS = (
+    "kind",
+    "active",
+    "owner_email",
+    "password_hash",
+    "released_aliases",
+    "created_at",
+    "join_policy",
+    "visibility",
+    "requires_approval",
+)
+
+
 async def load_target(
     ch: Any, target_orgs: Iterable[str]
 ) -> tuple[dict[str, TargetOrg], dict[str, list[tuple[str, str]]]]:
@@ -133,12 +149,19 @@ async def load_target(
     `(org, subject)` each signs in as on the deployment (`SIGNS_IN`)."""
     orgs = sorted(set(target_orgs))
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
-    rows = await ch.query_all(
-        "SELECT org, namespace, kind, active, owner_email, password_hash != '' AS password_hash, "
-        "released_aliases, created_at, join_policy, visibility, requires_approval "
-        "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
-        params=p,
-    )
+    if pg.enabled():
+        rows = [
+            {**r, "password_hash": r["password_hash"] != ""}
+            async for r in pg_registry.walk(_TARGET_COLUMNS, "org = ANY($1::text[])", orgs)
+        ]
+    else:
+        rows = await ch.query_all(
+            "SELECT org, namespace, kind, active, owner_email, "
+            "password_hash != '' AS password_hash, "
+            "released_aliases, created_at, join_policy, visibility, requires_approval "
+            "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
+            params=p,
+        )
     grants = await ch.query_all(
         "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
         "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
@@ -204,6 +227,14 @@ async def load_target(
             revoked=gone,
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
+    if pg.enabled():
+        signing = pg_registry.walk(
+            ("contact_email", "owner_email"), "contact_email <> '' AND active"
+        )
+        async for r in signing:
+            email = ascii_lower(str(r["contact_email"]))  # as `lower` folds it in SIGNS_IN
+            signs_in.setdefault(email, []).append((str(r["org"]), str(r["owner_email"])))
+        return out, signs_in
     async for r in stream_rows(ch, SIGNS_IN, {}):
         signs_in.setdefault(str(r["email"]), []).append((str(r["org"]), str(r["holder"])))
     return out, signs_in
@@ -720,6 +751,25 @@ def _for(d: NsDecision) -> Any:
     return customer.for_org(d.target_org, namespace=d.target)
 
 
+async def _narrow(
+    run: _Run, d: NsDecision, existing: dict[str, Any], change: dict[str, Any]
+) -> None:
+    """Write `change` onto the row `existing` an earlier run wrote."""
+    if pg.enabled():
+        # The head as it stands under its lock, versioned by Postgres; the claim cap's
+        # account ties move with it.
+        await pg_registry.change(
+            d.target_org, d.target, lambda held: held and {**held, **change}, grants=True
+        )
+        return
+    # ReplacingMergeTree(updated_at): later than the row it replaces, whatever this host's
+    # clock says or who wrote that row since the run began.
+    after = to_naive_utc_second(existing["updated_at"]) + timedelta(seconds=1)
+    at = max(naive_utc_now_seconds(), after)
+    with _identity():
+        await run.ch.insert("loom.namespaces", [{**existing, **change, "updated_at": at}])
+
+
 async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
     """Record the landing, then, for a created namespace, write its row, or narrow the
     row an earlier run wrote as the plan now asks (`_replanned`). Its settings are the
@@ -751,15 +801,9 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
             if not landed_row(existing, recorded):
                 raise in_use
             if change := _replanned(run, d, existing, row):
-                # ReplacingMergeTree(updated_at): later than the row it replaces, whatever
-                # this host's clock says or who wrote that row since the run began.
-                after = to_naive_utc_second(existing["updated_at"]) + timedelta(seconds=1)
-                at = max(naive_utc_now_seconds(), after)
-                with _identity():
-                    await run.ch.insert(
-                        "loom.namespaces", [{**existing, **change, "updated_at": at}]
-                    )
-                await grant_cache.changed(d.target_org)
+                await _narrow(run, d, existing, change)
+                if not pg.enabled():
+                    await grant_cache.changed(d.target_org)
             return int(existing.get("retention_days") or 0)
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
             raise in_use
@@ -789,7 +833,8 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
             new.update(password_hash="", contact_email="")
         new.update(await _retention(run, d, row))
         await _insert_admitted(run, d, new)
-    await grant_cache.changed(d.target_org)
+    if not pg.enabled():
+        await grant_cache.changed(d.target_org)
     run.count(d, "namespace")
     return int(new["retention_days"])
 
@@ -803,8 +848,12 @@ async def _insert_admitted(run: _Run, d: NsDecision, new: dict[str, Any]) -> Non
 
     try:
         async with retention_admitted(new, None, False, run.ch):
-            with _identity():
-                await run.ch.insert("loom.namespaces", await _typed(run, "namespaces", [new]))
+            typed = await _typed(run, "namespaces", [new])
+            if pg.enabled():
+                await pg_registry.write(typed, grants=True)
+            else:
+                with _identity():
+                    await run.ch.insert("loom.namespaces", typed)
     except PreconditionFailedError as e:
         raise TransferRefused(f"{d.target_org}/{d.target}: {e}: plan again") from None
 

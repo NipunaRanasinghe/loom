@@ -9,8 +9,11 @@ but the claim. Hermetic: ClickHouse and the classification are faked.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -405,3 +408,62 @@ def test_a_release_failing_before_its_row_is_rewritten_warns_of_nothing(
     with caplog.at_level("WARNING"), pytest.raises(RuntimeError):
         asyncio.run(_release(ch))
     assert "loom.namespaces" not in ch.inserts and "claim_release" not in caplog.text
+
+
+def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sender slower than the wait answers 503 PUBLICATION_PENDING, which tells the caller
+    # not to repeat the call: the bots' cutoffs and the forgotten links ran first.
+    from server.auth import machines, sso_links
+    from server.core import grant_cache, pg_lease, pg_mirrors, pg_registry
+
+    steps: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[Any]:
+        yield SimpleNamespace(conn=None)
+
+    async def fetch(conn: Any, org: str, namespace: str, **k: Any) -> dict[str, Any]:
+        return dict(_ROW)
+
+    async def put(w: Any, rows: list[Any], *, grants: bool = False) -> dict[str, list[int]]:
+        steps.append(("put", grants))
+        return {"acme": [7]}
+
+    async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
+        return ["triage"]
+
+    async def end_tokens(subject: str, **k: Any) -> datetime:
+        steps.append(("end_tokens", subject))
+        return datetime.now(UTC)
+
+    async def forget_links(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
+        steps.append("forget_links")
+
+    async def forget_bots(org: str, namespace: str, *, ch: Any = None) -> list[str]:
+        steps.append("forget_bots")
+        return []
+
+    async def landed(org: str, seqs: list[int]) -> None:
+        steps.append(("landed", org, seqs))
+        raise pg_lease.PublicationPending()
+
+    monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    monkeypatch.setattr(pg_registry, "fetch", fetch)
+    monkeypatch.setattr(pg_registry, "put", put)
+    monkeypatch.setattr(machines, "naming", naming)
+    monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(sso_links, "forget_account", forget_links)
+    monkeypatch.setattr(machines, "forget_namespace", forget_bots)
+    monkeypatch.setattr(pg_mirrors, "landed", landed)
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(_release(_CH(_ROW)))
+    assert steps == [
+        ("put", True),
+        ("end_tokens", machines.subject("triage")),
+        "forget_links",
+        "forget_bots",
+        ("landed", "acme", [7]),
+    ]

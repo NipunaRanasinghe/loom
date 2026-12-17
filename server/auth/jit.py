@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, write_deadline
+from server.core import leases, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -43,7 +43,7 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     that landed (a concurrent first sign-in may have just written it)."""
     from server.core.ch import own_write_reads
 
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             """
             SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
@@ -62,7 +62,7 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     write that landed."""
     from server.core.ch import own_write_reads
 
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         rows = await get_client().query_all(
             """
             SELECT namespace, toString(owner_email) AS owner, active, tags,
@@ -233,6 +233,7 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         raise login.SignInUnavailable from e
 
 
+@pg_registry.landing()
 async def _provision_jit(
     org: str,
     ident: str,

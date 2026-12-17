@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import org_registry, pg
+from server.core import org_registry, pg, pg_registry
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.embedding.documents import document_vector
@@ -328,21 +328,24 @@ async def _fetch_namespaces(ch: Any, cfg: PeriodDigestConfig) -> list[dict[str, 
         if cfg.require_opt_in
         else "WHERE 1 = 1"
     )
-    rows = await ch.query_all(
-        f"""
-        SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent,
-               s.user_id AS user_id, uniqExact(s.session_id) AS sessions
-        FROM loom.session_summaries AS s FINAL
-        {opt_in}
-          AND s.tombstoned_at IS NULL
-          {scope}
-        GROUP BY s.org, s.namespace, s.agent, s.user_id
-        HAVING sessions >= {{k:UInt32}}
-        ORDER BY sessions DESC
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+    with pg_registry.skipping("s.org") as registry:  # an owing org waits for a later pass
+        if cfg.require_opt_in:
+            scope += await registry.term(params)
+        rows = await ch.query_all(
+            f"""
+            SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent,
+                   s.user_id AS user_id, uniqExact(s.session_id) AS sessions
+            FROM loom.session_summaries AS s FINAL
+            {opt_in}
+              AND s.tombstoned_at IS NULL
+              {scope}
+            GROUP BY s.org, s.namespace, s.agent, s.user_id
+            HAVING sessions >= {{k:UInt32}}
+            ORDER BY sessions DESC
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
     return list(rows or [])
 
 

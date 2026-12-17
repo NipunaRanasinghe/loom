@@ -25,7 +25,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names, write_deadline
+from server.core import org_admins, org_names, pg_mirrors, pg_registry, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -478,7 +478,7 @@ async def _account_exists(org: str, namespace: str) -> bool:
     from server.auth import jit
     from server.core.ch import get_client, sequential_reads
 
-    with sequential_reads():
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
@@ -542,6 +542,7 @@ async def _redeem_new_account(
         return _refusal(e)
 
 
+@pg_registry.landing()
 async def _redeem(
     found: org_admins.Claimable,
     claim: str,

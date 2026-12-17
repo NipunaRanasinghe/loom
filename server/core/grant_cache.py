@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import readiness
+from server.core import pg_mirrors, readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -458,6 +458,11 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     _namespace_hooks.append(hook)
 
 
+def mark(org: str, kind: str) -> int:
+    """The mark of (org, kind) in this process: it moves with each change it heard of."""
+    return _marks.get((org, kind), 0)
+
+
 def _namespace_changed(org: str, namespace: str | None) -> None:
     for hook in _namespace_hooks:
         try:
@@ -573,7 +578,7 @@ async def _read(org: str, subject: str) -> GrantMap:
     from server.core.ch import get_client, own_write_reads
 
     human = has_aliases(subject)
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             """
             WITH (

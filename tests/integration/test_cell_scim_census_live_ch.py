@@ -10,6 +10,7 @@ import pytest
 from server.auth import claims
 from server.auth.oauth_store import token_id
 from server.cli import cell_scim
+from tests.integration._resources import register_rows
 from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
@@ -31,9 +32,9 @@ async def people(cell_stores):
 
 
 async def _page(people: People, kind: str, *, after0="", after1="", bytes_=65536):
-    return await cell_scim._query(
+    return await cell_scim._page(
         people.client,
-        cell_scim._page_sql(kind),
+        kind,
         {"started": 1, "after0": after0, "after1": after1, "bytes": bytes_},
         time.monotonic() + 30,
     )
@@ -43,8 +44,8 @@ async def test_account_census_projects_actual_keys_and_refuses_oversized_transfe
     owner = people.email("census-owner")
     namespace = await people.account(owner, owner, password=True)
     ownerless = "resource-" + uuid.uuid4().hex
-    await people.client.insert(
-        "loom.namespaces",
+    await register_rows(
+        people.client,
         [{"org": people.org, "namespace": ownerless, "owner_email": "", "active": True}],
     )
     page = await _page(people, "accounts", after0=people.org, after1=namespace[:-1])
@@ -109,8 +110,8 @@ async def test_personal_census_uses_the_actual_fresh_creator_graph(people: Peopl
 async def test_account_keyset_census_keeps_the_row_after_a_full_page(people: People):
     owner = people.email("census-page")
     names = [f"census-{index:04}" for index in range(129)]
-    await people.client.insert(
-        "loom.namespaces",
+    await register_rows(
+        people.client,
         [{"org": people.org, "namespace": name, "owner_email": owner} for name in names],
     )
     first = await _page(people, "accounts", after0=people.org)

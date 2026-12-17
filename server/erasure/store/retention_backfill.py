@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from server.core import pg, pg_registry
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
@@ -170,6 +171,8 @@ async def _pair_items(
 ) -> list[Item]:
     """Namespaces with a value or a change from `lo` on, below `hi`."""
     column = "retention_days" if stamp == RETENTION else "warm_days"
+    if pg.enabled():
+        return await _head_pair_items(column, lo, hi)
     below, params = _below(hi, "(org, namespace)")
     rows = await ch.query_all(
         f"""
@@ -185,6 +188,28 @@ async def _pair_items(
     )
     return [
         Item(str(r["org"]), str(r["namespace"]), int(r["days"] or 0), read_time(r["changed_at"]))
+        for r in rows
+    ]
+
+
+async def _head_pair_items(
+    column: str, lo: tuple[str, str], hi: tuple[str, str] | None
+) -> list[Item]:
+    """`_pair_items` from the Postgres head, which a backfill must not read behind."""
+    where = f"(org, namespace) >= ($1, $2) AND ({column} <> 0 OR retention_changed_at > 'epoch')"
+    args: list[Any] = [lo[0], lo[1]]
+    if hi is not None:
+        where += " AND (org, namespace) < ($3, $4)"
+        args += [hi[0], hi[1]]
+    rows = await pg_registry.select(
+        ("org", "namespace", column, "retention_changed_at"),
+        where,
+        *args,
+        order=("org", "namespace"),
+        limit=_READ_ROWS,
+    )
+    return [
+        Item(str(r["org"]), str(r["namespace"]), r[column], read_time(r["retention_changed_at"]))
         for r in rows
     ]
 

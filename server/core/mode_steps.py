@@ -1,13 +1,14 @@
 """The one-time steps of a deployment's first boot under the Postgres authority. A step
 carries the rows still owed of a table a full-stop release moved from ClickHouse to
-Postgres: it copies them a page at a time and then empties the ClickHouse table or leaves
-its rows frozen, or carries them its own way in one page call. A step that copies by pages
-leaves out the rows of each erasure saga not completed, unless it orders itself against
-erasure another way or says why it copies them, and its clear spares them while that
-saga's ClickHouse step for the table still runs under the Postgres authority, unless the
-rows expire on their own. `loom.mode_step_passes` records each step
-(`boot.carry_moved_queues` runs them). Why a step is sound and what holds the erasure sagas
-back while one runs: docs/architecture/storage-layout.md, "How a table moves".
+Postgres: it copies them a page at a time and then empties the ClickHouse table, leaves its
+rows frozen or leaves it as the head's mirror (`server.core.pg_registry`), or carries them
+its own way in one page call. A step that copies by pages leaves out the rows of each
+erasure saga not completed, unless it orders itself against erasure another way or says why
+it copies them, and its clear spares them while that saga's ClickHouse step for the table
+still runs under the Postgres authority, unless the rows expire on their own.
+`loom.mode_step_passes` records each step (`boot.carry_moved_queues` runs them). Why a step
+is sound and what holds the erasure sagas back while one runs:
+docs/architecture/storage-layout.md, "How a table moves".
 """
 
 from __future__ import annotations

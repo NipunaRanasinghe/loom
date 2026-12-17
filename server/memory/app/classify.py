@@ -42,7 +42,7 @@ from typing import Any
 import httpx
 
 from server.clients import _http
-from server.core import request_work, webhooks
+from server.core import pg_mirrors, request_work, webhooks
 from server.llm import customer
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.classify_endpoints import classify_refusal, classify_route
@@ -201,17 +201,18 @@ async def get_namespace_classify_config(
     from server.core.ch import get_client
 
     try:
-        row = await get_client().query_one(
-            """
-            SELECT
-                ifNull(classify_endpoint, '') AS classify_endpoint,
-                ifNull(classify_prompt_template, '') AS classify_prompt_template
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                """
+                SELECT
+                    ifNull(classify_endpoint, '') AS classify_endpoint,
+                    ifNull(classify_prompt_template, '') AS classify_prompt_template
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — a failed config read means no classifier
         _degradations.partial("classify", "caller_type_kept", e)
         log.warning("classify config lookup failed: %s", e)

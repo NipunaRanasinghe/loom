@@ -451,6 +451,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
+    await _rebuild_namespaces_mirror(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -496,18 +497,8 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
-    from server.settings import settings
-
-    if store == "clickhouse" and settings.cell:
-        from server.erasure.store import org_deletions
-
-        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
-        # delete again at the next org_delete pass.
-        with _timed(steps, "org_deletions") as step:
-            reopened = await org_deletions.reopen_completed_since(point)
-            step.rows = len(reopened)
-            for org in reopened:
-                print(f"  org deletion reopened: {org}")
+    if store == "clickhouse":
+        await _reopen_org_deletions(point, steps)
     if failed:
         print(
             f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
@@ -517,6 +508,35 @@ async def _reconcile(
         return 1
     # Once every erasure ran again: the rebuild would copy a head a failed one left.
     return await _thread_projection(ch, live=live, steps=steps)
+
+
+async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
+    """A deleted org's rows the restore brought back: in a cell, its deletion runs its
+    ClickHouse delete again at the next org_delete pass."""
+    from server.settings import settings
+
+    if not settings.cell:
+        return
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "org_deletions") as step:
+        reopened = await org_deletions.reopen_completed_since(point)
+        step.rows = len(reopened)
+        for org in reopened:
+            print(f"  org deletion reopened: {org}")
+
+
+async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The registry's head is the authority whichever store went back: its mirror is
+    rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
+    head's copy copies it first."""
+    from server.boot import COPY_NAMESPACES
+    from server.core import mode_steps, pg_registry
+
+    with _timed(steps, "namespaces_mirror") as step:
+        await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
+        step.rows = await pg_registry.rebuild_mirror(ch)
+    print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
 async def _erasures(

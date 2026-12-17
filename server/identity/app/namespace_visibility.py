@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 
+from server.core import pg_mirrors
 from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
@@ -74,14 +75,15 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
             namespaces=len(missing),
             cached=len(out),
         ):
-            rows = await get_client().query_all(
-                """
-                SELECT namespace, toString(visibility) AS visibility
-                FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-                """,
-                params={"org": org, "ns": missing},
-            )
+            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+                rows = await get_client().query_all(
+                    """
+                    SELECT namespace, toString(visibility) AS visibility
+                    FROM loom.namespaces FINAL
+                    WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+                    """,
+                    params={"org": org, "ns": missing},
+                )
     except Exception as e:  # noqa: BLE001 — fail open: callers search every namespace
         log.warning("namespace visibility lookup failed (non-fatal): %s", e)
         return out

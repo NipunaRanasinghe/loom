@@ -5,9 +5,11 @@ namespaces have gone idle.
 
 from __future__ import annotations
 
+from typing import Any
+
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg_mirrors
+from server.core import ch_names, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -62,12 +64,17 @@ async def unregistered_live(
     """One row per unregistered live namespace, largest first."""
     ch = ch or _default_client()
     where = "WHERE org = {org:String}" if org else ""
-    params = {"org": org} if org else {}
-    rows = await ch.query_all(
-        f"SELECT org, namespace, live_rows, last_write FROM ({UNREGISTERED_LIVE_SQL}) "
-        f"{where} ORDER BY live_rows DESC, namespace",
-        params,
-    )
+    params: dict[str, Any] = {"org": org} if org else {}
+    # An org owing a delivery has its names from the head: one just registered is not
+    # unregistered.
+    with pg_registry.patching(("org", "namespace")) as registry:
+        source = await registry.source(params, "loom.namespaces")
+        live = UNREGISTERED_LIVE_SQL.replace("loom.namespaces", source)
+        rows = await ch.query_all(
+            f"SELECT org, namespace, live_rows, last_write FROM ({live}) "
+            f"{where} ORDER BY live_rows DESC, namespace",
+            params,
+        )
     return [UnregisteredNamespace.from_row(r) for r in rows]
 
 
@@ -230,8 +237,18 @@ async def bench_gc_candidates(
     """The rows of `BENCH_GC_CANDIDATES_SQL`. `org` / `namespaces` narrow the scan (the
     CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        BENCH_GC_CANDIDATES_SQL,
-        {"idle": idle_hours, "org": org or "", "nss": list(namespaces), "lim": limit},
-    )
+    params: dict[str, Any] = {
+        "idle": idle_hours,
+        "org": org or "",
+        "nss": list(namespaces),
+        "lim": limit,
+    }
+    # An org owing a delivery has its bench names from the head, so a name registered
+    # again under another kind is never collected.
+    with pg_registry.patching(
+        ("org", "namespace", "kind", "created_at"), "kind = 'bench'"
+    ) as registry:
+        source = await registry.source(params)
+        sql = BENCH_GC_CANDIDATES_SQL.replace("loom.namespaces FINAL", source)
+        rows = await ch.query_all(sql, params)
     return [BenchGcCandidate.from_row(r) for r in rows]

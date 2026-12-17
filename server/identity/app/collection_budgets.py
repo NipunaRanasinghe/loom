@@ -7,6 +7,7 @@ from typing import Any
 from server.auth import sharing
 from server.auth.authz import identity_write
 from server.auth.grant_claims import account_change
+from server.core import pg, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -33,6 +34,7 @@ def _patch(input: CollectionBudgetSetInput) -> dict[str, Any]:
     return patch
 
 
+@pg_registry.landing()
 async def handle_collection_budget_set(
     input: CollectionBudgetSetInput,
 ) -> CollectionBudgetSetOutput:
@@ -55,9 +57,16 @@ async def handle_collection_budget_set(
             )
         changed = any(row.get(key) != value for key, value in patch.items())
         if changed:
-            row = {**row, **patch, "updated_at": max(naive_utc_now_seconds(), row["updated_at"])}
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [row])
+            if pg.enabled():
+                written = await pg_registry.change(
+                    org, namespace, lambda held: held and {**held, **patch}
+                )
+                row = written or row
+            else:
+                stamp = max(naive_utc_now_seconds(), row["updated_at"])
+                row = {**row, **patch, "updated_at": stamp}
+                with identity_write(org):
+                    await ch.insert("loom.namespaces", [row])
             budget.forget(org, namespace)
     return CollectionBudgetSetOutput(
         namespace=namespace, changed=changed, **{key: row[key] for key in _FIELDS}

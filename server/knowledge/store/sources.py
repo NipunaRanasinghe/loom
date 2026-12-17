@@ -33,7 +33,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases, pg, pg_cursors
+from server.core import ch_params, leases, pg, pg_cursors, pg_mirrors
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -426,11 +426,12 @@ async def inactive_namespaces(
     """The (org, namespace) pairs among `pairs` whose directory row is inactive."""
     if not pairs:
         return set()
-    rows = await (ch or _default_client()).query_all(
-        "SELECT org, namespace FROM loom.namespaces FINAL "
-        "WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active = false",
-        params={"keys": pairs},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs(k[0] for k in pairs)):
+        rows = await (ch or _default_client()).query_all(
+            "SELECT org, namespace FROM loom.namespaces FINAL "
+            "WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active = false",
+            params={"keys": pairs},
+        )
     return {(str(r["org"]), str(r["namespace"])) for r in rows}
 
 
@@ -444,11 +445,12 @@ class DirectoryRow(NamedTuple):
 
 async def directory_row(org: str, namespace: str, *, ch: _CHClient | None = None) -> DirectoryRow:
     """The namespace's directory row as a source's refusal reads it; no row is neither."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT active, owner_email = namespace AS claimed FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await (ch or _default_client()).query_one(
+            "SELECT active, owner_email = namespace AS claimed FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            params={"org": org, "ns": namespace},
+        )
     if row is None:
         return DirectoryRow(inactive=False, claimed_at_signup=False)
     active = bool(row["active"])
@@ -671,12 +673,13 @@ async def is_agent_home(
     """Whether the namespace's directory row is active, carries `tag` and names `agent`
     as its owner: the row `auth.agents.ensure_namespace` writes for an agent's own
     namespace."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT 1 AS x FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
-        params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await (ch or _default_client()).query_one(
+            "SELECT 1 AS x FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+            "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
+            params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
+        )
     return row is not None
 
 
@@ -687,13 +690,14 @@ async def trust_made(
     starts with `prefix` and is not `claim_tag`: the mark a workload trust leaves on
     each agent's own namespace (`auth.agents.tag`), which no caller can set. An agent
     claim's mark starts the same way and names no trust."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT 1 AS x FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
-        "LIMIT 1",
-        params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await (ch or _default_client()).query_one(
+            "SELECT 1 AS x FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
+            "LIMIT 1",
+            params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
+        )
     return row is not None
 
 
@@ -1362,9 +1366,10 @@ async def _pg_failing_sources(
     await pg_cursors.require_done(SYNC_STATE_COPY)
     if pg.unstorable(org):
         return 0, []
-    served_rows = await (ch or _default_client()).query_all(
-        _served_sources_sql(scope), params={**scope_params, "org": org}
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        served_rows = await (ch or _default_client()).query_all(
+            _served_sources_sql(scope), params={**scope_params, "org": org}
+        )
     keys = [(str(r["namespace"]), str(r["name"]), str(r["source_id"])) for r in served_rows]
     failing, rows = await pg_cursors.failing(
         SYNC_STATE_CONSUMER,

@@ -227,9 +227,10 @@ def reading(scope: Scope) -> Iterator[None]:
 
 def source_read() -> contextlib.AbstractContextManager[None]:
     """A read of a mirror's ClickHouse rows as they stand, with no barrier: the boot
-    copy's read of the table it copies to its head, and the held-bytes meter's row count,
-    which a stale row does not change. Only the modules the census lists in
-    SOURCE_READERS enter it (tests/unit/test_mirror_system_tables.py)."""
+    copy's read of the table it copies to its head (`server.core.pg_registry.copy_step`),
+    and the held-bytes meter's row count, which a stale row does not change. Only the
+    modules the census lists in SOURCE_READERS enter it
+    (tests/unit/test_mirror_system_tables.py)."""
     return reading(Scope("source"))
 
 
@@ -358,11 +359,22 @@ async def behind(names: Sequence[str], params: dict[str, Any]) -> str:
     return org_registry.ch_refused_sql(scope.column, owing, params, BEHIND_PARAM)
 
 
+# The modules a mirror read passes through on its way from its site.
+_NOT_SITES = (
+    "server.core.ch",
+    "server.core.pg_mirrors",
+    "server.core.pg_registry",
+    "contextlib",
+    "asyncio",
+)
+
+
 def _site() -> str:
-    """`<module>.<function>` of the nearest caller outside the client and this module."""
+    """`<module>.<function>` of the nearest caller outside the client, this module and the
+    registry's helpers."""
     frame = sys._getframe(1)
     while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).startswith(
-        ("server.core.ch", "server.core.pg_mirrors", "contextlib", "asyncio")
+        _NOT_SITES
     ):
         frame = frame.f_back
     module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")

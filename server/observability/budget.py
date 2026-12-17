@@ -33,6 +33,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from server.core import pg_mirrors
 from server.core.background import detached_task
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
@@ -128,9 +129,10 @@ async def _read(pairs: list[_Key], *, users: _Users, ch: Any | None = None) -> d
     params: dict[str, Any] = {"pairs": pairs}
     if users != "none":
         params["users"] = every
-    rows = await (ch or get_client()).query_all(
-        spend_sql(with_users=users != "none"), params=params
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs(p[0] for p in pairs)):
+        rows = await (ch or get_client()).query_all(
+            spend_sql(with_users=users != "none"), params=params
+        )
     found: dict[_Key, tuple[dict[str, Any], dict[str, float], dict[str, float]]] = {
         pair: ({}, {}, {}) for pair in pairs
     }

@@ -22,6 +22,7 @@ import json
 import logging
 from typing import Any
 
+from server.core import pg_mirrors
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -130,15 +131,16 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
             from server.core.ch import get_client
 
             ch = get_client()
-        row = await ch.query_one(
-            """
-            SELECT retrieval_defaults
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await ch.query_one(
+                """
+                SELECT retrieval_defaults
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
         defaults = parse((row or {}).get("retrieval_defaults"))
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)

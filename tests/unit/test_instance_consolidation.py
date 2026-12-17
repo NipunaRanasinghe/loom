@@ -1650,7 +1650,7 @@ async def test_the_export_refuses_before_it_writes(
     its end, however early it was stamped, leaves `--out` empty. Every read is
     sequentially consistent."""
     from server.cli import instance_export as exp
-    from server.core import pg
+    from server.core import pg, pg_registry
     from server.core.ch import sequential_reads, sequential_reads_active
     from server.knowledge.store import pg_documents
 
@@ -1692,6 +1692,12 @@ async def test_the_export_refuses_before_it_writes(
     async def unpublished(org: str, ns: str) -> tuple[int, int]:
         return 2, 1
 
+    async def head(columns: Any, where: str, orgs: list[str]) -> Any:
+        """Under Postgres the registry is read from its head, which holds these rows."""
+        async for r in stream_rows(None, "SELECT * FROM loom.namespaces FINAL", None):
+            if r["org"] in orgs:
+                yield r
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
     with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
@@ -1703,6 +1709,7 @@ async def test_the_export_refuses_before_it_writes(
     with pytest.raises(TransferRefused, match="no memory namespace to export: nope$"):
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "walk", head)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):

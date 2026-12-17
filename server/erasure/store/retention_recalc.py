@@ -12,7 +12,9 @@ supervisor-lease holder writes it.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
+from server.core import pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -24,48 +26,55 @@ from server.erasure.store.mutations import MutationFailed, kill_mutation, latest
 LEDGER = "loom.retention_restamps"
 
 
+# The registry columns `due` reads, an org owing a mirror delivery's from Postgres.
+_LOWERED = ("org", "namespace", "retention_changed_at", "retention_days", "retention_lowered_at")
+
+
 async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, list[Entry]]:
     """Per table of `tables`, the namespaces and org defaults whose last lowering it has
     not recalculated yet. The directory is read once for all of them, and one whose
     recalculation finished is not read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT n.table_name AS table_name, n.org AS org, n.namespace AS namespace,
-               n.changed_at AS changed_at, n.days AS days, n.lowered_at AS lowered_at,
-               r.recalc_lowered_at AS recalc_lowered_at,
-               r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
-               r.recalc_issued_at AS recalc_issued_at,
-               r.done_changed_at AS done_changed_at,
-               r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
-               r.issued_at AS issued_at
-        FROM (
-            SELECT org, namespace, retention_changed_at AS changed_at,
-                   retention_days AS days, retention_lowered_at AS lowered_at,
-                   arrayJoin({tables:Array(String)}) AS table_name
-            FROM loom.namespaces FINAL
-            WHERE retention_lowered_at > 0
-            UNION ALL
-            SELECT org, '' AS namespace, retention_changed_at AS changed_at,
-                   retention_days AS days, retention_lowered_at AS lowered_at,
-                   arrayJoin({tables:Array(String)}) AS table_name
-            FROM loom.org_retention FINAL
-            WHERE retention_lowered_at > 0
-        ) AS n
-        LEFT JOIN (
-            SELECT org, namespace, table_name, recalc_lowered_at, recalc_issued_lowered_at,
-                   recalc_issued_at, done_changed_at, issued_changed_at, issued_tag,
-                   issued_at
-            FROM loom.retention_restamps FINAL
-            WHERE table_name IN {tables:Array(String)}
-        ) AS r
-            ON r.org = n.org AND r.namespace = n.namespace AND r.table_name = n.table_name
-        WHERE n.lowered_at > r.recalc_lowered_at
-        ORDER BY table_name, org, namespace
-        SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
-        """,
-        params={"tables": tables},
-    )
+    params: dict[str, Any] = {"tables": tables}
+    with pg_registry.patching(_LOWERED, "retention_lowered_at > 'epoch'") as registry:
+        source = await registry.source(params)
+        rows = await ch.query_all(
+            """
+            SELECT n.table_name AS table_name, n.org AS org, n.namespace AS namespace,
+                   n.changed_at AS changed_at, n.days AS days, n.lowered_at AS lowered_at,
+                   r.recalc_lowered_at AS recalc_lowered_at,
+                   r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
+                   r.recalc_issued_at AS recalc_issued_at,
+                   r.done_changed_at AS done_changed_at,
+                   r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
+                   r.issued_at AS issued_at
+            FROM (
+                SELECT org, namespace, retention_changed_at AS changed_at,
+                       retention_days AS days, retention_lowered_at AS lowered_at,
+                       arrayJoin({tables:Array(String)}) AS table_name
+                FROM {namespaces}
+                WHERE retention_lowered_at > 0
+                UNION ALL
+                SELECT org, '' AS namespace, retention_changed_at AS changed_at,
+                       retention_days AS days, retention_lowered_at AS lowered_at,
+                       arrayJoin({tables:Array(String)}) AS table_name
+                FROM loom.org_retention FINAL
+                WHERE retention_lowered_at > 0
+            ) AS n
+            LEFT JOIN (
+                SELECT org, namespace, table_name, recalc_lowered_at, recalc_issued_lowered_at,
+                       recalc_issued_at, done_changed_at, issued_changed_at, issued_tag,
+                       issued_at
+                FROM loom.retention_restamps FINAL
+                WHERE table_name IN {tables:Array(String)}
+            ) AS r
+                ON r.org = n.org AND r.namespace = n.namespace AND r.table_name = n.table_name
+            WHERE n.lowered_at > r.recalc_lowered_at
+            ORDER BY table_name, org, namespace
+            SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
+            """.replace("{namespaces}", source),
+            params=params,
+        )
     out: dict[str, list[Entry]] = {}
     for r in rows:
         out.setdefault(str(r["table_name"]), []).append(

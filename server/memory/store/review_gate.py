@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from server.core import pg_mirrors
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
@@ -34,13 +35,14 @@ def writer() -> str:
 async def read(ch: _CHClient, org: str, namespaces: Sequence[str]) -> dict[str, str]:
     """The stored rule of each of `namespaces`, '' for one with no row, read from a
     replica that has every change of the rule."""
-    rows = await ch.query_all(
-        "SELECT namespace, toString(review_policy) AS review_policy "
-        "FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
-        "LIMIT {n:UInt32} " + _SEQUENTIAL,
-        params={"org": org, "namespaces": list(namespaces), "n": len(namespaces)},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await ch.query_all(
+            "SELECT namespace, toString(review_policy) AS review_policy "
+            "FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
+            "LIMIT {n:UInt32} " + _SEQUENTIAL,
+            params={"org": org, "namespaces": list(namespaces), "n": len(namespaces)},
+        )
     found = {str(r["namespace"]): str(r["review_policy"]) for r in rows}
     return {namespace: found.get(namespace, "") for namespace in namespaces}
 

@@ -37,6 +37,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
+from server.core import pg_mirrors
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import has_aliases
@@ -101,18 +102,19 @@ async def _rows(
 
     client = ch or get_client()
     only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
-    rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
-        f"""
-        SELECT owner_email, contact_email
-        FROM loom.namespaces FINAL
-        WHERE org = {{org:String}} AND ifNull(active, true) = true
-          AND contact_email != '' {only_verified}
-          AND (lower({{sub:String}}) = lower(owner_email)
-               OR lower({{sub:String}}) = lower(contact_email))
-        LIMIT 8
-        """,
-        params={"org": org, "sub": subject},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
+            f"""
+            SELECT owner_email, contact_email
+            FROM loom.namespaces FINAL
+            WHERE org = {{org:String}} AND ifNull(active, true) = true
+              AND contact_email != '' {only_verified}
+              AND (lower({{sub:String}}) = lower(owner_email)
+                   OR lower({{sub:String}}) = lower(contact_email))
+            LIMIT 8
+            """,
+            params={"org": org, "sub": subject},
+        )
     return rows
 
 

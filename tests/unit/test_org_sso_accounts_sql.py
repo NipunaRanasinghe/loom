@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims, jit, login, sso_links
-from server.core import grant_cache, pg
+from server.core import grant_cache, pg, pg_mirrors
 from server.settings import settings
 from tests.unit import org_connection_fake
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -70,6 +70,11 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
         monkeypatch.setattr(f"{module}.get_client", lambda: kept)
     monkeypatch.setattr(jit, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def nothing_owed(names: Any, params: Any) -> str:
+        return ""  # no org owes the registry's mirror a row: each statement reads it whole
+
+    monkeypatch.setattr(pg_mirrors, "behind", nothing_owed)
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "platform_admins", "victim@b.example,sso@b.example")
 

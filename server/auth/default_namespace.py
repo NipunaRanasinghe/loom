@@ -23,6 +23,8 @@ import asyncio
 import logging
 from typing import Any
 
+from server.core import pg_mirrors
+
 log = logging.getLogger(__name__)
 
 _bootstrapped = False
@@ -68,17 +70,18 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
     excluded: those are per-subject namespaces from auth-on sessions, not
     strays.
     """
-    row = await ch.query_one(
-        f"""
-        SELECT count() AS n, groupArray({_WARN_SAMPLE})(namespace) AS sample
-        FROM loom.namespaces FINAL
-        WHERE org = {{org:String}}
-          AND namespace != {{ns:String}}
-          AND namespace NOT LIKE 'personal-%'
-          AND active = true
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            f"""
+            SELECT count() AS n, groupArray({_WARN_SAMPLE})(namespace) AS sample
+            FROM loom.namespaces FINAL
+            WHERE org = {{org:String}}
+              AND namespace != {{ns:String}}
+              AND namespace NOT LIKE 'personal-%'
+              AND active = true
+            """,
+            params={"org": org, "ns": namespace},
+        )
     n = int(row.get("n") or 0) if row else 0
     if not n:
         return
@@ -122,11 +125,12 @@ async def ensure_default_namespace_cached() -> None:
             namespace = settings.default_namespace
             org = settings.self_signup_org
             ch = get_client()
-            existing = await ch.query_one(
-                "SELECT active FROM loom.namespaces FINAL "
-                "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-                params={"org": org, "ns": namespace},
-            )
+            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+                existing = await ch.query_one(
+                    "SELECT active FROM loom.namespaces FINAL "
+                    "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+                    params={"org": org, "ns": namespace},
+                )
             # Missing OR soft-deleted (`namespace.delete` writes an
             # active=false row): (re)provision. The insert is a new RMT
             # version, so reactivation is the same write as creation.

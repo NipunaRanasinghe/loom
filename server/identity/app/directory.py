@@ -119,6 +119,9 @@ class IdentityDirectory:
 
     async def org_in_use(self, org: str) -> bool:
         """Whether `org` holds any row of a table with an `org` column but the log tables,
-        read sequentially (`namespace_census.org_in_use`)."""
+        read sequentially (`namespace_census.org_in_use`), or Postgres holds one not yet
+        delivered (`ledger_reads.pg_holds_org`)."""
+        if await ledger_reads.pg_holds_org(org):
+            return True
         with sequential_reads():
             return await namespace_census.org_in_use(org)

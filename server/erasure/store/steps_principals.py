@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 
 # Newer than the row it replaces whatever the server's clock says: the writers
@@ -82,6 +83,14 @@ async def retire_personal_collection_by_user(
     steps erased them."""
     from server.core.principals import personal_name
 
+    if pg.enabled():
+        retired = await pg_registry.rewrite(
+            org,
+            "namespace = $2 AND active",
+            "active = false, owner_email = '', description = '', title = ''",
+            personal_name(org, "user:" + user_id),
+        )
+        return len(retired)
     ch = ch or _default_client()
     return await rewrite_live_rows(
         "loom.namespaces",
@@ -100,6 +109,18 @@ async def collections_created_by(
     """The collections whose tree row or directory row names the user as their
     creator (a create cut short has the first without the second)."""
     ch = ch or _default_client()
+    if pg.enabled():
+        # The directory is a Postgres head; the tree is still ClickHouse's.
+        principal = "user:" + user_id
+        tree = await ch.query_all(
+            "SELECT namespace FROM loom.collections FINAL WHERE org = {org:String}"
+            " AND owner = {p:String}",
+            params={"org": org, "p": principal},
+        )
+        directory = await pg_registry.select(
+            ["namespace"], "org = $1 AND kind = 'collection' AND owner_email = $2", org, principal
+        )
+        return sorted({str(r["namespace"]) for r in [*tree, *directory]})
     rows = await ch.query_all(
         "SELECT namespace FROM ("
         " SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}"
@@ -127,6 +148,11 @@ async def forget_collection_owner_by_user(
         params,
         ch,
     )
+    if pg.enabled():
+        forgotten = await pg_registry.rewrite(
+            org, "kind = 'collection' AND owner_email = $2", "owner_email = ''", params["p"]
+        )
+        return tree + len(forgotten)
     directory = await rewrite_live_rows(
         "loom.namespaces",
         "org = {org:String} AND kind = 'collection' AND owner_email = {p:String}",

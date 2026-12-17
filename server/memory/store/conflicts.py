@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import pg, pg_mirrors
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import CAPTURE_SQL
@@ -645,13 +645,14 @@ async def namespace_write_row(
     """The namespace row's three write-time conflict columns ({} when the
     namespace has no row)."""
     ch = ch or _default_client()
-    row = await ch.query_one(
-        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
-        "captured_conflict_policy, captured_conflict_confidence "
-        "FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
+            "captured_conflict_policy, captured_conflict_confidence "
+            "FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            params={"org": org, "ns": namespace},
+        )
     return dict(row or {})
 
 
