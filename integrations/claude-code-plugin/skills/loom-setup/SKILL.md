@@ -29,7 +29,7 @@ Relay its `loom:` lines, and the block in a fenced code block, then:
 
 - **No `--write`:** the user makes the change, or asks you to: then run
   setup with `--write`. Never add `--write` or edit the file unasked.
-- **Written or removed:** committing is their call, never yours. It
+- **Written, updated or removed:** committing is their call, never yours. It
   applies next session.
 - **Block moved out of a CLAUDE.md, or `@AGENTS.md` added:** it kept
   AGENTS.md unread.

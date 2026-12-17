@@ -857,8 +857,8 @@ in.
   AGENTS.md only where no CLAUDE.md holds text, so the repository's own
   instructions reach no session until the block moves into AGENTS.md (setup
   shows how; `--write` moves it). Setup does not clear such a CLAUDE.md that a
-  link shares (a symbolic link to the file or its `.claude` folder, an
-  AGENTS.md that links to it, or a hard link): for it the line names the
+  link shares (reached through a symbolic link, the file or its `.claude`
+  folder; one an AGENTS.md links to; or one with a hard link): for it the line names the
   AGENTS.md it hides, says to move the block by hand, and names no command.
   Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a

@@ -357,7 +357,7 @@ function blockOnlyClaude(root, client, view = DISK) {
 function sharedByLink(root, claude, view = DISK) {
   const real = linksResolved(claude);
   const agents = agentsFiles(root, view);
-  const hardLinked = (tried(() => statSync(claude).nlink) ?? 1) > 1;
+  const hardLinked = statSync(claude).nlink > 1;
   if (!hardLinked && !throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
   return agents.find((f) => ownText(f, view));
 }
@@ -382,6 +382,15 @@ function landsIn(root, file) {
     tried(() => resolve(dirname(file), readlinkSync(file))) ??
     tried(() => join(realpathSync(dirname(file)), basename(file)));
   return target && target !== file ? target : "";
+}
+
+/** What else a change to `file` reaches: `target`, the file it lands in
+ *  through a symbolic link (`landsIn`), and `hardLinked` where the file has
+ *  another name through a hard link, which changes with it. */
+function reach(root, file) {
+  const target = landsIn(root, file);
+  const hardLinked = (tried(() => statSync(file).nlink) ?? 1) > 1;
+  return { ...(target ? { target } : {}), ...(hardLinked ? { hardLinked } : {}) };
 }
 
 /** Whether a part of `file` below `root` is a symbolic link. */
@@ -493,8 +502,9 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  "removed" or "absent"; `emptied` where a removal leaves the file with
  *  nothing else in it; `aboveGenerated` where a block written to the file
  *  goes above the block `loom instructions sync` generated (`withBlock`), not
- *  after its last line; `target` where a step that changes the file reaches
- *  it through a symbolic link, the file the change lands in (`landsIn`).
+ *  after its last line; `target` and `hardLinked` where a step that changes
+ *  the file reaches another one, through a symbolic link or a hard link
+ *  (`reach`).
  *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md,
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
  *  (`cleared`), so Claude Code reads the repository's instructions again;
@@ -503,8 +513,8 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
- *  is {importer, line, because, spelled}, with `target` as for the block's
- *  file. A removal leaves that line: a person may have written it. No file
+ *  is {importer, line, because, spelled}, with `target` and `hardLinked` as
+ *  for the block's file. A removal leaves that line: a person may have written it. No file
  *  is deleted: one left empty stays, for the person to delete.
  *  Throws when the block's file holds a marker outside a whole block (a start
  *  marker whose end was lost, or the reverse) or more than one block: where
@@ -526,18 +536,16 @@ function stageInstructions(root, client, remove, view) {
   const count = (text.match(blocks) || []).length;
   if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
-  // Written through a symbolic link, the change lands in the file the link names.
-  const target = landsIn(root, file);
-  const linked = target ? { target } : {};
+  const through = reach(root, file);
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
     if (rest.trim()) {
       view.stage(file, rest);
-      return { file, action: "removed", ...linked };
+      return { file, action: "removed", ...through };
     }
     view.stage(file, "");
-    return { file, action: "removed", emptied: true, ...linked };
+    return { file, action: "removed", emptied: true, ...through };
   }
   if (state !== "current") view.stage(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
@@ -547,7 +555,7 @@ function stageInstructions(root, client, remove, view) {
     file,
     action: ACTION[state],
     ...(above ? { aboveGenerated: true } : {}),
-    ...(state === "current" ? {} : linked),
+    ...(state === "current" ? {} : through),
     ...(alone ? { cleared: alone } : {}),
     ...(shadows ? { shadows } : {}),
   };
@@ -557,10 +565,9 @@ function stageInstructions(root, client, remove, view) {
   const kept = view.read(importer).trimEnd();
   const line = importLine(importer, file);
   view.stage(importer, `${kept}${kept && "\n"}${line}\n`);
-  const through = landsIn(root, importer);
   return {
     ...done,
-    imports: { importer, line, ...cause, ...(through ? { target: through } : {}) },
+    imports: { importer, line, ...cause, ...reach(root, importer) },
   };
 }
 

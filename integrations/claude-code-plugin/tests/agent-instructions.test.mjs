@@ -42,6 +42,19 @@ const kind = (done) => (done.imports ? "imports" : done.cleared ? "cleared" : do
 // Spelled as setup names a checkout (`realPath`, through `gitToplevel`), which expands a
 // Windows 8.3 name such as RUNNER~1 that the temporary folder can carry.
 const scratch = () => realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-")));
+
+/** Whether `file` got the hard link `link`: false where the system refuses one (no
+ *  permission, another volume, a file system without them). */
+function hardLink(file, link) {
+  try {
+    fs.linkSync(file, link);
+    return true;
+  } catch (e) {
+    if (["EPERM", "EXDEV", "ENOTSUP", "EOPNOTSUPP"].includes(e.code)) return false;
+    throw e;
+  }
+}
+
 /** Makes `at` a symbolic link to the file `target`; false where the system refuses one (Windows without the right). */
 function linkFile(target, at) {
   try {
@@ -986,11 +999,7 @@ test("a block-only CLAUDE.md with a hard link is shared too: clearing it would e
   const [claude, agents, rules] = ["CLAUDE.md", "AGENTS.md", path.join(".claude", "AGENTS.md")].map((f) =>
     path.join(root, f),
   );
-  try {
-    fs.linkSync(claude, agents);
-  } catch {
-    return t.skip("the system refuses a hard link");
-  }
+  if (!hardLink(claude, agents)) return t.skip("the system refuses a hard link");
   const status = { file: claude, state: "linked", client: "claude-code", shadows: rules };
   assert.deepEqual(instructionStatus(root, "claude-code"), status);
   assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", shadows: rules });
@@ -1003,15 +1012,18 @@ test("a block-only CLAUDE.md with a hard link is shared too: clearing it would e
   const copy = path.join(scratch(), "CLAUDE.md");
   fs.writeFileSync(copy, `${BLOCK}\n`);
   const otherClaude = path.join(other, "CLAUDE.md");
-  try {
-    fs.linkSync(copy, otherClaude);
-  } catch {
-    return t.skip("the system refuses a hard link between these folders");
-  }
+  if (!hardLink(copy, otherClaude)) return t.skip("the system refuses a hard link between these folders");
   const shadows = path.join(other, "AGENTS.md");
   assert.deepEqual(instructionStatus(other, "claude-code"), { ...status, file: otherClaude, shadows });
   assert.deepEqual(apply(other, opts), { file: otherClaude, action: "unchanged", shadows });
   assert.equal(fs.readFileSync(copy, "utf8"), `${BLOCK}\n`);
+  // A removal the person asks for empties the file in place, and its line says the other name changes too.
+  assert.equal(
+    setup(other, ["--remove"]).stdout,
+    `loom: removed the Loom block from ${otherClaude} (its file has another name through a hard link, which ` +
+      "changes too), which stays, empty\n",
+  );
+  assert.equal(fs.readFileSync(copy, "utf8"), "");
 });
 
 test("a write or an import line through a link names the file it lands in, also where the link names a missing file", (t) => {

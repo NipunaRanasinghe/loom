@@ -644,7 +644,7 @@ does not clear it, since emptying it would empty the file it shares, and the ses
 line, the status and setup say that `AGENTS.md` is not read and that you move the block.
 Setup still updates the block in such a file, and takes it out where prompts get pointers. A
 change setup makes through a link lands in the file the link names, and its line names that
-file. A `CLAUDE.md` with a line of your own stays, and so does the
+file; the line for a file with a hard link says its other name changes too. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with

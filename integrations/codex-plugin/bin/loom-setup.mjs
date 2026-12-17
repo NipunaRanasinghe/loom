@@ -52,10 +52,17 @@ import { lastLookup } from "../lib/repo-scope.mjs";
  *  CLAUDE.md it clears, the block's own change, the import line it adds, a
  *  block-only CLAUDE.md it does not clear because a link shares it. */
 function linesFor(done, write) {
-  const { file, action, emptied, cleared, imports, aboveGenerated, target, shadows } = done;
-  // The file a change through a symbolic link (the file's or a folder's) lands in, which may be outside the checkout.
-  const through = (path, real) => (real ? `${path} (through a symbolic link, in ${real})` : path);
-  const at = through(file, target);
+  const { file, action, emptied, cleared, imports, aboveGenerated, shadows } = done;
+  // What else a change reaches: the file a symbolic link (the file's or a folder's) lands it in, which may be
+  // outside the checkout, and the other name a hard link gives the file.
+  const named = (path, { target, hardLinked }) => {
+    const notes = [
+      ...(target ? [`through a symbolic link, in ${target}`] : []),
+      ...(hardLinked ? ["its file has another name through a hard link, which changes too"] : []),
+    ];
+    return notes.length ? `${path} (${notes.join("; ")})` : path;
+  };
+  const at = named(file, done);
   const lines = [];
   // A cleared CLAUDE.md that then takes the import line is not left empty.
   if (cleared)
@@ -83,7 +90,7 @@ function linesFor(done, write) {
   lines.push(said[action]);
   if (imports) {
     const why = `Claude Code does not read ${file} by itself while ${unreadCause(imports)}`;
-    const importer = through(imports.importer, imports.target);
+    const importer = named(imports.importer, imports);
     lines.push(
       write
         ? `${importer} now holds the line \`${imports.line}\`: ${why}`
