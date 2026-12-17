@@ -585,10 +585,25 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     # A `*` takes each state column its EXCEPT and REPLACE lists leave to the row, after
     # whatever comes before it, which is read too, and a REPLACE item reads the column, a
     # sibling's name included.
-    stars = ("*", "c.*", "`c`.*", '"c".*', "loom.conversations.*", "* EXCEPT (is_saved)")
-    stars += ("* REPLACE (s.u AS user_id)", "* APPLY (f)")
-    leads = ("DISTINCT *", "DISTINCT ON (lower(k)) *", "DISTINCT ON (k)*", "ALL *", "TOP 5 *")
-    leads += ("TOP(5)*", "DISTINCT TOP 5 c.*")
+    stars = (
+        "*",
+        "c.*",
+        "`c`.*",
+        '"c".*',
+        "loom.conversations.*",
+        "* EXCEPT (is_saved)",
+        "* REPLACE (s.u AS user_id)",
+        "* APPLY (f)",
+    )
+    leads = (
+        "DISTINCT *",
+        "DISTINCT ON (lower(k)) *",
+        "DISTINCT ON (k)*",
+        "ALL *",
+        "TOP 5 *",
+        "TOP(5)*",
+        "DISTINCT TOP 5 c.*",
+    )
     for star in (*stars, *leads):
         assert state_tests(f"SELECT {star} FROM loom.conversations AS c")
     every = "* EXCEPT (is_saved, saved_at, user_id)"
