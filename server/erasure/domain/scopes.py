@@ -65,6 +65,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.conversations": "thread_id",
     "loom.conversation_threads": "thread_id",
     "loom.conversation_embeddings": "thread_id",
+    "loom.conversation_states": "thread_id",
     "loom.memory_evidence": "session_id",
     "loom.memory_extraction_queue": "session_id",
     "loom.memory_user_corrections": "session_id",

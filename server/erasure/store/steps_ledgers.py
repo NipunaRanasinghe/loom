@@ -58,7 +58,11 @@ from server.erasure.store.predicates import (
     label_actors,
     session_pred,
 )
-from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.erasure.store.steps_pg import (
+    delete_pg_idempotency,
+    erased_message_terms,
+    erased_messages,
+)
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
@@ -115,26 +119,42 @@ _CONVERSATION_TABLES = (
 )
 
 
+def _conversation_tables() -> tuple[str, ...]:
+    """The tables, and under the Postgres authority the projection of the message heads,
+    which a ClickHouse-only deployment leaves empty and never reads."""
+    if pg.enabled():
+        return (*_CONVERSATION_TABLES, "loom.conversation_states")
+    return _CONVERSATION_TABLES
+
+
 async def delete_conversations_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CONVERSATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_conversation_tables(), org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_conversations_by_user(
     org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(
-        _CONVERSATION_TABLES, org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
+    """The user's turns, threads, embeddings and saved versions, and under the Postgres
+    authority the rows of the message keys `pg_conversation_states.delete` recorded:
+    a message the user saved goes with its saver whatever user its row names."""
+    total = await _delete_many(
+        _conversation_tables(), org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
     )
+    if tombstoned_by is not None:
+        return total
+    for table, pred, params in erased_message_terms(await erased_messages(org)):
+        total += await delete_scoped(table, org=org, scope_where=pred, params=params, ch=ch)
+    return total
 
 
 async def delete_conversations_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """One session's turns, thread and embeddings."""
+    """One session's turns, thread, embeddings and saved versions."""
     return await _delete_many(
-        _CONVERSATION_TABLES,
+        _conversation_tables(),
         org,
         session_pred("thread_id"),
         {"ns": namespace, "sid": session_id},

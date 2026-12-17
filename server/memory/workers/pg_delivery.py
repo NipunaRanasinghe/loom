@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 
 from server.core.error_summary import error_summary
-from server.knowledge.app import thread_publish
+from server.knowledge.app import state_publish, thread_publish
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
@@ -26,6 +26,7 @@ PUBLISHERS = (
     pg_publish_jobs.Publisher(
         thread_publish.KIND, thread_publish.PROJECTION, thread_publish.publish_rows
     ),
+    state_publish.PUBLISHER,
 )
 
 

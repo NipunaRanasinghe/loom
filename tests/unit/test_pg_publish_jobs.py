@@ -75,9 +75,9 @@ def ended(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """The batches completed and released, with each release's error and delays."""
     seen: dict[str, list[Any]] = {"completed": [], "retried": []}
 
-    async def complete_many(batch: Sequence[jobs.Job]) -> int:
+    async def complete_many(batch: Sequence[jobs.Job], *, conn: Any = None) -> list[jobs.Job]:
         seen["completed"].append(list(batch))
-        return len(batch)
+        return list(batch)
 
     async def fail_many(batch: Sequence[jobs.Job], error: str, delays: Sequence[float]) -> int:
         seen["retried"].append((list(batch), error, list(delays)))
@@ -103,10 +103,10 @@ def _publisher(kind: str, *, fail: BaseException | None = None) -> loop.Publishe
 def inserts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[dict[str, Any]]]]:
     sent: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def insert(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
-        sent.append((publisher.table, rows))
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        sent.append((table, rows))
 
-    monkeypatch.setattr(loop, "_insert", insert)
+    monkeypatch.setattr(loop, "insert", insert)
     return sent
 
 
@@ -251,10 +251,10 @@ async def test_the_next_pass_claims_from_past_the_last_org_walked(
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(loop, "_clock", clock)
 
-    async def insert(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
         clock.advance(10)  # the first round spends the pass's budget
 
-    monkeypatch.setattr(loop, "_insert", insert)
+    monkeypatch.setattr(loop, "insert", insert)
     await loop.run([_publisher("a")], until=5.0)
     await loop.run([_publisher("a")], until=FAR)
     assert walked[:2] == [None, "b"]
@@ -424,10 +424,9 @@ async def test_an_insert_is_committed_and_split_by_the_live_partition_key(
     client = _Client(key)
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(loop, "_partitions", {})
-    publisher = loop.Publisher("k", "loom.projection", _no_rows)
-    await loop._insert(publisher, _ROWS)
-    await loop._insert(publisher, _ROWS[:1])
-    await loop._insert(publisher, [])  # a page whose ids were all deleted sends nothing
+    await loop.insert("loom.projection", _ROWS)
+    await loop.insert("loom.projection", _ROWS[:1])
+    await loop.insert("loom.projection", [])  # a page whose ids were all deleted sends nothing
     assert [n for _, n, _ in client.inserts] == [*blocks, 1]
     assert {s["async_insert"] for _, _, s in client.inserts} == {0}
     assert client.reads == 1  # the key is read once per process

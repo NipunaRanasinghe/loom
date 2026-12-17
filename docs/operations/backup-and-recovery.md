@@ -638,9 +638,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   request, or after the completion if that is later. An abandoned one is never run
   (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread head step (`pg_cell_jobs.delete`,
-  `pg_threads.delete`) alone; `loom erasure-re-verify` counts a failed one by its
-  session, and `--resume` runs it again;
+  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
+  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
+  counts a failed one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
@@ -705,14 +705,27 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
   rows in `loom.chunk_vectors`;
-- under the Postgres authority, after a restore of either store, last, once every other
-  step completed: rebuilds ClickHouse's conversation thread projection from the thread
+- under the Postgres authority, after a restore of either store, once every other step
+  completed: rebuilds ClickHouse's conversation thread projection from the thread
   heads that show the titler's work, in a twin table it then exchanges in (the
   `thread_projection` step), so no row of a thread the restore lost or rewound is left. A
   rebuild after a failed erasure would copy a head it left. Until the copy of the thread
   rows into Postgres has ended, it leaves the table as it is and starts that copy again,
   which `loom migrate` or the next boot runs. Under `--allow-live` it does not rebuild and
-  exits 1, naming the step: run it again with every server and worker stopped.
+  exits 1, naming the step: run it again with every server and worker stopped;
+- under the Postgres authority, after that rebuild: brings the conversation message heads
+  and their projection together (the `conversation_states` step). After a Postgres restore
+  it writes back into the heads each message's newer projection version from the point less
+  the margin, deletes a restored head whose message's latest version is a tombstone nobody
+  claimed or released (the projection is its only copy), and sends every head the projection
+  lacks. The projection says whether a version holds a release but not whose, so a version
+  that holds one keeps the head's release or takes one that names no user. After a
+  ClickHouse restore it takes back each compaction whose summary the restore lost, so its
+  turns read live as in ClickHouse-only. In each namespace where a publication landed since
+  the point less the margin (Postgres `conversation_marks`), for each summary it kept, it
+  tombstones again every turn the summary names that holds no tombstone and no head, since a
+  tombstone can land long after its compaction. Then it sends every head again and runs each
+  removing unsave after the point again, up to the `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

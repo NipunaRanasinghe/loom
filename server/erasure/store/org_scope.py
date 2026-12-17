@@ -304,6 +304,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             for c in ("namespace", "agent", "user_id", "session_id", "run_id", "block_key")
         ),
     ),
+    Batch(
+        "loom.conversation_states",
+        (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
+    ),
+    Batch("loom.conversation_marks", (("namespace", "text"),)),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -324,6 +329,7 @@ PG_ORG_KEPT: dict[str, str] = {
     ),
     "loom.erased_memories": "deletion evidence, no content; swept to its window.",
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
+    "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
 }

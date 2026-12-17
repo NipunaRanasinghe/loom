@@ -139,7 +139,8 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
     backends and the census are never among them). Of a session saga's steps, a Postgres
-    restore replays the deletion of its extraction jobs and its thread head alone."""
+    restore replays the deletion of its extraction jobs, its thread head and its message
+    heads alone."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]

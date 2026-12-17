@@ -174,4 +174,7 @@ def test_the_code_link_worker_s_tables_are_checked_under_postgres_only(
     worker = {"memory", "memory_code_link_queue", "code_index_state"}
     assert (worker <= set(asked[0]["tables"])) is postgres
     assert ("the code-link worker's rescans" in detail) is postgres
+    # The conversation state projection is read sequentially only under Postgres too.
+    assert ("conversation_states" in asked[0]["tables"]) is postgres
+    assert ("a conversation read after a save" in detail) is postgres
     assert grade == doctor.WARN

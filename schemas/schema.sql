@@ -1732,6 +1732,31 @@ PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, embedding_model, thread_id, msg_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.conversation_states
+CREATE TABLE IF NOT EXISTS loom.conversation_states
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `thread_id` String,
+    `agent` String,
+    `msg_id` String,
+    `user_id` String DEFAULT '-',
+    `is_saved` Bool DEFAULT false,
+    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `summary_msg_id` String DEFAULT '',
+    `released` Bool DEFAULT false,
+    `ts` DateTime64(3, 'UTC'),
+    `version` UInt64,
+    INDEX saver user_id TYPE bloom_filter GRANULARITY 1,
+    INDEX saved is_saved TYPE minmax GRANULARITY 1,
+    INDEX gone tombstoned_at TYPE minmax GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(ts)
+ORDER BY (org, namespace, thread_id, agent, msg_id)
+SETTINGS non_replicated_deduplication_window = 1000, enable_block_number_column = 1, enable_block_offset_column = 1, index_granularity = 8192;
+
 -- loom.conversation_threads
 CREATE TABLE IF NOT EXISTS loom.conversation_threads
 (

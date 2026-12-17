@@ -103,6 +103,11 @@ def shows_titler_work(title: str, raw_metadata: object) -> bool:
 # projection. Each job names the thread's namespace and, under `users`, the head's user.
 THREAD_PUBLISH_KIND = "conversation_threads.publish"
 
+# The jobs kind that publishes conversation message heads to their ClickHouse projection.
+# Each job names one thread of one namespace at the payload's top level, its keys, and
+# under `users` the one saver its writes left on them ('-' none).
+STATE_PUBLISH_KIND = "conversation_states.publish"
+
 
 def without_title_refused(raw_metadata: str) -> str:
     """The thread metadata as JSON without the `TITLE_REFUSED` mark; as stored when it has

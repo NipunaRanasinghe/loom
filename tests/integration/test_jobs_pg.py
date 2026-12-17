@@ -669,7 +669,7 @@ async def test_a_batch_ends_every_job_it_holds_and_leaves_a_fenced_one(dsn: str)
     _, batch = await jobs.claim_spread(KIND, limit=3, lease_s=60)
     fenced = batch[0]
     assert await jobs.cancel("o", fenced.id)  # a namespace fence raised its token
-    assert await jobs.complete_many(batch) == 2
+    assert await jobs.complete_many(batch) == batch[1:]
     assert (await _row("o", fenced.id))["state"] == "cancelled"
     assert {(await _row("o", j.id))["state"] for j in batch[1:]} == {"done"}
 
@@ -685,7 +685,7 @@ async def test_a_batch_ends_every_job_it_holds_and_leaves_a_fenced_one(dsn: str)
         batch[0].id,
     )
     assert (await _row("o", batch[1].id))["state"] == "cancelled"
-    assert await jobs.complete_many([]) == 0 and await jobs.fail_many([], "x", []) == 0
+    assert await jobs.complete_many([]) == [] and await jobs.fail_many([], "x", []) == 0
 
 
 async def test_the_backlog_counts_due_jobs_up_to_its_cap(dsn: str) -> None:

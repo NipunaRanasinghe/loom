@@ -971,6 +971,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_memory.delete",
         "pg_knowledge.delete",
         "pg_threads.delete",
+        "pg_conversation_states.delete",
         "pg_cell_jobs.delete",
         "pg_suites.delete",
         "pg_learnings.delete",
@@ -1016,8 +1017,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # still land.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
-    # Before the jobs step, which fences the publications of the heads it deletes.
+    # Before the jobs step, which fences the publications of the heads they delete.
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_user),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
@@ -1151,6 +1153,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
     ("pg_tasks.delete", pg_steps.delete_pg_tasks_by_namespace),
     # After the tasks, so no transition commits another event: the events not yet sent,
@@ -1240,11 +1243,12 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 # has one owner name in every scope. A session's raw turns are ClickHouse's under either
 # authority, but for its deferred extraction requests, which under the Postgres authority
 # are jobs. That authority's own steps come first: the jobs' fences them, so no run of the
-# session's requests writes after it, and the thread head's waits out the head's
-# publications, so `conversations.tombstone` finds every row they land.
+# session's requests writes after it, and the thread and message heads' wait out the
+# heads' publications, so `conversations.tombstone` finds every row they land.
 SESSION_STEPS: tuple[SessionStep, ...] = (
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_session),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_session),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),

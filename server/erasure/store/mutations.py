@@ -392,6 +392,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # A session saga's turns: one session's rows sit in a few parts of a wide table.
         "loom.conversations",
         "loom.conversation_embeddings",
+        "loom.conversation_states",
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions

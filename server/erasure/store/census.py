@@ -80,7 +80,12 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
-from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.erasure.store.steps_pg import (
+    erased_message_terms,
+    erased_messages,
+    pg_census,
+    pg_residue,
+)
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_ACCOUNT_ROWS,
@@ -134,8 +139,12 @@ class Substrate:
     # speaker census is `speaker_saga.speaker_residue`, never a count of this table's
     # predicate.
     speaker_step: str = ""
+    # Filled only under the Postgres authority: counted only there.
+    pg_only: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
+        if self.pg_only and not pg.enabled():
+            return False
         if scope_type == "session":
             return bool(self.session_step)
         if scope_type == "speaker":
@@ -154,6 +163,8 @@ class Substrate:
         `{ns:String}`; None when the scope does not count the table. A session's rows are
         found by the column `SESSION_TABLES` names, or org-wide for a substrate whose
         `ns_pred` is "1" (the transfer orgs)."""
+        if not self.counted_in(scope_type):
+            return None
         if scope_type == "session":
             if not self.session_step:
                 return None
@@ -481,6 +492,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
+    ),
+    # The projection of the Postgres authority's message heads: a user's by saver.
+    Substrate(
+        "loom.conversation_states",
+        UID,
+        "conversations.tombstone",
+        "conversations.tombstone",
+        session_step="conversations.tombstone",
+        pg_only=True,
     ),
     Substrate(
         "loom.context_blobs",
@@ -1457,9 +1477,11 @@ def census_tables(scope_type: str) -> list[str]:
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
 # with no content; a document's anchors go with its loom.documents row (and are ordered
-# by code namespace), and so do its mark events (ordered by repository).
+# by code namespace), and so do its mark events (ordered by repository); a message's state
+# rows go with its loom.conversations rows.
 _BESIDE_OTHER_ROWS = frozenset(
     {
+        "loom.conversation_states",
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
@@ -1656,6 +1678,9 @@ async def table_residue(
                 params=params,
             )
         out[sub.table] = int((row or {}).get("n") or 0)
+    if scope_type == "user_id":
+        for table, n in (await _erased_message_residue(org, params, ch)).items():
+            out[table] += n
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -1741,6 +1766,24 @@ async def _versions_left(
         "v",
     )
     return {int(r["version_id"]): int(r["n"]) for r in rows}
+
+
+async def _erased_message_residue(
+    org: str, params: dict[str, Any], ch: _CHClient
+) -> dict[str, int]:
+    """Under the Postgres authority, the rows of the message keys the running user erasure
+    recorded (`steps_pg.erased_messages`) that name another user, added to their tables'
+    counts; nothing when it recorded none, or outside a saga."""
+    out: dict[str, int] = {}
+    for table, pred, extra in erased_message_terms(await erased_messages(org)):
+        with _count_deadline("user_id"):
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {pred} "
+                "AND user_id != {uid:String}",
+                params={**params, **extra},
+            )
+        out[table] = out.get(table, 0) + int((row or {}).get("n") or 0)
+    return out
 
 
 def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:

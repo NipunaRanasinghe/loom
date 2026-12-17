@@ -2854,16 +2854,22 @@ state is Postgres's, and the boot's copy is the one sequential read of the Click
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
 [audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, three more: the read that drops
+read after a restore and, under the Postgres authority, four more: the read that drops
 a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
-refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)) and
-the originals sweep's ClickHouse read after its read of the unpublished commits
-([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
-exactly on Cloud and a single server. A self-hosted replicated cluster must send every
-Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
+refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
+originals sweep's ClickHouse read after its read of the unpublished commits
+([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
+conversation read in a namespace whose message state publication landed within the
+read-your-writes window
+([conversation state](storage-layout.md#conversation-state)). They hold exactly on
+Cloud and a single server. A self-hosted replicated cluster must send every Loom
+process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
-`loom.documents`, `loom.skills` or `loom.audit_log`, and under the ClickHouse authority
-`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, has more than one.
+`loom.documents`, `loom.skills` or `loom.audit_log`, under the ClickHouse authority
+`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
+Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
+check does not rest on this: on such a cluster it asks every replica and refuses the save
+when one does not answer.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

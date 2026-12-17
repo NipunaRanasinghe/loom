@@ -630,9 +630,12 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
     assert user_steps <= owners_user, user_steps - owners_user
     assert user_steps <= ns_steps
     assert ("pg_learnings.delete" in ns_steps) == postgres
-    # every census row is owned by a saga step in the scope it is counted in
+    # every census row is owned by a saga step in the scope it is counted in; a row
+    # counted under the Postgres authority alone is not counted under ClickHouse-only
     for sub in erasure_census._CENSUS:
-        if sub.ns_step in ns_steps:
+        if sub.pg_only and not postgres:
+            assert sub.table not in erasure_census.census_tables("namespace")
+        elif sub.ns_step in ns_steps:
             assert sub.table in erasure_census.census_tables("namespace")
             assert (sub.user_step is not None) == (
                 sub.table in erasure_census.census_tables("user_id")

@@ -44,6 +44,9 @@ ORG = "o"
 NS = "team"
 # The steps a ClickHouse-only session saga runs.
 STEP_NAMES = [name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEPS]
+# The session's tables a ClickHouse-only saga deletes and counts: the message state
+# projection is the Postgres authority's alone.
+CH_SESSION_TABLES = {t: c for t, c in SESSION_TABLES.items() if t != "loom.conversation_states"}
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 
 
@@ -361,9 +364,20 @@ def test_the_census_owners_are_the_session_steps() -> None:
     owners = erasure_census.step_owners("session")
     assert set(owners) == set(STEP_NAMES)
     assert {t for tables in owners.values() for t in tables} == {
-        *SESSION_TABLES,
+        *CH_SESSION_TABLES,
         "loom.instance_transfer_orgs",
     }
+
+
+def test_a_postgres_session_census_counts_the_message_state_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    owners = erasure_census.step_owners("session")
+    assert "loom.conversation_states" in owners["conversations.tombstone"]
+    assert "pg:loom.conversation_states" in owners["pg_conversation_states.delete"]
 
 
 def test_session_census_counts_transfer_orgs() -> None:
@@ -373,7 +387,14 @@ def test_session_census_counts_transfer_orgs() -> None:
 
 
 @needs_clickhouse
-async def test_the_session_census_counts_the_session_s_rows_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_the_session_census_counts_the_session_s_rows_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    counted = SESSION_TABLES if postgres else CH_SESSION_TABLES
     tables = [*SESSION_TABLES, "loom.instance_transfer_orgs"]
     # The embeddings' Quantized codec is experimental: ClickHouse refuses the table without this.
     ch = KeptCH(
@@ -396,7 +417,8 @@ async def test_the_session_census_counts_the_session_s_rows_only(tmp_path: Path)
                 {"ns": namespace, "sid": session_id},
             )
     counts = await erasure_census.table_residue(ORG, "session", _scope(), ch=ch)  # type: ignore[arg-type]
-    assert {t: counts[t] for t in SESSION_TABLES} == dict.fromkeys(SESSION_TABLES, 1)
+    assert {t: counts[t] for t in counted} == dict.fromkeys(counted, 1)
+    assert postgres or "loom.conversation_states" not in counts
 
 
 def _recorded_steps(monkeypatch: pytest.MonkeyPatch, fail: str = "") -> list[str]:
@@ -425,7 +447,7 @@ async def test_a_session_saga_deletes_its_session(monkeypatch: pytest.MonkeyPatc
     # Deleted, never tombstoned: every session table is deleted from, none updated.
     statements = [s for name in STEP_NAMES for s in trace[name]]
     assert {table for kind, table in statements if kind in ("DELETE", "LIGHTWEIGHT")} >= set(
-        SESSION_TABLES
+        CH_SESSION_TABLES
     )
     assert not [table for kind, table in statements if kind == "UPDATE"]
 

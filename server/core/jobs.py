@@ -210,6 +210,7 @@ _COMPLETE_MANY = f"""{_HELD_MANY}
 UPDATE loom.jobs j SET state = 'done', lease_until = clock_timestamp(),
     finished_at = clock_timestamp(), updated_at = clock_timestamp()
 FROM held WHERE j.org = held.org AND j.id = held.id
+RETURNING j.org, j.id
 """
 # `_RETRY` for a batch, each job ready again after its own delay ($5).
 _RETRY_MANY = f"""{_HELD_MANY}
@@ -241,16 +242,16 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
-_INSERT = """
+# A job and its index rows, the VALUES clause's end left to `_INSERT` and `_INSERT_HELD`.
+_INSERT_TEMPLATE = """
 WITH job AS (
     INSERT INTO loom.jobs AS j (org, id, kind, namespace, agent, user_id, session_id,
-        fair_key, serial_key, dedup_key, payload, summary, lease_until)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb,
-        now() + make_interval(secs => $13))
+        fair_key, serial_key, dedup_key, payload, summary, lease_until, state, token, attempts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, {lease_and_state})
     ON CONFLICT (org, kind, dedup_key)
         WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
     DO UPDATE SET updated_at = clock_timestamp()
-    RETURNING j.id
+    RETURNING j.id, j.created_at
 ), users AS (
     INSERT INTO loom.job_users (org, user_id, job_id)
     SELECT $1, u, job.id FROM job, unnest($14::text[]) AS u WHERE job.id = $2
@@ -260,8 +261,15 @@ WITH job AS (
     FROM job, unnest($15::text[], $16::text[], $17::uuid[]) AS m(ns, user_id, id)
     WHERE job.id = $2
 )
-SELECT id FROM job
+SELECT id, created_at FROM job
 """
+# A ready job, due $13 seconds from now.
+_INSERT = _INSERT_TEMPLATE.format(lease_and_state="now() + make_interval(secs => $13), 'ready', 0, 0")
+# A job its writer holds from the start: running under a lease of $13 seconds from the
+# statement's own clock, so the writer's deadline, read before it, ends first.
+_INSERT_HELD = _INSERT_TEMPLATE.format(
+    lease_and_state="clock_timestamp() + make_interval(secs => $13), 'running', 1, 1"
+)
 # Jobs of given ids, at the state and times given, with the index rows of those it inserted:
 # a job whose id the org holds already is left as it is.
 _INSERT_MANY = """
@@ -896,30 +904,64 @@ async def enqueue(
     if job_id is not None:
         await enqueue_many([new], conn=conn)
         return job_id
-    index = _checked(new)
-    args = (
-        org,
+    args = _insert_args(new, _checked(new), dedup_key, delay_s)
+    if conn is not None:
+        return UUID(str(await conn.fetchval(_INSERT, *args)))
+    async with pg.transaction() as own:
+        return UUID(str(await own.fetchval(_INSERT, *args)))
+
+
+def _insert_args(
+    new: NewJob, index: _Indexed, dedup_key: str | None, seconds: float
+) -> tuple[Any, ...]:
+    """`_INSERT`'s or `_INSERT_HELD`'s arguments; `seconds` is the delay or the lease."""
+    return (
+        new.org,
         new.id,
-        kind,
-        namespace,
-        agent,
-        user_id,
-        session_id,
-        fair_key,
-        serial_key,
+        new.kind,
+        new.namespace,
+        new.agent,
+        new.user_id,
+        new.session_id,
+        new.fair_key,
+        new.serial_key,
         dedup_key,
         index.payload,
         encoded(new.summary),
-        float(delay_s),
+        float(seconds),
         index.users,
         index.memory_namespaces,
         index.memory_users,
         index.memory_ids,
     )
-    if conn is not None:
-        return UUID(str(await conn.fetchval(_INSERT, *args)))
-    async with pg.transaction() as own:
-        return UUID(str(await own.fetchval(_INSERT, *args)))
+
+
+async def enqueue_held(
+    org: str,
+    kind: str,
+    payload: Mapping[str, Any],
+    *,
+    namespace: str = "",
+    lease_s: float,
+    conn: Any,
+) -> Job:
+    """A job of `kind` enqueued in `conn`'s transaction already running under a lease of
+    `lease_s`, as a claim leaves it, for the writer to run once it commits."""
+    new = NewJob(org, uuid4(), kind, payload, namespace=namespace)
+    index = _checked(new)
+    started = time.monotonic()
+    row = await conn.fetchrow(_INSERT_HELD, *_insert_args(new, index, None, lease_s))
+    return Job(
+        org=org,
+        id=new.id,
+        kind=kind,
+        namespace=namespace,
+        payload=index.payload,
+        attempts=1,
+        token=1,
+        created_at=row["created_at"],
+        deadline=pg_lease.lease_deadline(lease_s, started),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1331,14 +1373,16 @@ async def fail(
         await _fenced(_RETRY, args, conn)
 
 
-async def complete_many(batch: Sequence[Job]) -> int:
-    """`complete` for a batch in one statement: each job still held under its token done.
-    A job whose token moved (cancelled by an erasure's fence, or claimed again) is left as
-    it is, and the others still end. Returns how many ended."""
+async def complete_many(batch: Sequence[Job], *, conn: Any = None) -> list[Job]:
+    """`complete` for a batch in one statement, in `conn`'s transaction when given: each
+    job still held under its token done. A job whose token moved (cancelled by an
+    erasure's fence, or claimed again) is left as it is, and the others still end.
+    Returns the jobs that ended."""
     if not batch:
-        return 0
-    status = await pg.execute(_COMPLETE_MANY, *_batch(batch))
-    return int(status.rsplit(" ", 1)[-1])
+        return []
+    fetch = pg.fetch if conn is None else conn.fetch
+    ended = {(r["org"], r["id"]) for r in await fetch(_COMPLETE_MANY, *_batch(batch))}
+    return [job for job in batch if (job.org, job.id) in ended]
 
 
 async def fail_many(batch: Sequence[Job], error: str, retry_after_s: Sequence[float]) -> int:

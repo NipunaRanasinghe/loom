@@ -584,14 +584,19 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
         monkeypatch.setattr(module, age, a)
-    # The publish kinds' sweeps, which name their kind.
-    jobs_delete, jobs_age = fake("server.core.jobs.sweep", rows)
+    # The publish kinds' sweeps, which name their kind: each kind's jobs apart.
+    kinds: dict[str, tuple[Any, Any]] = {}
+
+    def of(kind: str) -> tuple[Any, Any]:
+        if kind not in kinds:
+            kinds[kind] = fake(f"server.core.jobs.sweep {kind}", rows)
+        return kinds[kind]
 
     async def sweep_jobs(kind: str, keep_s: float, *, limit: int, after: Any, states: Any) -> Any:
-        return await jobs_delete(limit, after)
+        return await of(kind)[0](limit, after)
 
     async def finished_age(kind: str, keep_s: float, *, after: Any, states: Any) -> float:
-        return await jobs_age(after)
+        return await of(kind)[1](after)
 
     monkeypatch.setattr(jobs, "sweep", sweep_jobs)
     monkeypatch.setattr(jobs, "finished_age", finished_age)
@@ -619,6 +624,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_delete_checks",
                 "expired_delete_checks",
                 "swept_conversation_threads_jobs",
+                "swept_conversation_states_jobs",
             ],
         ),
         (
@@ -629,6 +635,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "expired_jobs",
                 "expired_uploads",
                 "expired_threads",
+                "expired_states",
             ],
         ),
         (
@@ -642,7 +649,7 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 ) -> None:
     import importlib
 
-    from server.knowledge.app import thread_retention
+    from server.knowledge.app import state_retention, thread_retention
 
     mod = importlib.import_module(module)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -651,11 +658,12 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
     walks: list[int] = []
 
     async def walk(*_: Any, **__: Any) -> thread_retention.Expired:
-        # The first pass expires three heads; the walk then has gone over every namespace.
+        # Each walk's first pass expires three heads; it then has gone over every namespace.
         walks.append(1)
-        return thread_retention.Expired(deleted=3 if len(walks) == 1 else 0)
+        return thread_retention.Expired(deleted=3 if len(walks) <= 2 else 0)
 
     monkeypatch.setattr(thread_retention, "walk", walk)
+    monkeypatch.setattr(state_retention, "walk", walk)
     ctx = pass_context.begin(mod.WORKER)
     run = await mod.run_pass()
     assert list(run.outcome()) == [*keys, "rescans_failed", "sweep_seconds"]
