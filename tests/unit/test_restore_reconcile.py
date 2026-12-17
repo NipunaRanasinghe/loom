@@ -439,16 +439,17 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
     assert not asked
     # A user's access steps: the grants naming the user as subject or issuer, by their
-    # version, then the personal collection's row and the collections the user made.
+    # version, then the personal collection's row and the collections the user made, by a
+    # write time in whole seconds, from the second `after` names.
     assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 6
     grants, personal, collections = asked
     asked.clear()
-    assert grants == (steps_pg._ACCESS_WRITES["pg_grants.revoke"], ("o", "user:u1", after))
+    assert grants == (steps_pg._ACCESS_WRITES["pg_grants.revoke"][0], ("o", "user:u1", after))
     assert "(subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3" in grants[0]
     assert personal[1] == ("o", personal_name("o", "user:u1"), after)
-    assert "namespace = $2 AND active AND updated_at > $3" in personal[0]
+    assert "namespace = $2 AND active AND updated_at >= $3" in personal[0]
     assert collections[1] == ("o", "user:u1", after)
-    assert "kind = 'collection' AND owner_email = $2 AND updated_at > $3" in collections[0]
+    assert "kind = 'collection' AND owner_email = $2 AND updated_at >= $3" in collections[0]
     assert asyncio.run(count("o", "user_id", "u\x00", after, set(_ACCESS))) == 0
     assert not asked
 

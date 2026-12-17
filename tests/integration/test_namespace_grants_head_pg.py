@@ -170,13 +170,14 @@ async def test_the_failover_check_counts_the_access_rows_written_after_an_erasur
     """The grants naming a user as subject or issuer, the user's personal collection and the
     collections they made are what the access steps, run again on a promoted node, change:
     the reconcile counts those written after the erasure, by a grant's version and a
-    registry row's write time."""
+    registry row's write time, whose whole second counts when `after` names it."""
     from datetime import timedelta
 
     from server.core.principals import personal_name
     from server.erasure.store import steps_pg
 
     org = unique_org("grants-later")
+    written = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
     await pg_grants.write(
         [
             _grant(org=org, subject="user:u1"),
@@ -190,12 +191,13 @@ async def test_the_failover_check_counts_the_access_rows_written_after_an_erasur
         ("theirs", "collection", "user:u2"),
     ):
         await pg.execute(
-            "INSERT INTO loom.namespaces (org, namespace, kind, owner_email)"
-            " VALUES ($1, $2, $3, $4)",
+            "INSERT INTO loom.namespaces (org, namespace, kind, owner_email, updated_at)"
+            " VALUES ($1, $2, $3, $4, $5)",
             org,
             namespace,
             kind,
             owner,
+            written,
         )
     access = {"pg_grants.revoke", "pg_personal.retire", "pg_collections.forget_owner"}
     hour = timedelta(hours=1)
@@ -205,6 +207,10 @@ async def test_the_failover_check_counts_the_access_rows_written_after_an_erasur
     assert (
         await steps_pg.pg_written_after(org, "user_id", "u1", datetime.now(UTC) + hour, access) == 0
     )
+    registry = access - {"pg_grants.revoke"}
+    assert await steps_pg.pg_written_after(org, "user_id", "u1", written, registry) == 2
+    second = timedelta(seconds=1)
+    assert await steps_pg.pg_written_after(org, "user_id", "u1", written + second, registry) == 0
 
 
 @pytest.fixture

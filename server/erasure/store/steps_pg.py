@@ -1329,21 +1329,26 @@ async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
     return deleted
 
 
+async def _rewrite_registry(org: str, where: str, sets: str, arg: str) -> int:
+    """`sets` on the registry head's rows `where` names, `$2` bound to `arg`, with the
+    step's mark. The rows rewritten."""
+    if pg.unstorable((org, arg)):
+        return 0
+    async with grant_cache.writing() as w:
+        rewritten = await pg_registry.rewrite(w, org, where, sets, arg)
+        await _mark_step(w.conn, org)
+    return len(rewritten)
+
+
 async def retire_pg_personal_collection_by_user(org: str, user_id: str) -> int:
     """The user's personal collection out of the registry head, and the user's id off its
     row."""
-    if pg.unstorable((org, user_id)):
-        return 0
-    async with grant_cache.writing() as w:
-        retired = await pg_registry.rewrite(
-            w,
-            org,
-            "namespace = $2 AND active",
-            "active = false, owner_email = '', description = '', title = ''",
-            personal_name(org, "user:" + user_id),
-        )
-        await _mark_step(w.conn, org)
-    return len(retired)
+    return await _rewrite_registry(
+        org,
+        "namespace = $2 AND active",
+        "active = false, owner_email = '', description = '', title = ''",
+        personal_name(org, "user:" + user_id),
+    )
 
 
 async def pg_collections_created_by(org: str, user_id: str) -> list[str]:
@@ -1361,18 +1366,9 @@ async def pg_collections_created_by(org: str, user_id: str) -> list[str]:
 async def forget_pg_collection_owner_by_user(org: str, user_id: str) -> int:
     """Blank the user as the creator of the collections they made in the registry head. The
     collections stay."""
-    if pg.unstorable((org, user_id)):
-        return 0
-    async with grant_cache.writing() as w:
-        forgotten = await pg_registry.rewrite(
-            w,
-            org,
-            "kind = 'collection' AND owner_email = $2",
-            "owner_email = ''",
-            "user:" + user_id,
-        )
-        await _mark_step(w.conn, org)
-    return len(forgotten)
+    return await _rewrite_registry(
+        org, "kind = 'collection' AND owner_email = $2", "owner_email = ''", "user:" + user_id
+    )
 
 
 # A page of a scope's conversation thread heads deleted, picked in key order and locked:
@@ -1975,21 +1971,25 @@ _WRITE_TIMES = {
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
 }
-# The rows each user access step changes, dated by their last write: a grant's version is
-# its writer's clock in nanoseconds, a registry row's `updated_at` its last change. `$2` is
-# the user as a principal, or the name of their personal collection.
+# The rows each user access step changes, dated by their last write, and what `$2` binds:
+# the user as a principal, or the name of their personal collection. A grant's version is
+# its writer's clock in nanoseconds. A registry row's `updated_at` is cut to whole seconds,
+# so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
-        " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3"
+        " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",
+        "principal",
     ),
     "pg_personal.retire": (
         "SELECT count(*) FROM loom.namespaces WHERE org = $1 AND namespace = $2 AND active"
-        " AND updated_at > $3"
+        " AND updated_at >= $3",
+        "personal",
     ),
     "pg_collections.forget_owner": (
         "SELECT count(*) FROM loom.namespaces WHERE org = $1 AND kind = 'collection'"
-        " AND owner_email = $2 AND updated_at > $3"
+        " AND owner_email = $2 AND updated_at >= $3",
+        "principal",
     ),
 }
 
@@ -2030,11 +2030,9 @@ async def pg_written_after(
     access: list[tuple[str, str]] = []
     if scope_type != "namespace":
         principal = "user:" + str(scope_value)
-        personal = personal_name(org, principal)
+        values = {"principal": principal, "personal": personal_name(org, principal)}
         access = [
-            (sql, personal if step == "pg_personal.retire" else principal)
-            for step, sql in _ACCESS_WRITES.items()
-            if step in steps
+            (sql, values[bind]) for step, (sql, bind) in _ACCESS_WRITES.items() if step in steps
         ]
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store

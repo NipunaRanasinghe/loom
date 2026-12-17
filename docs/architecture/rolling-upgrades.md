@@ -7269,13 +7269,14 @@ full stop covers it.
      needs nothing, since nothing else reads them. A user erasure erases the head and the
      registry's personal and collection rows (rule 374) in Postgres steps of their own,
      `pg_grants.revoke`, `pg_personal.retire` and `pg_collections.forget_owner`, each
-     marking itself in `erasure_ledger.pg_steps`, and takes the user off the frozen rows,
-     the invitations and the collection tree in the ClickHouse steps `grants.revoke`,
-     `personal.retire` and `collections.forget_owner`: `loom reconcile` runs only the
-     restored store's steps again. N-1 reads and writes the ClickHouse table; N is part of
-     the full stop after 1.4, so no N-1 process serves beside it. Under the ClickHouse
-     authority N reads and writes the table as N-1. A rollback is the full stop's restore of
-     both stores. The mixed-version gate does not check this rule.
+     marking itself in `erasure_ledger.pg_steps`, and takes the user off the frozen rows and
+     the invitations in the ClickHouse step `grants.revoke` and off the collection tree in
+     `collections.forget_owner`; `personal.retire` has no ClickHouse half under Postgres.
+     `loom reconcile` runs only the restored store's steps again. N-1 reads and writes the
+     ClickHouse table; N is part of the full stop after 1.4, so no N-1 process serves beside
+     it. Under the ClickHouse authority N reads and writes the table as N-1. A rollback is
+     the full stop's restore of both stores. The mixed-version gate does not check this
+     rule.
 
 ## What checks them
 
