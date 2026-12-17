@@ -225,6 +225,34 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
     assert not any(s.startswith("SET LOCAL statement_timeout") for s in sql)
 
 
+@pytest.mark.asyncio
+async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user id Postgres cannot store skips the copy: no row holds the id, but
+    a pass copies another writer's document head that names the user under a storable
+    alias, whose name the erasure blanks in ClickHouse."""
+    named = "NAMES($3)"
+    spellings = ["u\x00", "u@example.com"]
+    conn = _Conn(namespaces=["n1"])
+    _dedicated(monkeypatch, conn)
+    assert (
+        await authority_copy.forget_user(COPY, "o", "u\x00", spellings=spellings, named=named) == 3
+    )
+    statements = conn.in_one_transaction()
+    # The id bound as NULL, which matches no row, and the heads found by the storable alias.
+    assert next(a for s, a in statements if " UNION ALL " in s) == ("o", None, ["u@example.com"])
+    assert statements[-1][1] == ("o", ["n1"], authority_copy.FORGOTTEN)
+
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(COPY, "o", "user_id", "u\x00", spellings=spellings, named=named)
+    counts = [a for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
+    assert len(counts) == len(authority_copy.SCOPE_TABLES)
+    assert all(a[:2] == ("o", None) for a in counts)
+    assert ("o", None, ["u@example.com"]) in counts
+
+
 def _batch(table: str, after: bool = False) -> str:
     return authority_copy._batch_sql(table, after)
 
@@ -676,7 +704,8 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace, org or user with a NUL or a lone surrogate was never copied, and a
-    statement binding it would fail the erasure step forever."""
+    statement binding it would fail the erasure step forever. A user whose every spelling
+    is such a value is named by no head the copy holds either."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -691,10 +720,15 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     monkeypatch.setattr(authority_copy, "marker", marker)
     assert await authority_copy.forget(COPY, "o", ["a\x00", "b\ud800"]) == 0
     assert await authority_copy.forget(COPY, "o\x00", ["n"]) == 0
-    assert await authority_copy.forget_user(COPY, "o", "u\x00", spellings=["u"], named="f") == 0
+    assert await authority_copy.forget_user(COPY, "o", "u\x00", spellings=["u\x00"], named="f") == 0
+    assert await authority_copy.forget_user(COPY, "o\x00", "u", spellings=["u"], named="f") == 0
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
     assert await authority_copy.residue(COPY, "o", "namespace", ["a\x00"], named="f") == zero
     assert await authority_copy.residue(COPY, "o", "user_id", "u\ud800", named="f") == zero
+    assert (
+        await authority_copy.residue(COPY, "o\x00", "user_id", "u", spellings=["u"], named="f")
+        == zero
+    )
     assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"], [1], [1]) == []
     assert await authority_copy.address_residue(COPY, "o", "n\ud800", ["a.md"], [1], [1]) == []
     assert await authority_copy.address_residue(COPY, "o\x00", "n", ["a.md"], [1], [1]) == []

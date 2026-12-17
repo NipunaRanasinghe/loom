@@ -167,13 +167,13 @@ so that erasure is never refused: its saga waits the statement timeout for its s
 and when none frees up, the recovery worker resumes the recorded erasure.
 
 Under the ClickHouse authority, an erasure, a redaction, a document purge or the release of
-held documents also reaches a pre-copy
-([authority migration](../architecture/authority-migration.md)) on a long place, and a
-document purge counts its residue there on one too. Its own writes have committed by then,
-so it waits for that place up to the statement timeout, as background work does. Past that
-wait a redaction answers 503 `OVERLOADED`, an erasure's saga fails at its
-`authority_copy.forget` step (a speaker erasure's at `speaker.purge_versions` or
-`verify.residue`), which the recovery worker resumes, a document purge fails (the worker's
+held documents also reaches a pre-copy ([authority
+migration](../architecture/authority-migration.md)) on a long place, and a document purge
+and an erasure's census count there on one too. Its own writes have committed by then, so it
+waits for that place up to the statement timeout, as background work does. Past that wait a
+redaction answers 503 `OVERLOADED`, an erasure's saga fails at its `authority_copy.forget`
+step or its census (`verify.residue`), a speaker erasure's at `speaker.purge_versions` or
+`verify.residue`, which the recovery worker resumes, a document purge fails (the worker's
 batch, whose records stay `removed` for its next walk, or a Slack source sync's purge, whose
 queue stays for its next turn), and a release's runner fails, whose rows stay waiting for
 the release leg's next pass.

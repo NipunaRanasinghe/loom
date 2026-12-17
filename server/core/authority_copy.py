@@ -348,7 +348,11 @@ async def forget_user(
     that read them is among them. Returns those rows deleted: the other rows of those
     namespaces go only to be copied again. A namespace where the copy holds none of them is
     not forgotten; the next pass that copies it brings its rows up to date."""
-    if pg.unstorable((org, user_id)):
+    named_by = [s for s in spellings if not pg.unstorable(s)]
+    # A user id Postgres cannot store was never copied, so no row holds it (NULL matches
+    # none), but a head that names the user under a storable spelling can be.
+    uid = None if pg.unstorable(user_id) else user_id
+    if pg.unstorable(org) or (uid is None and not named_by):
         return 0
     async with _copy(copy, org) as conn:
         rows = await conn.fetch(
@@ -358,8 +362,8 @@ async def forget_user(
                 for t in SCOPE_TABLES
             ),
             org,
-            user_id,
-            [s for s in spellings if not pg.unstorable(s)],
+            uid,
+            named_by,
         )
         names = sorted({r["namespace"] for r in rows})
         if names:
@@ -492,13 +496,18 @@ async def residue(
     `forget_user` removes them; the rows of `held`, the (namespace, address) of each
     document a legal hold keeps, never, as the erasure keeps them in ClickHouse."""
     arg: Any
+    named_by = [s for s in spellings if not pg.unstorable(s)]
+    # A value Postgres cannot store was never copied, so no row holds it, and a statement
+    # binding it would fail the census. A user id is bound as NULL, which matches no row,
+    # while a head that names the user under a storable spelling can still be held.
     if scope_type == "namespace":
         names = [scope_value] if isinstance(scope_value, str) else list(scope_value)
         pred, arg = "namespace = ANY($2::text[])", [n for n in names if not pg.unstorable(n)]
+        nothing = arg == []
     else:
-        pred, arg = "user_id = $2", scope_value
-    # Never copied, so held by no row: a statement binding it would fail the census.
-    if pg.unstorable(org) or pg.unstorable(arg) or arg == []:
+        pred, arg = "user_id = $2", None if pg.unstorable(scope_value) else scope_value
+        nothing = arg is None and not named_by
+    if pg.unstorable(org) or nothing:
         return dict.fromkeys(residue_tables(), 0)
     kept = [(n, u) for n, u in held if not pg.unstorable((n, u))]
     out: dict[str, int] = {}
@@ -508,7 +517,7 @@ async def residue(
             if scope_type != "namespace":
                 where = _of_user(table, named)
                 if table == PEOPLE_TABLE:
-                    args.append([s for s in spellings if not pg.unstorable(s)])
+                    args.append(named_by)
             if kept and table in ADDRESS_TABLES:
                 n = len(args)
                 where += (

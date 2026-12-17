@@ -713,10 +713,17 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
         await stores.execute(f"SYSTEM STOP MERGES {table}")
     try:
         await _write(org)
-        await _pass(stores)
+        # A pass that deferred a scope or the org (a replica that lost its Keeper session,
+        # a mutation started after its wait) records no part set for that partition, which
+        # the next pass then reads again by design.
+        for _ in range(3):
+            if (await _pass(stores)).deferred == 0:
+                break
+        else:
+            pytest.fail("every settling pass deferred a scope")
         monkeypatch.setattr(mover, "_partition_fingerprints", counted)
-        await _pass(stores)
-        assert read == []
+        report = await _pass(stores)
+        assert read == [], report
         # A write changes its partition's part set: that partition is read again.
         await handle_memory_set(_set(org, NAMESPACES[0], "later", "a later fact"))
         assert (await _pass(stores)).scopes == 1
