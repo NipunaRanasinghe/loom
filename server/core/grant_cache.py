@@ -498,7 +498,8 @@ async def poll() -> None:
 
 
 # Under Postgres the listener (`server/core/pg_listen.py`) keeps the marks, and `_seen`
-# holds each (org, kind)'s generation.
+# holds each (org, kind)'s generation, which the blacklist guard also reads
+# (`seen_generation`).
 _namespace_hooks: list[Callable[[str, str | None], None]] = []
 
 
@@ -508,6 +509,12 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     read found its generation moved, or a notice was missed): a cache of the org's rows
     drops that row, or the whole org."""
     _namespace_hooks.append(hook)
+
+
+def seen_generation(org: str, kind: str) -> int:
+    """Under Postgres, the generation of (org, kind) this process last heard of (0 for one
+    it never heard of). Trust it only while `fresh()`."""
+    return _seen.get((org, kind), 0)
 
 
 def mark(org: str, kind: str) -> int:

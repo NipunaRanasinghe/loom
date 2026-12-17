@@ -1,14 +1,23 @@
 """Blacklist enforcement ("Refuse").
 
-Active rows are cached in-process so the hot path is memory-only.
-Cross-replica invalidation rides a version watermark in CH
-(loom.blacklist_version): add/remove inserts a row with a fresh version,
-replicas refresh on their next staleness check when the watermark moved.
-Under the Postgres authority a write that captured the policy generations
-refreshes when one is newer than the cache covers, or past the TTL, and reads
-no watermark.
-find_match returns the FIRST match, and the cache holds the most specific
-scope first, so a namespace pattern beats an org pattern beats a global one.
+Active rows are cached in-process by the org they are stored under ('*' for the global
+ones), so the hot path is memory-only and a check reads its org's entry and the global one.
+Every org's rows are read at start, past the TTL and after an invalidation of every org.
+
+Under ClickHouse-only, cross-replica invalidation rides a version watermark in CH
+(loom.blacklist_version): add/remove inserts a row with a fresh version, replicas read
+every org again on their next staleness check when the watermark moved.
+
+Under the Postgres authority add/remove bumps its org's `blacklist` cache generation with
+its policy generation and sends a notice, and each entry keeps the generation taken before
+its rows were read (its seed). A check reads an entry again when the generation it knows is
+above that seed: a write that captured policy generations reads its org's two by key once
+its policy moved past what the cache covers; any other check takes them from the listener
+(`grant_cache.seen_generation`), or in a process without a fresh one from the pool at most
+once per check interval. No check reads the watermark.
+
+find_match returns the FIRST match, and each entry holds the most specific scope first, so
+a namespace pattern beats an org pattern beats a global one.
 """
 
 from __future__ import annotations
@@ -32,6 +41,7 @@ from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.memory.store import blacklist as _repo
 from server.settings import settings
@@ -158,21 +168,64 @@ class BlacklistPattern:
     narrowed_reason: str = ""
 
 
-# The first match wins, so the cache holds the most specific scope first; the
+# The first match wins, so each entry holds the most specific scope first; the
 # refusal then cites the pattern (id, reason) closest to the write.
 _SCOPE_PRECEDENCE = {"namespace": 0, "org": 1, "global": 2}
 
-_cache: list[BlacklistPattern] = []
+# The `loom.cache_generations` kind a blacklist change bumps (the Postgres authority).
+GENERATION_KIND = "blacklist"
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """The patterns stored under one org ('*' for the global ones), most specific scope
+    first and oldest first within a scope. `ticket`: the refresh that read them. `seed`,
+    under the Postgres authority: the org's `blacklist` generation that refresh took before
+    it read them, so they hold the pattern of every change through it."""
+
+    patterns: tuple[BlacklistPattern, ...] = ()
+    ticket: int = -1
+    seed: int = 0
+
+
+_cache: dict[str, _Entry] = {}  # by stored org; one with no entry is `_entry`'s
 _dirty = True
-_cached_version: tuple[int, int] = (-1, -1)
-_last_version_check: float = 0.0  # monotonic; throttles the version-watermark query
-_loaded_at: float = 0.0  # monotonic; when the rows were last read (the TTL backstop)
+_cached_version: tuple[int, int] = (-1, -1)  # ClickHouse-only: the watermark of the last load
+# Monotonic; throttles the version-watermark query, or under Postgres the pool read of the
+# generations in a process without a fresh listener.
+_last_version_check: float = 0.0
+_loaded_at: float = 0.0  # monotonic; when every org's rows were last read (the TTL backstop)
 _lock = threading.Lock()
-# Refreshes in the order they started: one that read earlier never replaces one that
-# read later (the watermark is no order: a merge lowers it).
+# Refreshes in the order they took their tickets, each after its generations or watermark:
+# one never replaces an entry a later one read, whose rows are newer than its seed (the
+# watermark is no order: a merge lowers it).
 _tickets = itertools.count()
-_installed = -1
-_invalidated = -1  # the ticket of the last invalidation
+_installed = -1  # the last whole load's ticket: an org it read no row of is empty, at seed 0
+_invalidated = -1  # the ticket of the last invalidation of every org
+# Under the Postgres authority: the ticket of this process's last change of each stored org,
+# kept until a whole load reads past it. An entry read before it is read again.
+_changed: dict[str, int] = {}
+# Under the Postgres authority, in a process without a fresh listener: each stored org's
+# generation as the pool last read it.
+_pool_generations: dict[str, int] = {}
+# Loads in flight under the Postgres authority, which concurrent checks share.
+_whole_loads: SingleFlight[str, None] = SingleFlight()
+_org_loads: SingleFlight[tuple[tuple[str, int], ...], None] = SingleFlight()
+
+
+def _entry(org: str) -> _Entry:
+    """The entry of `org` as stored ('*' for the global patterns)."""
+    entry = _cache.get(org)
+    return entry if entry is not None else _Entry(ticket=_installed)
+
+
+def _stored_org(org: str) -> str:
+    """The org a generation of `org` covers the patterns of: '' is the global ones'."""
+    return org or "*"
+
+
+def _generation_org(org: str) -> str:
+    return "" if org == "*" else org
 
 
 async def _current_version() -> tuple[int, int]:
@@ -180,43 +233,74 @@ async def _current_version() -> tuple[int, int]:
         return await _repo.version_watermark(ch=get_client())
 
 
+async def _generations(orgs: Iterable[str] | None = None) -> dict[str, int]:
+    """Under the Postgres authority, the `blacklist` generation of every stored org that has
+    one, or of each of `orgs` (0 when it has none), read on the pool."""
+    from server.core import pg_generations
+
+    if orgs is None:
+        read = await pg_generations.kind_rows(GENERATION_KIND)
+        return {_stored_org(org): generation for org, generation in read.items()}
+    wanted = list(orgs)
+    read = await pg_generations.kind_rows(GENERATION_KIND, [_generation_org(o) for o in wanted])
+    return {org: read.get(_generation_org(org), 0) for org in wanted}
+
+
 async def _bump_version(updated_by: str = "", *, org: str = "*") -> None:
-    """Move the watermark for every replica: one insert, no read, so two
-    concurrent add/remove calls cannot write the same version. Under the Postgres
-    authority the pattern's policy generation moves too (its org's, or the
-    deployment's for a global one, `org` '*'), so a write admitted against the old
-    patterns starts over and is checked against the new ones."""
-    await _repo.insert_version(time.time_ns(), updated_by=updated_by, ch=get_client())
+    """Tell every other process the patterns stored under `org` ('*' for a global one)
+    changed. Under ClickHouse-only: one watermark insert, no read, so two concurrent
+    add/remove calls cannot write the same version. Under the Postgres authority: one
+    transaction bumps the org's `blacklist` generation, then its policy generation (the
+    deployment's for a global pattern), so a write admitted against the old patterns starts
+    over; after the commit its notice, which fails the change when it cannot be sent."""
     from server.core import pg
 
-    await pg.bump_policy("" if org == "*" else org)
+    if not pg.enabled():
+        await _repo.insert_version(time.time_ns(), updated_by=updated_by, ch=get_client())
+        return
+    from server.core import pg_generations
+
+    scope = _generation_org(org)
+    async with pg.transaction() as conn:
+        notices = await pg_generations.bump(conn, scope, [GENERATION_KIND])
+        await pg.bump_policy_in(conn, scope)
+    await pg_generations.notify(notices, strict=True)
 
 
-def invalidate_cache() -> None:
-    """Mark the local cache dirty. Callers must also _bump_version() so
-    other replicas refresh on their next staleness check. A refresh that started before
-    this read the rows from before it: it still installs them, but leaves the cache
-    dirty, so the next check reads again."""
+def invalidate_cache(org: str | None = None) -> None:
+    """This process changed the patterns stored under `org` ('*' for a global one), or with
+    no org any of them: the next check here reads them again, and the caller's
+    `_bump_version` tells every other process. Under ClickHouse-only, or with no org, that
+    is every org's. A refresh that started before this read the rows from before it: it
+    still installs them, but leaves them to be read again."""
     global _dirty, _invalidated
+    from server.core import pg
+
     with _lock:
-        _invalidated = next(_tickets)
+        ticket = next(_tickets)
+        if org is not None and pg.enabled():
+            _changed[org] = ticket
+            return
+        _invalidated = ticket
         _dirty = True
 
 
-async def _is_stale(*, watermark: bool = True) -> bool:
-    # Cheap path first: in-process dirty flag, then a hard TTL backstop, then
-    # a version watermark read at most once per check interval. The throttle
-    # bounds the CH read rate under busy memory.set traffic: an unchanged
-    # version restarts the interval, so a write does not pay for the read.
-    # Without `watermark` the TTL still bounds a change no policy generation shows:
-    # one whose bump failed after its row and watermark were written.
+async def _is_stale() -> bool:
+    # Cheap path first: in-process dirty flag, then a hard TTL backstop, then under
+    # ClickHouse-only a version watermark read at most once per check interval. The throttle
+    # bounds the CH read rate under busy memory.set traffic: an unchanged version restarts
+    # the interval, so a write does not pay for the read. Under the Postgres authority the
+    # generations say which orgs moved (`_ensure_loaded`), and the TTL still bounds a change
+    # none shows: one whose bump failed after its row was written.
     global _last_version_check
     if _dirty:
         return True
     now = time.monotonic()
     if (now - _loaded_at) > settings.blacklist_cache_ttl_seconds:
         return True
-    if not watermark:
+    from server.core import pg
+
+    if pg.enabled():
         return False
     if (now - _last_version_check) >= settings.blacklist_version_check_interval_seconds:
         current = await _current_version()
@@ -227,21 +311,9 @@ async def _is_stale(*, watermark: bool = True) -> bool:
     return False
 
 
-async def _refresh_cache(*, watermark: bool = True) -> None:
-    """Load every non-tombstoned blacklist row into the in-process cache. Without
-    `watermark` (a write under the Postgres authority) the watermark is not read and the
-    cached one is kept: older than the rows, so a watermark check reads them again."""
-    global _cache, _dirty, _cached_version, _last_version_check, _loaded_at, _installed
-    ticket = next(_tickets)
-    # The watermark is read BEFORE the rows: add/remove writes its pattern row
-    # and then bumps, so a bump this read missed moves the watermark past the
-    # cached one and the next check refreshes; one it saw was preceded by a
-    # row write the read below sees. Both read with sequential consistency: on a
-    # lagging replica the rows could otherwise predate the watermark they follow.
-    with sequential_reads():
-        new_version = await _current_version() if watermark else None
-        rows = await _repo.active_patterns(ch=get_client())
-    new_cache: list[BlacklistPattern] = []
+def _compiled(rows: Iterable[Mapping[str, Any]]) -> list[BlacklistPattern]:
+    """The patterns of `rows` (oldest first) the cache keeps."""
+    patterns: list[BlacklistPattern] = []
     program: dict[tuple[str, str, str], int] = {}
     for r in rows:  # oldest first: past a scope's budget, the newest regexes are dropped
         pattern_type = r["pattern_type"]
@@ -268,7 +340,7 @@ async def _refresh_cache(*, watermark: bool = True) -> None:
                 )
                 continue
             program[where] = total
-        new_cache.append(
+        patterns.append(
             BlacklistPattern(
                 pattern_id=str(r["pattern_id"]),
                 org=r["org"],
@@ -280,38 +352,151 @@ async def _refresh_cache(*, watermark: bool = True) -> None:
                 compiled=compiled,
             )
         )
-    new_cache.sort(key=lambda p: _SCOPE_PRECEDENCE.get(p.scope, len(_SCOPE_PRECEDENCE)))
+    return patterns
+
+
+def _by_org(patterns: Iterable[BlacklistPattern], ticket: int = -1) -> dict[str, _Entry]:
+    """`patterns` (oldest first) as entries by the org they are stored under, read by the
+    refresh of `ticket`, at seed 0."""
+    grouped: dict[str, list[BlacklistPattern]] = {}
+    # A stable sort: oldest first within a scope.
+    for p in sorted(patterns, key=lambda p: _SCOPE_PRECEDENCE.get(p.scope, len(_SCOPE_PRECEDENCE))):
+        grouped.setdefault(p.org, []).append(p)
+    return {org: _Entry(tuple(found), ticket) for org, found in grouped.items()}
+
+
+async def _refresh_cache() -> None:
+    """Load every non-tombstoned blacklist row into the in-process cache (a whole load)."""
+    global _cache, _dirty, _cached_version, _last_version_check, _loaded_at, _installed
+    global _changed, _pool_generations
+    from server.core import pg
+
+    # The generations, or the watermark, are read BEFORE the ticket and the rows: add/remove
+    # writes its pattern row and then bumps, so a bump this read missed leaves the cache
+    # behind (the next check refreshes); one it saw was preceded by a row write the read
+    # below sees, and so was one a refresh that took an earlier ticket saw. Both read with
+    # sequential consistency: on a lagging replica the rows could otherwise predate the
+    # watermark they follow.
+    with sequential_reads():
+        if pg.enabled():
+            seeds, new_version = await _generations(), None
+        else:
+            seeds, new_version = {}, await _current_version()
+        ticket = next(_tickets)
+        rows = await _repo.active_patterns(ch=get_client())
+    fresh = _by_org(_compiled(rows), ticket)
+    for org, seed in seeds.items():
+        fresh[org] = _Entry(fresh[org].patterns if org in fresh else (), ticket, seed)
     with _lock:
         if ticket < _installed:
-            return  # a refresh that started later, and read later, already installed
+            return  # a whole load that started later, and read later, already installed
+        # An org a later refresh read, or this process changed since, keeps its entry.
+        _cache = fresh | {org: e for org, e in _cache.items() if e.ticket > ticket}
         _installed = ticket
-        _cache = new_cache
         _dirty = ticket < _invalidated
+        _changed = {org: t for org, t in _changed.items() if t > ticket}
         if new_version is not None:
             _cached_version = new_version
+        else:
+            _pool_generations = seeds
         _last_version_check = _loaded_at = time.monotonic()
 
 
-# Under the Postgres authority: the policy generations the cache is known to cover. A
-# write's guard runs at the generations it captured just before it (`policy`): one newer
-# than the cache covers is a change another replica made, read before the check.
+async def _refresh_orgs(seeds: Mapping[str, int]) -> None:
+    """Under the Postgres authority, read again the patterns stored under the orgs of
+    `seeds` alone, each installed at the generation its caller took before this read."""
+    ticket = next(_tickets)
+    with sequential_reads():
+        rows = await _repo.active_patterns(orgs=sorted(seeds), ch=get_client())
+    fresh = _by_org(_compiled(rows), ticket)
+    with _lock:
+        for org, seed in seeds.items():
+            if ticket > _entry(org).ticket:
+                _cache[org] = _Entry(fresh[org].patterns if org in fresh else (), ticket, seed)
+
+
+def _due(generations: Mapping[str, int]) -> dict[str, int]:
+    """The orgs of `generations` whose entry may lack a change through its generation, or
+    was read before this process's own last change of the org."""
+    due = {}
+    for org, generation in generations.items():
+        entry = _entry(org)
+        if entry.seed < generation or entry.ticket < _changed.get(org, -1):
+            due[org] = generation
+    return due
+
+
+async def _load_all() -> None:
+    """A whole load, shared with the one in flight, and once more when that one started
+    before the last invalidation of every org."""
+    await _whole_loads.run("all", _refresh_cache)
+    if _dirty:
+        await _whole_loads.run("all", _refresh_cache)
+
+
+async def _load_orgs(due: Mapping[str, int]) -> None:
+    """Read the orgs of `due` again, sharing a read in flight at the same generations, then
+    alone what that read left due: one that started before this process changed an org."""
+    await _org_loads.run(tuple(sorted(due.items())), lambda: _refresh_orgs(due))
+    if left := _due(due):
+        await _refresh_orgs(left)
+
+
+async def _known_generations(orgs: Iterable[str]) -> dict[str, int]:
+    """The `blacklist` generation of each of `orgs` this process knows: as its listener last
+    heard it while that is fresh, with no statement, else as read on the pool at most once
+    per check interval (the workers child and the CLI run no listener)."""
+    global _last_version_check, _pool_generations
+    from server.core import grant_cache
+
+    if grant_cache.fresh():
+        return {
+            org: grant_cache.seen_generation(_generation_org(org), GENERATION_KIND) for org in orgs
+        }
+    now = time.monotonic()
+    if (now - _last_version_check) >= settings.blacklist_version_check_interval_seconds:
+        read = await _generations()
+        with _lock:
+            _pool_generations = read
+            _last_version_check = now
+    return {org: _pool_generations.get(org, 0) for org in orgs}
+
+
+# Under the Postgres authority: the policy generations the cache is known to cover, by
+# policy scope (an org's `(org, '*')`, the global `('', '*')`). A write's guard runs at the
+# generations it captured just before it (`policy`): one newer than the cache covers may be
+# a change another replica made.
 _covered: dict[tuple[str, str], int] = {}
 
 
-async def _ensure_loaded(policy: Mapping[tuple[str, str], int] | None = None) -> None:
+async def _ensure_loaded(org: str, policy: Mapping[tuple[str, str], int] | None = None) -> None:
+    """Make the cache hold every pattern a check in `org` must see. `policy`: the policy
+    generations a write captured before this check (the Postgres authority)."""
     from server.core import pg
 
-    behind = policy is not None and any(g > _covered.get(s, -1) for s, g in policy.items())
-    # Under the Postgres authority the generations tell a write whether the patterns
-    # moved, and its commit refuses one that moved since: it reads no watermark. A caller
-    # without generations keeps the timed watermark check.
-    by_generation = policy is not None and pg.enabled()
-    if behind or await _is_stale(watermark=not by_generation):
-        await _refresh_cache(watermark=not by_generation)
-    if policy is not None:
-        # Loaded after the write captured `policy`: every change through it is in.
-        for s, g in policy.items():
-            _covered[s] = max(_covered.get(s, -1), g)
+    if not pg.enabled():
+        if await _is_stale():
+            await _refresh_cache()
+        return
+    if await _is_stale():
+        await _load_all()
+    orgs = (org, "*")
+    if policy is None:
+        if due := _due(await _known_generations(orgs)):
+            await _load_orgs(due)
+        return
+    # A write reads its org's generations by key once its policy moved past what the cache
+    # covers, never the listener's: a notice can arrive after the write captured the policy
+    # its bump moved. A seed that holds the generation read means no change of the org
+    # committed since the seed was taken; one since the capture moved the policy, and the
+    # commit refuses it.
+    scopes = [s for s in ((org, "*"), ("", "*")) if s in policy]
+    behind = any(policy[s] > _covered.get(s, -1) for s in scopes)
+    changed = any(_entry(o).ticket < _changed.get(o, -1) for o in orgs)
+    if (behind or changed) and (due := _due(await _generations(orgs))):
+        await _load_orgs(due)
+    for s in scopes:
+        _covered[s] = max(_covered.get(s, -1), policy[s])
 
 
 def _applies_to(p: BlacklistPattern, org: str, namespace: str) -> bool:
@@ -331,8 +516,10 @@ async def find_match(
 ) -> BlacklistPattern | None:
     """Return the first applicable + matching pattern, or None. `policy`: the policy
     generations the write captured before this check (the Postgres authority)."""
-    await _ensure_loaded(policy)
-    applicable = [p for p in _cache if _applies_to(p, org, namespace)]
+    await _ensure_loaded(org, policy)
+    # The org's own patterns, then the global ones: the most specific scope first.
+    stored = (*_entry(org).patterns, *_entry("*").patterns)
+    applicable = [p for p in stored if _applies_to(p, org, namespace)]
     regexes = [p for p in applicable if p.compiled is not None]
     if not regexes:
         return await _substring_match(org, applicable, value)

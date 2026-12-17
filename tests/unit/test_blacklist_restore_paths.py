@@ -32,7 +32,13 @@ def guarded(monkeypatch, request):
     monkeypatch.setattr(
         blacklist_guard,
         "_cache",
-        [blacklist_guard.BlacklistPattern("p", "o", "n", "blocked", "substring", "namespace", "")],
+        blacklist_guard._by_org(
+            [
+                blacklist_guard.BlacklistPattern(
+                    "p", "o", "n", "blocked", "substring", "namespace", ""
+                )
+            ]
+        ),
     )
     return policy
 
@@ -44,18 +50,20 @@ def copy_pattern(monkeypatch, guarded, request):
         monkeypatch.setattr(
             blacklist_guard,
             "_cache",
-            [
-                blacklist_guard.BlacklistPattern(
-                    "p",
-                    "o",
-                    "n",
-                    pattern,
-                    "regex",
-                    "namespace",
-                    "",
-                    compiled=blacklist_guard.compile_regex(pattern),
-                )
-            ],
+            blacklist_guard._by_org(
+                [
+                    blacklist_guard.BlacklistPattern(
+                        "p",
+                        "o",
+                        "n",
+                        pattern,
+                        "regex",
+                        "namespace",
+                        "",
+                        compiled=blacklist_guard.compile_regex(pattern),
+                    )
+                ]
+            ),
         )
 
 

@@ -242,6 +242,78 @@ async def test_a_notice_that_fails_twice_is_logged_and_the_change_still_returns(
     assert store.notices == [f"grants:2:{ORG}"]
 
 
+# -- the blacklist's generation -----------------------------------------------------------
+
+
+@pytest.fixture
+def no_watermark(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The blacklist guard with its ClickHouse watermark insert refused: its module's own
+    `get_client`, which it bound when it loaded, and the store's insert."""
+    from server.memory.app import blacklist_guard
+
+    def no_clickhouse(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a blacklist change under Postgres writes no blacklist_version row")
+
+    monkeypatch.setattr(blacklist_guard, "get_client", no_clickhouse)
+    monkeypatch.setattr(blacklist_guard._repo, "insert_version", no_clickhouse)
+    return blacklist_guard
+
+
+async def test_a_blacklist_change_bumps_its_org_s_generation_and_policy_then_notifies(
+    store: _PG, no_watermark: Any
+) -> None:
+    await no_watermark._bump_version("add:x", org=ORG)
+    tx = [(sql, args) for who, sql, args in store.log if who == "tx1"]
+    assert tx[0] == (pg_generations._BUMP, (ORG, "blacklist"))
+    assert "pg_advisory_xact_lock" in tx[1][0] and tx[1][1] == (ORG, "*")
+    assert "loom.scope_generations" in tx[2][0] and tx[2][1] == (ORG, "*")
+    assert tx[3][0] == "COMMIT" and len(tx) == 4
+    ((where, sql, _),) = [entry for entry in store.log if "pg_notify" in entry[1]]
+    assert where == "pool" and store.notices == [f"blacklist:1:{ORG}"]
+    # A global pattern, stored under org '*', moves the deployment's generation and policy.
+    await no_watermark._bump_version("add:g", org="*")
+    tx = [(sql, args) for who, sql, args in store.log if who == "tx2"]
+    assert tx[0] == (pg_generations._BUMP, ("", "blacklist")) and tx[2][1] == ("", "*")
+    assert store.notices[-1] == "blacklist:1:"
+
+
+async def test_a_blacklist_change_whose_commit_fails_sends_no_notice(
+    store: _PG, no_watermark: Any
+) -> None:
+    store.commit_error = pg.PostgresUnavailableError("down")
+    with pytest.raises(pg.PostgresUnavailableError):
+        await no_watermark._bump_version("add:x", org=ORG)
+    assert store.notices == [] and not any("pg_notify" in sql for _, sql, _ in store.log)
+
+
+async def test_a_blacklist_change_whose_notice_fails_twice_fails(
+    store: _PG, no_watermark: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.notify_errors = 2
+    with pytest.raises(pg.PostgresUnavailableError):
+        await no_watermark._bump_version("add:x", org=ORG)
+    assert store.commits == 1 and store.notices == []
+    # Without `strict` the second failure is logged and the caller returns.
+    store.notify_errors = 2
+    await pg_generations.notify([f"blacklist:1:{ORG}"])
+    assert "not sent" in caplog.text
+    store.notify_errors = 1
+    await no_watermark._bump_version("add:y", org=ORG)
+    assert store.notices == [f"blacklist:2:{ORG}"]
+
+
+def test_the_generation_seen_is_the_one_a_notice_or_a_whole_read_set() -> None:
+    grant_cache.clear()
+    assert grant_cache.seen_generation(ORG, "blacklist") == 0
+    grant_cache.generation_heard(ORG, "blacklist", 3)
+    assert grant_cache.seen_generation(ORG, "blacklist") == 3
+    grant_cache.generations_read([(ORG, "blacklist", 5), ("", "blacklist", 1)])
+    assert grant_cache.seen_generation(ORG, "blacklist") == 5
+    assert grant_cache.seen_generation("", "blacklist") == 1
+    grant_cache.clear()
+    assert grant_cache.seen_generation(ORG, "blacklist") == 0
+
+
 # -- the marks ----------------------------------------------------------------------------
 
 
@@ -537,7 +609,9 @@ async def test_clickhouse_only_keeps_its_watermark_statements(
     reads: list[str] = []
 
     class _CH:
-        async def insert(self, table: str, rows: list[Any], *, settings: dict[str, Any]) -> None:
+        async def insert(
+            self, table: str, rows: list[Any], *, settings: dict[str, Any] | None = None
+        ) -> None:
             inserts.append((table, settings))
 
         async def query_all(self, sql: str) -> list[Any]:
@@ -547,18 +621,23 @@ async def test_clickhouse_only_keeps_its_watermark_statements(
     def no_postgres(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("ClickHouse-only opens no Postgres session")
 
+    from server.memory.app import blacklist_guard
+
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(ch, "get_client", _CH)
+    monkeypatch.setattr(blacklist_guard, "get_client", _CH)
     for name in ("transaction", "execute", "fetch", "connection", "listen_session"):
         monkeypatch.setattr(pg, name, no_postgres)
     grant_cache.clear()
     await grant_cache.changed(ORG, ["alice"])
     await grant_cache.poll()
+    await blacklist_guard._bump_version("add:x", org=ORG)
     assert inserts == [
         (
             "loom.acl_versions",
             {"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0},
-        )
+        ),
+        ("loom.blacklist_version", None),
     ]
     assert reads == [
         "SELECT org, kind, sum(changes) AS n FROM loom.acl_versions GROUP BY org, kind"

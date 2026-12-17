@@ -3,7 +3,8 @@ the notices `server/core/pg_generations.py` sends and moves the grant cache's ma
 place of the `loom.acl_versions` poll. The session, its probe, ping and fallback poll:
 docs/architecture/storage-layout.md#cache-generations.
 
-The workers child and the CLI run no listener: they keep no marks and live on the TTL.
+The workers child and the CLI run no listener: they keep no marks and live on the TTL, and
+their blacklist checks read the blacklist generations on the pool (`blacklist_guard`).
 """
 
 from __future__ import annotations

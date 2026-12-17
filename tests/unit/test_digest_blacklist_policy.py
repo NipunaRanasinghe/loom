@@ -27,18 +27,20 @@ def blacklist(monkeypatch):
         monkeypatch.setattr(
             blacklist_guard,
             "_cache",
-            [
-                blacklist_guard.BlacklistPattern(
-                    "pattern",
-                    "o",
-                    "ns",
-                    pattern,
-                    "regex" if regex else "substring",
-                    "namespace",
-                    "refused",
-                    compiled=blacklist_guard.compile_regex(pattern) if regex else None,
-                )
-            ],
+            blacklist_guard._by_org(
+                [
+                    blacklist_guard.BlacklistPattern(
+                        "pattern",
+                        "o",
+                        "ns",
+                        pattern,
+                        "regex" if regex else "substring",
+                        "namespace",
+                        "refused",
+                        compiled=blacklist_guard.compile_regex(pattern) if regex else None,
+                    )
+                ]
+            ),
         )
 
     install("blocked")

@@ -857,14 +857,30 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
        "reason":"never store national id numbers","sweep":true}'
 ```
 
-**Across replicas.** Each replica caches the patterns in process. Adding or removing one
-bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), with a hard cache TTL
-(`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
-still accept a newly refused value. Under the Postgres authority a write that captures
-policy generations learns of a change from them, and its commit refuses one that moved
-since ([storage authority](../../architecture/storage-authority.md)). It reads no
-watermark, so a change whose generation bump failed reaches it within the cache TTL.
+**Across replicas.** Each replica caches the patterns in process, with a hard cache TTL
+(`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s) after which it reads them all again. Under
+ClickHouse-only, adding or removing one bumps a one-row version watermark
+(`loom.blacklist_version`); replicas poll it every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), so for up to one interval another
+replica can still accept a newly refused value. Under the Postgres authority a change
+bumps its org's blacklist generation (the global one for a global pattern) and its policy
+generation in one transaction, then notifies every web process, and fails if the notice
+was not sent. A memory write that captures policy generations reads its org's blacklist
+generations again once its policy moved, and its commit refuses a change that moved since
+([storage authority](../../architecture/storage-authority.md)). Any other check reloads
+only an org whose generation the replica heard move; a process that hears no notices
+(the workers child, the CLI, a web process whose listener is down) reads the generations
+once per check interval.
+
+Two failures leave a change unseen for longer, and both answer the add or remove an error. A
+change whose notice was not sent reaches a replica that missed it at a memory write in its
+org, at the replica's next listen session, or within the cache TTL. A change whose
+transaction failed after its pattern row was stored or tombstoned moves no generation: every
+other replica sees it within the cache TTL, memory writes included, or at the org's next
+blacklist change, which reads all of the org's patterns again. A retried add stores a second
+row and bumps, so every replica reads the org again; a retried remove finds no active
+pattern and answers `removed: false` with no bump, so other replicas can keep refusing by
+the removed pattern until the TTL.
 
 The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
 section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's

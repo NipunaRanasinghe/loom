@@ -1329,8 +1329,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Blacklist cache invalidation: in-process invalidate_cache(), a one-row CH version watermark (loom.blacklist_version) polled at most every check interval (bounds cross-replica lag), and a hard TTL backstop. No Redis. |
-| `LOOM_BLACKLIST_CACHE_TTL_SECONDS` | `int` | `300` |  | Seconds after which the blacklist cache reloads regardless of the version watermark. |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Seconds between reads of the blacklist's change marker (bounds cross-replica lag): ClickHouse-only's one-row version watermark (loom.blacklist_version); under Postgres the blacklist cache generations, read so only by a process without a fresh listener. |
+| `LOOM_BLACKLIST_CACHE_TTL_SECONDS` | `int` | `300` |  | Seconds after which the blacklist cache reads every pattern again, whatever its change marker says. |
 
 ### Workers
 

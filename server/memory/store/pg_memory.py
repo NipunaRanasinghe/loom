@@ -1220,7 +1220,7 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
     (AdmissionMoved) when one moved since its capture."""
     policy = sorted(generations)
     if policy:
-        # Shared with every writer of the scope; `pg.bump_policy` takes it exclusively.
+        # Shared with every writer of the scope; `pg.bump_policy_in` takes it exclusively.
         # The read is its own statement, after the wait.
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.POLICY_LOCK_KEY}) "

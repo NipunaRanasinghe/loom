@@ -303,8 +303,10 @@ A searchable `memory.set` runs these checks in order:
    `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
-   write the entry is skipped. Replicas cache patterns and poll a one-row version table
-   (`loom.blacklist_version`), so a new pattern reaches every replica within seconds.
+   write the entry is skipped. Replicas cache patterns and learn of a change from a
+   one-row version table (`loom.blacklist_version`) under ClickHouse-only, or from the
+   blacklist's cache generations under the Postgres authority, so a new pattern reaches
+   every replica within seconds.
 3. **Precondition.** `if_match_sha256` makes the write land only if the live row's hash
    still matches; otherwise 409 `PRECONDITION_FAILED`. The current hash rides every
    `memory.get`, `memory.get_by_id` and `memory.set` response (`content_sha256`).

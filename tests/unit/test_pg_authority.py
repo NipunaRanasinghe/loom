@@ -2566,31 +2566,50 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
 async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The write captured a policy generation the cache was not loaded at: the guard
-    reloads before it checks, whatever the cache's own staleness says, and neither the
-    check nor the reload reads the watermark."""
+    """A write whose policy moved reads its org's blacklist generations by key, and reads
+    the org's patterns again only when its generation moved past the entry's; a check
+    without generations compares them too. No check reads the watermark."""
+    from server.core import grant_cache
     from server.memory.app import blacklist_guard
 
-    loads: list[bool] = []
-    checks: list[bool] = []
+    generations = {"o": 0}
+    reloads: list[dict[str, int]] = []
 
-    async def _refresh(*, watermark: bool = True) -> None:
-        loads.append(watermark)
+    async def _generations(orgs: Any = None) -> dict[str, int]:
+        return dict(generations) if orgs is None else {o: generations.get(o, 0) for o in orgs}
 
-    async def _fresh(*, watermark: bool = True) -> bool:
-        checks.append(watermark)
-        return False
+    async def _reload(seeds: dict[str, int]) -> None:
+        reloads.append(dict(seeds))
+        for org, seed in seeds.items():
+            ticket = next(blacklist_guard._tickets)
+            blacklist_guard._cache[org] = blacklist_guard._Entry(ticket=ticket, seed=seed)
+
+    async def _no_watermark() -> Any:
+        raise AssertionError("no blacklist_version read under Postgres")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(blacklist_guard, "_refresh_cache", _refresh)
-    monkeypatch.setattr(blacklist_guard, "_is_stale", _fresh)
-    monkeypatch.setattr(blacklist_guard, "_covered", {})
-    await blacklist_guard._ensure_loaded({("o", "*"): 3})
-    await blacklist_guard._ensure_loaded({("o", "*"): 3})
-    await blacklist_guard._ensure_loaded({("o", "*"): 4})
-    await blacklist_guard._ensure_loaded(None)
-    assert loads == [False, False]
-    assert checks == [False, True]  # a write without generations keeps the watermark
+    for name, value in (
+        ("_cache", {}),
+        ("_dirty", False),
+        ("_loaded_at", time.monotonic()),
+        ("_last_version_check", 0.0),
+        ("_covered", {}),
+        ("_changed", {}),
+        ("_pool_generations", {}),
+    ):
+        monkeypatch.setattr(blacklist_guard, name, value)
+    monkeypatch.setattr(blacklist_guard, "_generations", _generations)
+    monkeypatch.setattr(blacklist_guard, "_refresh_orgs", _reload)
+    monkeypatch.setattr(blacklist_guard, "_current_version", _no_watermark)
+    grant_cache.clear()  # no listener: the check reads the generations on the pool
+    await blacklist_guard._ensure_loaded("o", {("o", "*"): 3})
+    assert reloads == []  # a grant change: the generation did not move
+    generations["o"] = 1
+    await blacklist_guard._ensure_loaded("o", {("o", "*"): 4})
+    assert reloads == [{"o": 1}]
+    generations["o"] = 2
+    await blacklist_guard._ensure_loaded("o", None)
+    assert reloads == [{"o": 1}, {"o": 2}]
 
 
 def _hit(key: str, *, user: str | None = "u", version: int = 5, source: str = "fact") -> Any:
@@ -7786,7 +7805,7 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
     monkeypatch.setattr(blacklist, "_require_scope_authority", lambda *a, **k: None)
     monkeypatch.setattr(blacklist.blacklist_repo, "insert_row", _noop)
     monkeypatch.setattr(blacklist, "_bump_version", _noop)
-    monkeypatch.setattr(blacklist, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(blacklist, "invalidate_cache", lambda org=None: None)
     monkeypatch.setattr(blacklist_sweep, "sweep_pattern", _sweep)
     out = await blacklist.handle_blacklist_add(
         blacklist.BlacklistAddInput(org="o", namespace="n", pattern="x", reason="r", sweep=True)
@@ -7861,7 +7880,7 @@ async def test_a_sweep_behind_its_projection_is_the_callers_to_retry(
     monkeypatch.setattr(blacklist, "_require_scope_authority", lambda *a, **k: None)
     monkeypatch.setattr(blacklist.blacklist_repo, "insert_row", _noop)
     monkeypatch.setattr(blacklist, "_bump_version", _noop)
-    monkeypatch.setattr(blacklist, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(blacklist, "invalidate_cache", lambda org=None: None)
     out = await blacklist.handle_blacklist_add(
         blacklist.BlacklistAddInput(
             org="o", namespace="n", pattern="secret", reason="r", sweep=True

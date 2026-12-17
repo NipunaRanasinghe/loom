@@ -459,6 +459,15 @@ _REFRESH_READS = frozenset(
         "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
         " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
         " ORDER BY created_at ASC, pattern_id ASC",
+        # Under Postgres, the read of one org's patterns, or of an org's and the global
+        # ones, whose generation moved: it refreshes the same cache.
+        *(
+            "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
+            " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
+            f" AND org IN _CAST({orgs}, 'Array(String)')"
+            " ORDER BY created_at ASC, pattern_id ASC"
+            for orgs in ("['*']", "['*', 'o']")
+        ),
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
@@ -467,9 +476,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a write there learns of a change from its policy
-# generations, and the test waits out the interval before the request it reads, so a
-# write that read the watermark again would send it.
+# Postgres authority, so it is flagged: a check there learns of a change from the blacklist
+# cache generations, and the test waits out the interval before the request it reads, so a
+# check that read the watermark would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )

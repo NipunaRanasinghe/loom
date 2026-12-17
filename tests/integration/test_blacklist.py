@@ -6,6 +6,8 @@ Covered:
   - non-matching write still succeeds after pattern is in place
   - list returns the effective rule set (namespace + org + global)
   - remove flips the matching write back to succeeding
+  - observe.record stores a matching step without its content once the check interval
+    passed, and under Postgres neither request touches loom.blacklist_version
 
 Live-verified at the SDK layer so transport + auth + cache invalidation
 are all exercised. Blacklist write/remove require ADMIN; list is VIEWER.
@@ -13,10 +15,13 @@ are all exercised. Blacklist write/remove require ADMIN; list is VIEWER.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,7 +29,9 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 
-from tests.integration._resources import unique_org  # noqa: E402
+from server.core import pg  # noqa: E402
+from server.settings import settings  # noqa: E402
+from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
 
 ORG = unique_org("blacklist")
 
@@ -193,3 +200,62 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
         )
         restored = await agent.memory.restore("allowed")
         assert restored["restored"] is True
+
+
+async def _refused_observation(url: str, mint_test_token: Any) -> list[httpx.Response]:
+    """blacklist.add of a namespace pattern, then, once the check interval passed, an
+    observe.record whose tool output holds it. The web process that served the add may
+    serve the record too, so this shows the refusal reaches observe.record, not that it
+    crossed processes."""
+    ns = f"bl-observe-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with httpx.AsyncClient(
+        base_url=url, headers={"Authorization": f"Bearer {tok}"}, timeout=30
+    ) as c:
+
+        async def send(op: str, **body: Any) -> httpx.Response:
+            payload = {"org": ORG, "namespace": ns, **body}
+            r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=payload))
+            assert r.status_code == 200, (op, r.text)
+            return r
+
+        added = await send("blacklist.add", pattern="glacier-vault-key", reason="no keys")
+        await asyncio.sleep(settings.blacklist_version_check_interval_seconds + 0.5)
+        recorded = await send(
+            "observe.record", agent="t", tool_name="Bash", tool_output="the glacier-vault-key"
+        )
+    return [added, recorded]
+
+
+@pytest.mark.asyncio
+async def test_observe_record_stores_a_refused_step_without_its_content(
+    control_plane_url, mint_test_token
+) -> None:
+    _, recorded = await _refused_observation(control_plane_url, mint_test_token)
+    out = recorded.json()
+    assert out["skipped_reason"] == "blacklisted", out
+    assert out["file_paths"] == [], out
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's blacklist generations")
+async def test_under_postgres_a_blacklist_change_and_check_send_no_watermark_statement(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """The add bumps its org's generation in Postgres, and the check compares generations:
+    neither request sends a statement on loom.blacklist_version."""
+    sent = await _refused_observation(control_plane_url, mint_test_token)
+    assert sent[1].json()["skipped_reason"] == "blacklisted"
+    rids = [r.headers["X-Request-Id"] for r in sent]
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT splitByChar(' ', log_comment)[2] AS rid, count(),"
+        " countIf(has(tables, 'loom.blacklist_version'))"
+        " FROM system.query_log"
+        " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
+        " AND rid IN {rids:Array(String)} GROUP BY rid",
+        parameters={"rids": rids},
+    ).result_rows
+    counted = {rid: (n, watermark) for rid, n, watermark in rows}
+    assert counted.get(rids[0], (0, 0))[0] > 0, "the add's pattern row carries its request id"
+    assert all(watermark == 0 for _, watermark in counted.values()), counted

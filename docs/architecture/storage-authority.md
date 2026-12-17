@@ -1049,10 +1049,13 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
 
 - every commit in a namespace advances the namespace's generation, in the same
   transaction, and numbers its revisions with it;
-- a blacklist change advances the policy generation of its scope; an admission
-  compares both at commit. Its blacklist check reads the patterns again when a policy
-  generation it captured is newer than the process's copy covers, or the copy is past
-  its TTL, and reads no `loom.blacklist_version` watermark.
+- a blacklist change advances its org's `blacklist` cache generation and the policy
+  generation of its scope, in one transaction; an admission compares both at commit.
+  When a policy generation it captured is newer than the process's copy covers, its
+  blacklist check reads its org's and the global blacklist generation by key, and reads
+  again the patterns of each whose generation passed the one its copy was read at. It
+  reads every pattern again when the copy is past its TTL, and reads no
+  `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the captured
 one) is examined inside the commit, through the generation the commit judged: a commit
@@ -2612,7 +2615,7 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   read (by the code that entered its sequential scope, which
   `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
   is not flagged, except the blacklist's version watermark: the test waits out its check
-  interval, so a write that read it would send it. Nor is a scan a process caches, named
+  interval, so a check that read it would send it. Nor is a scan a process caches, named
   by its statement, so another FINAL read of its table is flagged. Each flag must match
   an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a

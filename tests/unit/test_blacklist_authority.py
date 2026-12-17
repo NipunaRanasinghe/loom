@@ -103,7 +103,7 @@ def repo(monkeypatch) -> _Repo:
         return None
 
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
 
     async def _none_stored(scope, org, namespace):
         return 0
@@ -562,7 +562,7 @@ def test_substring_patterns_are_not_regex_validated(repo: _Repo) -> None:
     assert out.pattern_id and repo.inserted[0]["pattern_type"] == "substring"
 
 
-async def _loaded(policy: Any = None) -> None:
+async def _loaded(*_: Any) -> None:
     return None
 
 
@@ -598,7 +598,7 @@ def test_cache_refresh_drops_a_stored_regex_re2_cannot_run(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "get_client", lambda: _CH())
     asyncio.run(bl._refresh_cache())
-    assert [p.pattern_id for p in bl._cache] == ["ok"]
+    assert [p.pattern_id for p in bl._entry("*").patterns] == ["ok"]
     # the kept pattern refuses on RE2, through the write path's lookup
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     hit = asyncio.run(bl.find_match(org="o", namespace="n", value='"my ssn is 123"'))
@@ -645,10 +645,12 @@ def test_the_matcher_thread_keeps_scope_precedence_and_reads_a_lone_surrogate(
     monkeypatch.setattr(
         bl,
         "_cache",
-        [
-            _pattern("ns", "namespace", r"\bssn\b", "regex"),
-            _pattern("global", "global", "ssn", "substring"),
-        ],
+        bl._by_org(
+            [
+                _pattern("ns", "namespace", r"\bssn\b", "regex"),
+                _pattern("global", "global", "ssn", "substring"),
+            ]
+        ),
     )
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="my ssn \ud800"))
     assert hit is not None and hit.pattern_id == "ns"
@@ -706,7 +708,7 @@ def test_the_cache_keeps_a_scopes_oldest_regexes_within_its_program(monkeypatch)
 
     monkeypatch.setattr(bl, "get_client", lambda: _CH())
     asyncio.run(bl._refresh_cache())
-    assert [p.pattern_id for p in bl._cache] == ["c", "a"]
+    assert [p.pattern_id for p in bl._entry(ORG).patterns] == ["c", "a"]
 
 
 def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
@@ -718,7 +720,7 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 90_000)
     pattern = _pattern("r", "namespace", r"\bssn\b", "regex")
-    monkeypatch.setattr(bl, "_cache", [pattern])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([pattern]))
     budget = bl.REGEX_WORK_BUDGET // pattern.compiled.programsize
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * budget)) is None
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
@@ -753,7 +755,9 @@ def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> No
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _recording)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "secret.code", "regex")])
+    monkeypatch.setattr(
+        bl, "_cache", bl._by_org([_pattern("r", "namespace", "secret.code", "regex")])
+    )
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="secret\ncode"))
     assert hit is not None and hit.pattern_id == "r"
     assert ran_on and all(name.startswith("loom-blacklist") for name in ran_on)
@@ -766,7 +770,7 @@ def test_a_value_too_long_to_check_is_refused_saying_so(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", "x+", "regex")]))
     for narrowed in (False, True):
         monkeypatch.setattr(
             "server.identity.app.request_scope.request_narrowed", lambda n=narrowed: n
@@ -788,7 +792,7 @@ def test_an_entry_that_fits_alone_is_told_to_go_in_a_smaller_request(monkeypatch
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 90_000)
     pattern = _pattern("r", "namespace", r"\bssn\b", "regex")
-    monkeypatch.setattr(bl, "_cache", [pattern])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([pattern]))
     size = bl.REGEX_WORK_BUDGET // pattern.compiled.programsize * 3 // 5  # each fits alone
 
     async def two() -> Any:
@@ -823,14 +827,11 @@ def test_one_org_holds_at_most_its_share_of_the_matcher_threads(monkeypatch) -> 
             running[org] -= 1
         return None
 
-    def _applies(p: Any, org: str, namespace: str) -> bool:
-        return True
-
     _fresh_slots(monkeypatch)
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _blocking)
-    monkeypatch.setattr(bl, "_applies_to", _applies)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    # A global regex: it applies to both orgs.
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "global", "x+", "regex")]))
 
     async def scene() -> None:
         busy = [
@@ -881,7 +882,7 @@ def _blocking_search(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, in
     _fresh_slots(monkeypatch)
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _blocking)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", "x+", "regex")]))
     return release, counts
 
 
@@ -960,7 +961,9 @@ def test_a_bulk_writes_entries_share_one_regex_budget(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex, _pattern("s", "namespace", "secret", "substring")])
+    monkeypatch.setattr(
+        bl, "_cache", bl._by_org([regex, _pattern("s", "namespace", "secret", "substring")])
+    )
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 3 * 1_000 * regex.compiled.programsize)
 
     async def _bulk() -> list[Any]:
@@ -999,7 +1002,7 @@ def test_each_op_the_transports_begin_starts_one_regex_budget(monkeypatch) -> No
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([regex]))
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_500 * regex.compiled.programsize)
 
     async def _op() -> list[Any]:
@@ -1034,7 +1037,7 @@ def test_a_long_substring_scan_runs_on_the_matcher_threads(monkeypatch, over_bud
     if over_budget:
         cache.append(_pattern("r", "namespace", r"\bssn\b", "regex"))
         monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000)
-    monkeypatch.setattr(bl, "_cache", cache)
+    monkeypatch.setattr(bl, "_cache", bl._by_org(cache))
     value = "x" * (bl.SUBSTRINGS_ON_LOOP_BYTES // 20 + 10) + "<needle19>"
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value=value))
     assert hit is not None and hit.pattern_id == "s19"
@@ -1059,7 +1062,7 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([regex]))
     # One pass spends 60% of the budget.
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000 * regex.compiled.programsize * 10 // 6)
     monkeypatch.setattr(pg, "enabled", lambda: True)

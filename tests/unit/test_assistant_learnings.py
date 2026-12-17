@@ -281,24 +281,24 @@ def blacklist(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     over a cache built from this list; empty by default."""
     patterns: list[str] = []
 
-    async def loaded(policy: Any = None) -> None:
-        blacklist_guard._cache = [
+    async def loaded(*_: Any) -> None:
+        blacklist_guard._cache = blacklist_guard._by_org(
             blacklist_guard.BlacklistPattern(
                 pattern_id=text,
-                org="",
-                namespace="",
+                org="*",
+                namespace="*",
                 pattern=text,
                 pattern_type="substring",
                 scope="global",
                 reason="",
             )
             for text in patterns
-        ]
+        )
 
     async def note_hit(pattern_id: str) -> None:
         pass
 
-    monkeypatch.setattr(blacklist_guard, "_cache", [])
+    monkeypatch.setattr(blacklist_guard, "_cache", {})
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", loaded)
     monkeypatch.setattr(blacklist_guard, "note_hit", note_hit)
     return patterns

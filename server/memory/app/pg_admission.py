@@ -86,11 +86,9 @@ class ProjectionBehindError(LoomServerError):
 
 def restart_on_policy(moved: dict[tuple[str, str], int]) -> None:
     """A policy generation in `moved` (a blacklist or access change since the capture)
-    restarts the write from its guards, against patterns read afresh: HeadMoved."""
-    from server.memory.app.blacklist_guard import invalidate_cache
-
+    restarts the write from its guards: HeadMoved. Its next pass captures the moved policy,
+    and its blacklist check reads again the orgs whose patterns moved (`blacklist_guard`)."""
     if any(scope == "*" for _, scope in moved):
-        invalidate_cache()
         raise pg_memory.HeadMoved()
 
 

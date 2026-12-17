@@ -150,7 +150,7 @@ def world(fake: FakeRepo, monkeypatch: pytest.MonkeyPatch) -> World:  # noqa: F8
     monkeypatch.setattr(questions, "record_question_event", lambda e, via="": w.events.append(e))
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
-    monkeypatch.setattr(blacklist_guard, "_cache", [])
+    monkeypatch.setattr(blacklist_guard, "_cache", {})
     degradations.begin()
     blacklist_guard.begin_request_budget()
     return w
@@ -439,7 +439,7 @@ async def test_a_replay_by_key_answers_the_first_question_without_a_second(world
     assert again.question_id == first.question_id
     assert len(_questions(world.fake)) == 1
     # A blacklist added since does not refuse the replay: nothing new is stored.
-    blacklist_guard._cache.append(_pattern("runner image"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("runner image")])
     replay = await ask(idempotency_key="k1")
     assert replay.question_id == first.question_id
 
@@ -501,7 +501,7 @@ async def test_a_credential_is_masked_before_it_is_stored_or_searched(world: Wor
 
 
 async def test_a_blacklisted_text_is_refused_before_any_search(world: World) -> None:
-    blacklist_guard._cache.append(_pattern("forbidden plan"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("forbidden plan")])
     with pytest.raises(HTTPException) as refused:
         await ask(options=[OPTIONS[0], QuestionOption(id="b", label="x", why="forbidden plan")])
     assert refused.value.status_code == 422 and refused.value.detail["code"] == "BLACKLISTED"
@@ -531,7 +531,7 @@ async def test_a_to_question_is_checked_against_the_owners_blacklist_then_search
         return await real(org, inbox)
 
     world.fake.fetch_inbox_row = counted  # type: ignore[method-assign]
-    blacklist_guard._cache.append(_pattern("ops secret", namespace="ops"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("ops secret", namespace="ops")])
     with pytest.raises(HTTPException) as refused:
         await ask(to="questions-ops", question="Share the ops secret?")
     assert refused.value.detail["code"] == "BLACKLISTED" and world.searched == []
@@ -620,8 +620,9 @@ async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(
 async def test_a_default_inbox_question_is_charged_one_check_of_its_text(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    blacklist_guard._cache.append(_pattern("zz+q", kind="regex"))
-    program = blacklist_guard._cache[0].compiled.programsize
+    pattern = _pattern("zz+q", kind="regex")
+    blacklist_guard._cache = blacklist_guard._by_org([pattern])
+    program = pattern.compiled.programsize
     joined = "\n".join(questions._cleaned(_ask_input()).all())
     one = len(joined.encode()) * program
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", one)

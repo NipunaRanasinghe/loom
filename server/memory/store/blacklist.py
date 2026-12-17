@@ -12,6 +12,7 @@ statements it runs (the active patterns, the version watermark) are here.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -122,17 +123,30 @@ async def tombstone_pattern(
     )
 
 
-async def active_patterns(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """Every non-tombstoned pattern, oldest first, ties by id, so every replica reads
-    them in one order (the cache orders them by scope precedence)."""
+async def active_patterns(
+    *, orgs: Sequence[str] | None = None, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every non-tombstoned pattern, or only those stored under `orgs` ('*' for the global
+    ones), oldest first, ties by id, so every replica reads them in one order (the cache
+    orders them by scope precedence)."""
     ch = ch or _default_client()
+    if orgs is None:
+        return await ch.query_all(
+            """
+            SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason
+            FROM loom.blacklist FINAL
+            WHERE tombstoned_at IS NULL
+            ORDER BY created_at ASC, pattern_id ASC
+            """,
+        )
     return await ch.query_all(
         """
         SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason
         FROM loom.blacklist FINAL
-        WHERE tombstoned_at IS NULL
+        WHERE tombstoned_at IS NULL AND org IN {orgs:Array(String)}
         ORDER BY created_at ASC, pattern_id ASC
         """,
+        params={"orgs": list(orgs)},
     )
 
 

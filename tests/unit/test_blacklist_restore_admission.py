@@ -39,17 +39,19 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
             monkeypatch.setattr(
                 blacklist_guard,
                 "_cache",
-                [
-                    blacklist_guard.BlacklistPattern(
-                        "p",
-                        "o",
-                        "n",
-                        "allowed",
-                        "substring",
-                        "namespace",
-                        "",
-                    )
-                ],
+                blacklist_guard._by_org(
+                    [
+                        blacklist_guard.BlacklistPattern(
+                            "p",
+                            "o",
+                            "n",
+                            "allowed",
+                            "substring",
+                            "namespace",
+                            "",
+                        )
+                    ]
+                ),
             )
 
     async def commit(rows, *, admission=None, **kwargs):
@@ -75,7 +77,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
-    monkeypatch.setattr(blacklist_guard, "_cache", [])
+    monkeypatch.setattr(blacklist_guard, "_cache", {})
     monkeypatch.setattr(grant_cache, "_generation", defaultdict(int))
     grant_cache._entries.clear()
     monkeypatch.setattr(grant_cache, "_loading", {})

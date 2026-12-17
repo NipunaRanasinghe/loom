@@ -209,8 +209,8 @@ class MemoryStore:
 
 class StoreClient:
     """The ClickHouse client the handlers get: inserts land in the store. It
-    answers the blacklist cache's two reads (patterns, version watermark); any
-    other read returns no rows."""
+    answers the blacklist cache's reads (every org's patterns or some orgs', the version
+    watermark); any other read returns no rows."""
 
     def __init__(self, store: MemoryStore) -> None:
         self.store = store
@@ -232,7 +232,12 @@ class StoreClient:
             keys = {tuple(k) for k in params["keys"]}
             return [r for k, r in self.store.final().items() if k in keys]
         if "FROM loom.blacklist FINAL" in sql:
-            return [r for r in self.store.blacklist if r["tombstoned_at"] is None]
+            orgs = (params or {}).get("orgs")  # a read of some orgs' patterns
+            return [
+                r
+                for r in self.store.blacklist
+                if r["tombstoned_at"] is None and (orgs is None or r["org"] in orgs)
+            ]
         return []
 
     async def execute(self, sql: str, *_: Any, **__: Any) -> None:
@@ -328,7 +333,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     # The blacklist cache is process state: start it dirty and put it back after.
     import server.memory.app.blacklist_guard as bl
 
-    for name, value in (("_cache", []), ("_dirty", True), ("_cached_version", -1)):
+    for name, value in (("_cache", {}), ("_dirty", True), ("_cached_version", (-1, -1))):
         monkeypatch.setattr(bl, name, value)
     monkeypatch.setattr(bl, "_pending_hits", {})
     return recorded

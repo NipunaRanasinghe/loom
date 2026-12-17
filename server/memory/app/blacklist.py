@@ -163,7 +163,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             "tombstoned_at": None,
         }
     )
-    invalidate_cache()
+    invalidate_cache(stored_org)
     await _bump_version(updated_by=f"add:{created_by or 'unknown'}", org=stored_org)
     if not input.sweep:
         return BlacklistAddOutput(pattern_id=pattern_id, created_at=now)
@@ -311,6 +311,6 @@ async def handle_blacklist_remove(
             return BlacklistRemoveOutput(removed=False)
         _require_scope_authority(scope, "remove", row_org=row_org)
     await blacklist_repo.tombstone_pattern(input.pattern_id, now)
-    invalidate_cache()
+    invalidate_cache(row_org)
     await _bump_version(updated_by=f"remove:{input.removed_by or 'unknown'}", org=row_org)
     return BlacklistRemoveOutput(removed=True, removed_at=now)

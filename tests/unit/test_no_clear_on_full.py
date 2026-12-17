@@ -172,6 +172,8 @@ UNBOUNDED: dict[str, str] = {
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
     "server/memory/app/after_write.py::_SCOPES": _IN_FLIGHT,
     "server/memory/app/after_write.py::_TASKS": _IN_FLIGHT,
+    "server/memory/app/blacklist_guard.py::_cache": "per-org: the patterns of an org that holds some, or whose patterns changed",
+    "server/memory/app/blacklist_guard.py::_changed": "per-org: an org this process changed since the last whole load, which prunes it",
     "server/memory/app/blacklist_guard.py::_covered": "per-org: a policy generation the pattern cache covers, per policy scope",
     "server/memory/app/blacklist_guard.py::_org_slots": _PER_ORG,
     "server/memory/app/blacklist_guard.py::_pending_hits": _OWED,

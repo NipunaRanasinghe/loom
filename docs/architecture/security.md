@@ -1941,9 +1941,20 @@ of its key in the same bulk write: a smaller request checks it, and a value past
 budget alone must be shortened. The Python SDK sends the coalesced sets refused this way
 again, in order, in batches the size of what the last request checked. Matching writes get
 422 `BLACKLISTED` on `memory.set` and the other write paths before anything is stored;
-`sweep=true` tombstones existing matches. Replicas invalidate their pattern caches from a
-one-row version watermark in `loom.blacklist_version`, checked every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s).
+`sweep=true` tombstones existing matches. Under ClickHouse-only, replicas invalidate their
+pattern caches from a one-row version watermark in `loom.blacklist_version`, checked every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s). Under the Postgres authority a change
+bumps its org's blacklist cache generation with its policy generation in one transaction,
+and fails unless its notice was sent. A memory write whose captured policy moved reads its
+org's generations on the pool, and its commit refuses a change it missed. Any other check
+reloads only an org whose generation its listener heard move, and a process with no fresh
+listener reads the generations once per check interval. A change whose notice was not sent
+answers an error and reaches a replica that missed it at a memory write in its org, at the
+listener's next session or within `LOOM_BLACKLIST_CACHE_TTL_SECONDS` (300 s), after which
+every pattern is read again. A change whose transaction failed after its pattern row was
+written moves no generation: it answers an error, and the other replicas see it within that
+TTL, memory writes included, or at the org's next blacklist change. A retried add bumps
+again; a retried remove finds no active pattern and bumps nothing.
 
 ## Prompt safety
 
