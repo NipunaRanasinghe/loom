@@ -2438,6 +2438,7 @@
 8f014ec26f86	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 8f0e50f0fc30	SELECT count() AS n FROM loom.run_state WHERE org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})
 8f11758986c7	SELECT agent, user_id, session_id, embedding_model, summary_text, key_facts, derived_from, valid_at, created_at, version, length(key_facts) AS kf, length(derived_from) AS df, coalesce(valid_at, create
+8f15ae5b60f6	SELECT DISTINCT if(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ?), extract(jti, {user_re:String})) AS org FROM loom.revoked_tokens FINAL WHERE expires_at > now() AND if(match(jti, {o
 8f20d238769a	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 8f2f14df2acc	SELECT count() AS n FROM loom.memory_chunks WHERE org = {org:String} AND (namespace, agent, user_id, parent_memory_key) IN {rows:Array(Tuple(String, String, String, String))} AND tombstoned_at <= {cut
 8f3c7a3a7841	SELECT subject, namespace, toString(role) AS role, granted_at, pending_role, ? AS is_owner FROM loom.namespace_grants FINAL WHERE org = {org:String} AND revoked_at IS NULL AND namespace NOT IN {ns_hid
@@ -2865,6 +2866,7 @@ a7e9ed3819f5	SELECT arrayMap(r -> sipHash64({ns:String}, r.?, r.?), {rows:Array(
 a819ade52d8a	SELECT org, namespace, source_uri, version, revision, title, ingested_at, superseded_at, if(format != ?, toString(format), if(if(JSONType(metadata, ?) = ?, JSONExtractString(metadata, ?), ?) != ?, if(
 a81e70dced40	SELECT count() AS n, argMax(role, ts) AS role, argMax(content, ts) AS content, argMax(user_id, ts) AS last_user_id, argMax(run_id, ts) AS run_id, argMax(writer, ts) AS writer, max(ts) AS last_ts, max(
 a82bdf8f8029	ALTER TABLE loom.memory_event_refs DELETE WHERE (org = {org:String} AND (namespace, memory_id) IN {ids:Array(Tuple(String, UUID))}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String})
+a838e30d0298	SELECT DISTINCT arrayJoin([extract(lower(jti), {bot_re:String}), extract(lower(revoked_by), {by_re:String})]) AS bot FROM loom.revoked_tokens FINAL WHERE expires_at > now()
 a8524d0d217f	SELECT count() AS n FROM loom.working_memory WHERE org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}
 a85e06fac97b	SELECT count() AS n FROM loom.run_checks WHERE org = {org:String} AND ((user_id = {uid:String} OR actor IN {label_actors:Array(String)}) AND recorded_at <= {recorded_at:DateTime})
 a8682e57214a	SELECT count() AS n FROM loom.document_link_targets WHERE org = {org:String} AND (user_id = {uid:String} OR target_user_id = {uid:String})
@@ -3451,6 +3453,7 @@ ca296d1e9d91	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 ca351aa27df2	ALTER TABLE loom.memory_code_links UPDATE suggestion = ?, judged_hash = ? WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:Strin
 ca3ca2bdf380	SELECT count() AS n FROM loom.learnings_supporters WHERE org = {org:String} AND namespace = {ns:String}
 ca3df4dfd778	SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key, m.memory_type, m.value AS content_excerpt, m.run_id, m.entities, m.tags, m.files, m.concepts, m.valid_at, m.valid_to, m.expir
+ca4c1203729d	SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before FROM loom.revoked_tokens FINAL WHERE expires_at > now() AND (if(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ?),
 ca4e82fb8321	SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms WHERE org = {org:String} AND user_id = {uid:String} AND term = ? AND (namespace, version_id, chunk_idx) > ({after_ns:String}, {after_id:UI
 ca609092e816	ALTER TABLE loom.knowledge_suites DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 ca705d172e77	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this

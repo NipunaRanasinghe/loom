@@ -437,6 +437,25 @@ async def test_a_bot_replaced_into_another_org_leaves_one_row_its_issuer_finds(
     decision = scim_people._Decision(second, "p", "", scim_people._now() + 10)
     with pytest.raises(scim_people._Refused):
         await decision.ancestors(f"sa:{name}")
+    # A disabled bot keeps its org; a name no bot holds has none.
+    assert await pg_machines.orgs_of([name, f"{name}-none"]) == {name: second}
+
+
+@pytest.mark.usefixtures("copied")
+async def test_the_admin_revocation_listing_reads_a_bots_org_from_postgres(admin: Any) -> None:
+    """A bot's revocation, and one the bot made, follow the org of its Postgres row."""
+    org, other = unique_org("rev-bot"), unique_org("rev-other")
+    name = f"bot-{uuid.uuid4().hex[:8]}"
+    await machines.save(_machine(_bot(org, name)), by="cli:test", active=True)
+    expires = datetime.now(UTC) + timedelta(hours=1)
+    bot, made = f"sa:{name}", f"jti-{uuid.uuid4().hex[:8]}"
+    await revocation.revoke(bot, expires_at=expires, revoked_by="admin:ops")
+    await revocation.revoke(made, expires_at=expires, revoked_by=f"process:{bot}")
+    for subject in (bot, made):
+        assert await revocation.named_orgs(subject) == [org]
+        listed = await revocation.list_active(subject, orgs=[org])
+        assert [r["jti"] for r in listed] == [subject]
+        assert await revocation.list_active(subject, orgs=[other]) == []
 
 
 @pytest.mark.usefixtures("copied")

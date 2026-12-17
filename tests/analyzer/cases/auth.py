@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from unittest import mock
 
 from server.core.versions import next_version
 from server.identity.app import me_service_accounts
@@ -73,7 +74,8 @@ async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Under the Postgres authority: the copy's pages of the tokens and bots at the
     upgrade's boot, and the ClickHouse leg of each read split beside a Postgres one."""
-    from server.auth import machines, self_signup, service_accounts
+    from server.auth import machines, pg_machines, revocation, self_signup, service_accounts
+    from server.core import pg
     from server.observability import otel_probes
 
     await machines._copy_page(ch, "b1", 5000)
@@ -86,6 +88,14 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS
     for admins in ("", self_signup._LIVE_ORG_ADMIN):
         await ch.query_one(held + admins, params={"org": ORG, "name": "alice@x.io"})
+    # The admin revocation listing: the bots its rows name, whose orgs Postgres holds.
+    orgs_of = mock.AsyncMock(return_value={"ci": "other"})
+    with (
+        mock.patch.object(pg, "enabled", return_value=True),
+        mock.patch.object(pg_machines, "orgs_of", orgs_of),
+    ):
+        await revocation.named_orgs()
+        await revocation.list_active(orgs=[ORG])
 
 
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

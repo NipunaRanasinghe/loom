@@ -58,7 +58,17 @@ STORE_PATH = "server/auth/pg_machines.py"
 MODULE = REGISTRY.rpartition(".")[2]
 STORE_MODULE = STORE.rpartition(".")[2]
 STORE_READS = frozenset(
-    {"get", "active", "naming", "listed", "of_issuer", "agent_trusts", "export_rows", "STEP"}
+    {
+        "get",
+        "active",
+        "orgs_of",
+        "naming",
+        "listed",
+        "of_issuer",
+        "agent_trusts",
+        "export_rows",
+        "STEP",
+    }
 )
 TABLE = "loom.machine_identities"
 # An insert, or an update: Postgres's in place, ClickHouse's in an ALTER TABLE.

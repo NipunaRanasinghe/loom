@@ -148,6 +148,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/machines.py:save": "pg:server.auth.pg_machines.save",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
         "server/auth/machines.py:_copy_page": "copy",
+        # The admin listing's bot orgs, beside the ClickHouse read of the bots its rows name.
+        "server/auth/revocation.py:list_active": "pg:server.auth.pg_machines.orgs_of",
+        "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/scim_people.py:_Decision.ancestors": "pg:server.auth.pg_machines.active",
         "server/cli/cell_scim.py:_cutoff": "pg:server.auth.pg_machines.active",
         "server/cli/instance_export.py:_identity_sections": (

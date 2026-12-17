@@ -29,6 +29,7 @@ from server.auth import (
     machines,
     pg_machines,
     pg_service_accounts,
+    revocation,
     scim_people,
     self_signup,
     service_accounts,
@@ -52,6 +53,7 @@ class _Recorder:
 
     def __init__(self, *, strict: bool, answers: dict[str, Any] | None = None) -> None:
         self.statements: list[str] = []
+        self.bound: list[dict[str, Any]] = []
         self.strict = strict
         self.answers = answers or {}
 
@@ -62,10 +64,12 @@ class _Recorder:
         return next((v for k, v in self.answers.items() if k in sql), None)
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+        self.bound.append(dict(params or {}))
         found = self._note(sql)
         return found[0] if isinstance(found, list) and found else found
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.bound.append(dict(params or {}))
         return list(self._note(sql) or [])
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
@@ -644,6 +648,29 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
     with pytest.raises(scim_people._Refused):
         await decision.ancestors("sa:triage")
     assert postgres.statements == []
+
+
+async def test_the_admin_revocation_listing_reads_the_bots_orgs_from_postgres(
+    postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bots the rows name come from ClickHouse and their orgs from Postgres, and a
+    listing kept to some orgs leaves out the other orgs' bots by name."""
+    asked: list[list[str]] = []
+
+    async def orgs_of(names: list[str]) -> dict[str, str]:
+        asked.append(list(names))
+        return {"ci": "acme", "triage": "other"}
+
+    monkeypatch.setattr(pg_machines, "orgs_of", orgs_of)
+    postgres.answers = {
+        "arrayJoin": [{"bot": "ci"}, {"bot": ""}, {"bot": "triage"}],
+        "AS org FROM": [{"org": "globex"}],
+    }
+    assert await revocation.named_orgs() == ["acme", "globex", "other"]
+    await revocation.list_active(orgs=["acme"])
+    assert asked == [["ci", "triage"], ["ci", "triage"]]
+    assert "{others:Array(String)}" in postgres.statements[-1]
+    assert postgres.bound[-1]["others"] == ["triage"]
 
 
 async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(

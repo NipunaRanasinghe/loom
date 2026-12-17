@@ -58,6 +58,18 @@ async def active(name: str) -> bool | None:
     return None if found is None else bool(found["active"])
 
 
+async def orgs_of(names: Sequence[str]) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    await mode_steps.ready(STEP)
+    held = [n for n in names if not pg.unstorable(n)]
+    if not held:
+        return {}
+    rows = await pg.fetch(
+        "SELECT name, org FROM loom.machine_identities WHERE name = ANY($1::text[])", held
+    )
+    return {str(r["name"]): str(r["org"]) for r in rows}
+
+
 async def naming(org: str, namespace: str, *, active_only: bool) -> list[str]:
     """The bots of `org` that name `namespace`: the active ones, or with `active_only` off
     the disabled ones too."""

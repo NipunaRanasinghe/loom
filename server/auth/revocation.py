@@ -660,14 +660,37 @@ def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dic
     return where, params
 
 
+async def _bots_named(where: str, params: dict[str, Any]) -> list[str]:
+    """The bots the rows of `where` name or were revoked by (`_NAMED_BOT`, `_REVOKER_BOT`)."""
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        f"SELECT DISTINCT arrayJoin([{_NAMED_BOT}, {_REVOKER_BOT}]) AS bot"
+        f" FROM loom.revoked_tokens FINAL WHERE {where}",
+        params={**params, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS},
+    )
+    return [str(r["bot"]) for r in rows if r["bot"]]
+
+
 async def named_orgs(subject: str | None = None, *, since: datetime | None = None) -> list[str]:
     """The orgs of the rows `list_active` reads for the same `subject` and `since`, for a
     caller that lists only the rows of the orgs it may read: the org a key names
     (`_NAMED_ORG`), and the org of each registered bot a key names (`_NAMED_BOT`) or a
     revoker is (`_REVOKER_BOT`)."""
+    from server.core import pg
     from server.core.ch import get_client
 
     where, params = _active_where(subject, since)
+    if pg.enabled():
+        from server.auth import pg_machines
+
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT {_NAMED_ORG} AS org FROM loom.revoked_tokens FINAL"
+            f" WHERE {where} AND {_NAMED_ORG} != ''",
+            params={**params, **_NAMED_ORG_PARAMS},
+        )
+        bots = await pg_machines.orgs_of(await _bots_named(where, params))
+        return sorted({str(r["org"]) for r in rows} | set(bots.values()))
     rows = await get_client().query_all(
         f"""
         SELECT DISTINCT org FROM (
@@ -707,16 +730,25 @@ async def list_active(
     an `sa:` subject the registry holds no row for names no org and is listed) and
     without the rows such a bot or agent revoked (`_REVOKER_BOT`); at most `limit` of
     the rows left."""
+    from server.core import pg
     from server.core.ch import get_client
 
     where, params = _active_where(subject, since)
     if orgs is not None:
+        # The registered bots of the other orgs. Under the Postgres authority the registry
+        # is a Postgres table, asked for the bots the rows name.
+        others = (
+            "(SELECT name FROM loom.machine_identities FINAL WHERE org NOT IN {orgs:Array(String)})"
+        )
+        if pg.enabled():
+            from server.auth import pg_machines
+
+            bots = await pg_machines.orgs_of(await _bots_named(where, params))
+            params["others"] = sorted(n for n, org in bots.items() if org not in orgs)
+            others = "{others:Array(String)}"
         where += (
             f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
-            f" AND {_NAMED_BOT} NOT IN (SELECT name FROM loom.machine_identities FINAL"
-            " WHERE org NOT IN {orgs:Array(String)})"
-            f" AND {_REVOKER_BOT} NOT IN (SELECT name FROM loom.machine_identities FINAL"
-            " WHERE org NOT IN {orgs:Array(String)})"
+            f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
         )
         params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
         params["orgs"] = list(orgs)
