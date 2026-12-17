@@ -210,9 +210,9 @@ _changed: dict[str, int] = {}
 # Under the Postgres authority, in a process without a fresh listener: each stored org's
 # generation as the pool last read it.
 _pool_generations: dict[str, int] = {}
-# Reads in flight under the Postgres authority, which concurrent checks share: the whole
-# load ("all") and the pool read of every org's generations ("generations").
-_shared_reads: SingleFlight[str, None] = SingleFlight()
+# Reads in flight under the Postgres authority, which concurrent checks share.
+_whole_loads: SingleFlight[str, None] = SingleFlight()
+_generation_reads: SingleFlight[str, None] = SingleFlight()
 _org_loads: SingleFlight[tuple[tuple[str, int], ...], None] = SingleFlight()
 
 
@@ -455,10 +455,11 @@ async def _read_pool_generations() -> None:
 
 
 async def _known_generations(orgs: Iterable[str]) -> dict[str, int]:
-    """The `blacklist` generation of each of `orgs` this process knows: as its listener last
-    heard it while that is fresh, with no statement, else as read on the pool at most once
-    per check interval, a read the checks that arrive meanwhile share (the workers child and
-    the CLI run no listener)."""
+    """The `blacklist` generation of each of `orgs` this process knows.
+
+    While the listener is fresh, that is the generation it last heard, with no statement.
+    Otherwise (the workers child and the CLI run no listener) it is read on the pool at most
+    once per check interval, and the checks that arrive during that read share it."""
     from server.core import grant_cache
 
     if grant_cache.fresh():
@@ -466,7 +467,7 @@ async def _known_generations(orgs: Iterable[str]) -> dict[str, int]:
             org: grant_cache.seen_generation(_generation_org(org), GENERATION_KIND) for org in orgs
         }
     if time.monotonic() - _last_version_check >= settings.blacklist_version_check_interval_seconds:
-        await _shared_reads.run("generations", _read_pool_generations, context=shared_context())
+        await _generation_reads.run("all", _read_pool_generations, context=shared_context())
     return {org: _pool_generations.get(org, 0) for org in orgs}
 
 
@@ -487,7 +488,7 @@ async def _ensure_loaded(org: str, policy: Mapping[tuple[str, str], int] | None 
             await _refresh_cache()
         return
     if await _is_stale():
-        await _shared_reads.run("all", _refresh_cache, context=shared_context())
+        await _whole_loads.run("all", _refresh_cache, context=shared_context())
     orgs = (org, "*")
     if policy is None:
         if due := _due(await _known_generations(orgs)):
