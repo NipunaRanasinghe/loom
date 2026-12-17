@@ -60,6 +60,8 @@ STATES: Mapping[str, tuple[str, ...]] = {
     "working": ("working",),
     "unknown": ("unknown",),
     "closed": CLOSED_STATES,
+    # A completed run reads "Ended", as the dashboard's state filter names it.
+    "ended": ("completed",),
     "waiting_on_person": ("waiting_on_person",),
     **{state: (state,) for state in CLOSED_STATES},
 }
@@ -139,7 +141,8 @@ def add_options(p: argparse.ArgumentParser) -> None:
         choices=list(STATES),
         metavar="S",
         help="only the runs in this state, repeatable: waiting, stuck, working, unknown, "
-        "closed (the runs closed in the last hour), or a state as the server names it",
+        "closed (the runs closed in the last hour), ended (those that completed), or a "
+        "state as the server names it",
     )
     p.add_argument(
         "--all", action="store_true", help="also list other people's runs, each with its person"

@@ -138,7 +138,7 @@ export const RUNS_FIELDS = [
  * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
  * the row still opens it, as a mouse convenience; the row itself is not a control. Under
  * 769 px the runs are list rows (one tab stop, arrow keys between them) instead of Click
- * UI's stacked table cards. On a phone the sort, the grouping and the hidden runs fold into
+ * UI's stacked table cards. On a phone the sort, the grade, the grouping and the hidden runs fold into
  * one View menu beside the filters, so the first run starts within the chrome budget.
  *
  * The open run is the page's address (`?run=<id>`, in `?run_namespace=` when a board row
@@ -202,8 +202,8 @@ function StatusBadge({ run }: { run: Pick<RunRow, "status" | "metadata" | "grade
 }
 
 /** Who closed the run when Loom did (`metadata.closed_by`: `idle`, `mcp_idle`,
- *  `mcp_session_end`); "" for a close its client sent, which an SDK once marked
- *  `sdk_close`. */
+ *  `mcp_session_end`); "" for a close its client sent, which the Python SDK's ambient run
+ *  marks `sdk_close`. */
 function closedBy(m: Record<string, unknown> | undefined): string {
   const by = m?.closed_by;
   return typeof by === "string" && Object.hasOwn(CLOSED_BY, by) ? by : "";
@@ -1629,7 +1629,9 @@ export function Runs() {
                 size="small"
                 text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
                   INFERRED_CLOSE[closedBy(liveRow.metadata)]
-                } rather than the agent completing it. Its status is not a reported outcome.`}
+                } rather than the agent completing it.${
+                  closedBy(liveRow.metadata) ? " Its status is not a reported outcome." : ""
+                }`}
               />
             )}
           {liveRow &&

@@ -435,6 +435,10 @@ def test_state_takes_the_words_a_person_types_and_sends_the_servers(
     assert refused.value.code == 2
     assert "invalid choice: 'paused'" in capsys.readouterr().err
     assert len(server.sent("run.active")) == 2
+    # "ended", the word a completed run reads, asks for the completed ones of the last hour.
+    code, out, _ = _loom(capsys, "--state", "ended")
+    body = server.sent("run.active")[-1]
+    assert (code, body["states"], body["closed_within_seconds"]) == (0, ["completed"], 3600)
 
 
 def test_a_terminal_cuts_the_rows_to_its_width_and_a_pipe_never_does(

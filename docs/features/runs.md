@@ -569,8 +569,9 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
 - **Others' runs.** `--all` lists them too, each with its person. A run of a namespace you
   do not read whose presence you see ([who sees a run](#who-sees-a-run)) reads "Details
   hidden" in place of its worktree.
-- **Filters.** `--state waiting|stuck|working|unknown|closed` keeps the runs in a state
-  and repeats; `closed` lists the runs closed in the last hour. `--repo` keeps one
+- **Filters.** `--state waiting|stuck|working|unknown|closed|ended` keeps the runs in a
+  state and repeats; `closed` lists the runs closed in the last hour, and `ended` those of
+  them that completed. `--repo` keeps one
   repository's runs, and `--namespace`, which repeats, names the namespaces to read; one
   you cannot read is left out and named on standard error.
 - **Watch.** `--watch` lists again every 10 seconds, or every `--interval` seconds (5 to

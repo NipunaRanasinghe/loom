@@ -697,7 +697,8 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog");
     const alert = within(dialog).getByText(/inferred from a connection/);
     expect(alert).toHaveTextContent("its client closed it rather than the agent completing it");
-    expect(alert).not.toHaveTextContent("Loom closed it");
+    // The client's close reported the status, so the banner does not deny it.
+    expect(alert).not.toHaveTextContent(/Loom closed it|not a reported outcome/);
   });
 
   // Fails when a run Loom closed at its MCP session's end is said to have closed on idle.

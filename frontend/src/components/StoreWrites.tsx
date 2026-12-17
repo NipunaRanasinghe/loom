@@ -45,9 +45,9 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
   // run.list's list is the one the run's close stores: an active run's would read 0.
   if (run.status === "active")
     return (
-      <TipTarget tip="Counted when the run closes">
-        <span className={className}>—</span>
-      </TipTarget>
+      <span className={className}>
+        <TipTarget tip="Counted when the run closes">—</TipTarget>
+      </span>
     );
   const native = storeWrites(run);
   return (

@@ -64,6 +64,9 @@ describe("LinkedRuns", () => {
     expect(screen.getByText("Call it amount_due")).toBeInTheDocument();
     expect(screen.getByText("Totals keep their cents")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: OPEN_RUN })).toBeInTheDocument();
+    // A completed run is one its client closed as done, which says nothing of success.
+    expect(screen.getByText("Ended")).toBeInTheDocument();
+    expect(screen.queryByText("Completed")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 

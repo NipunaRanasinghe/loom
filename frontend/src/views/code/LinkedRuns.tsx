@@ -13,7 +13,8 @@ import { useStore } from "../../lib/state";
 
 const OUTCOME: Record<string, { text: string; tone: BadgeState }> = {
   active: { text: "Active", tone: "info" },
-  completed: { text: "Completed", tone: "success" },
+  // A run its client closed as done, which says nothing of whether it succeeded.
+  completed: { text: "Ended", tone: "neutral" },
   failed: { text: "Failed", tone: "danger" },
   cancelled: { text: "Cancelled", tone: "neutral" },
 };
