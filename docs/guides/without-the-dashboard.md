@@ -18,8 +18,9 @@ $ loom logout
 [the server's address alone](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook). It prints the address to open
 with the one-time code and ends with `Signed in to <server-url> as <subject> (<org>).`; a session the profile held is
 ended on its server. `loom whoami` prints the session as JSON: its `profile`, its `server` and who the server says the
-token signs in as. With `LOOM_API_KEY` set and no `--profile`, it asks with that key, as a call sends it, and prints
-`credential: LOOM_API_KEY` in place of the profile. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
+token signs in as. With no `--profile` it asks with the credential `loom call` would send, at the same server: where
+that is not a stored session, it prints `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) in place of
+the profile. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
 `Signed out here; the server did not confirm.` when the server did not confirm, or the profile held no session. All
 three take `--profile`; the default profile is `LOOM_PROFILE`, else `default`.
 

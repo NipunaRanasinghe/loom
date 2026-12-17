@@ -2347,3 +2347,19 @@ def test_the_help_names_reopen_and_no_longer_sends_a_reopen_to_loom_call(
         assert text in said, text
     assert "does not reopen a rejection" not in said
     assert "loom call memory.proposal_decide" not in said
+
+
+def test_the_accept_flags_say_what_a_terminal_does_with_neither(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `accept --help` calls a run with neither flag a dry run without naming
+    the terminal prompt, or when `reject --help`, which never asks, names one."""
+    with pytest.raises(SystemExit):
+        cli.main(["proposals", "accept", "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "(default: dry run; at a terminal, a key with no hash is shown and asked about)" in shown
+    assert "send nothing (the default off a terminal)" in shown
+    with pytest.raises(SystemExit):
+        cli.main(["proposals", "reject", "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "(default: dry run)" in shown and "at a terminal, a key" not in shown

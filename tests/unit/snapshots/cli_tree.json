@@ -34493,7 +34493,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "accept the proposals (default: dry run)",
+           "help": "accept the proposals (default: dry run; at a terminal, a key with no hash is shown and asked about)",
            "metavar": null
           },
           {
@@ -34508,7 +34508,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print what --apply would send, send nothing (the default)",
+           "help": "print what --apply would send, send nothing (the default off a terminal)",
            "metavar": null
           },
           {

@@ -182,9 +182,9 @@ Commands fall into three kinds:
     `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
     `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
     then `http://localhost:7777`. `loom logout` acts on the stored session, and
-    `loom whoami` on the credential a call sends: `LOOM_API_KEY`, at the server a call
-    sends it to, when the key is set and no `--profile` is given, else the stored
-    session. Both take `--profile` alone; `loom instructions sync` and `loom git-hook`
+    `loom whoami` asks with the credential `loom call` would send, at its server: with
+    no `--profile`, `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the stored
+    session, else `~/.loom/token`. Both take `--profile` alone; `loom instructions sync` and `loom git-hook`
     work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session

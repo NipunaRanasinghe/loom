@@ -204,7 +204,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
@@ -388,22 +387,13 @@ def _take_tokens(
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else `_default_server()`. None with --profile: that profile's session
+    """--server, else `credentials.call_server()`. None with --profile: that profile's session
     names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
-    return str(args.server or _default_server()).rstrip("/")
-
-
-def _default_server() -> str:
-    """The server a call goes to with neither `--server` nor `--profile` named."""
-    return (
-        os.environ.get("LOOM_BASE_URL")
-        or credentials.signed_in_server()
-        or credentials.DEFAULT_SERVER
-    )
+    return str(args.server or credentials.call_server()).rstrip("/")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -1040,8 +1030,7 @@ def _run(args: argparse.Namespace) -> int:
             confirmed = credentials.logout(args.profile)
             print("Signed out." if confirmed else "Signed out here; the server did not confirm.")
         elif args.cmd == "whoami":
-            # With LOOM_API_KEY set, the key is asked at the server `loom call` sends it to.
-            print(json.dumps(credentials.whoami(args.profile, _default_server()), indent=2))
+            print(json.dumps(credentials.whoami(args.profile), indent=2))
         elif args.cmd == "token":
             print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
         elif args.cmd == "connect":

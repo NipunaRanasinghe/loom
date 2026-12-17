@@ -1011,25 +1011,41 @@ def header_token(profile: str, token: str) -> str:
     return _bearer(token, f"the token from login:{profile}").removeprefix("Bearer ")
 
 
+def call_server() -> str:
+    """The server a call goes to when none is named: LOOM_BASE_URL, else the one
+    `loom login` signed in to, else localhost."""
+    return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
+
+
 def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
-    """Who the server verifies you as. With no `profile` named and a LOOM_API_KEY that is
-    not blank, the key, which a call sends before any stored session, at the server an
-    `Agent` sends it to: `server`, else LOOM_BASE_URL, else localhost, refused as the
-    transport refuses an address it would not send to.
-    Otherwise the profile's token, at the server it signed in to. The answer's `server` is
-    the address asked, without any `user:password@`, query or fragment."""
-    # the transport imports this module
+    """Who the server verifies you as, asked with the credential a call sends
+    (`loom.agent._credentials`): with `profile` named, that session at the server it
+    signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY, else a bot's
+    LOOM_CLIENT_ID, else the session stored for that server, else `~/.loom/token`. A key
+    is not sent to an address the transport refuses. The answer names the credential
+    (`profile`, or `credential`) and the address asked, without any `user:password@`,
+    query or fragment."""
+    # The agent and the transport import this module.
+    from loom.agent import _credentials
     from loom.transport import checked_base_url, first_key
 
-    key = None if profile else first_key(os.environ.get("LOOM_API_KEY"))
-    profile = profile or default_profile()
-    if key:
-        server = checked_base_url(server or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER)
-        bearer, used = _bearer(key, "LOOM_API_KEY"), {"credential": "LOOM_API_KEY"}
-    else:
-        server = _entry_for(profile, None)["server"]
+    server, key, auth = _credentials(server if profile else server or call_server(), None, profile)
+    profile = auth.profile if isinstance(auth, StoredLogin) else default_profile()
+    if isinstance(auth, StoredLogin):
         token = access_token(profile, server=server)  # this server's token, or none
         bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
+    elif auth is not None:  # a bot's login
+        server = checked_base_url(server)
+        bearer, used = _bearer(auth.token(), "LOOM_CLIENT_ID"), {"credential": "LOOM_CLIENT_ID"}
+    elif key:
+        server = checked_base_url(server)
+        env = first_key(os.environ.get("LOOM_API_KEY"))
+        named = "LOOM_API_KEY" if key == env else "~/.loom/token"
+        bearer, used = _bearer(key, named), {"credential": named}
+    else:
+        raise AuthInvalid(
+            f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
+        )
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code != 200:

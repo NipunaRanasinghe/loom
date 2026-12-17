@@ -282,8 +282,8 @@ def _refused(e: LoomError) -> int:
 
 
 def _requester(args: argparse.Namespace, base_url: str | None) -> str:
-    """`--requester`, else who the server verifies the caller as (`credentials.whoami`):
-    with LOOM_API_KEY set, the key at the server the erasure goes to."""
+    """`--requester`, else who the server the erasure goes to verifies the caller as,
+    asked with the credential the erasure sends (`credentials.whoami`)."""
     if args.requester:
         return str(args.requester)
     from loom import credentials

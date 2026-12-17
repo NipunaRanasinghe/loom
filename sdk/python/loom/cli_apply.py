@@ -17,17 +17,20 @@ def add_apply_flags(
     *,
     sends: str,
     dry_run: str = "print what --apply would send, send nothing",
+    terminal: str = "",
 ) -> None:
     """`--apply` (which `sends`) and `--dry-run` (the default, which does what `dry_run`
-    says), mutually exclusive."""
+    says), mutually exclusive. `terminal`: what the command does instead with neither
+    flag at a terminal, for one whose default there is not a dry run."""
     pair = p.add_mutually_exclusive_group()
+    there = f"; at a terminal, {terminal}" if terminal else ""
     pair.add_argument(
-        "--apply", dest="dry_run", action="store_false", help=f"{sends} (default: dry run)"
+        "--apply", dest="dry_run", action="store_false", help=f"{sends} (default: dry run{there})"
     )
     pair.add_argument(
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help=f"{dry_run} (the default)",
+        help=f"{dry_run} (the default{' off a terminal' if terminal else ''})",
     )
     p.set_defaults(dry_run=True)

@@ -41,6 +41,9 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.delenv("LOOM_PROFILE", raising=False)
     monkeypatch.delenv("LOOM_BASE_URL", raising=False)
     monkeypatch.delenv("LOOM_API_KEY", raising=False)
+    monkeypatch.delenv("LOOM_CLIENT_ID", raising=False)
+    # No credential of this machine's `~/.loom/token` reaches a test.
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
     return tmp_path
 
 
@@ -2080,15 +2083,17 @@ def test_whoami_asks_with_the_key_a_call_would_send(server, monkeypatch, capsys)
     asked.clear()
     assert credentials.whoami("default")["profile"] == "default"
     assert asked == [(f"{_SERVER}/v1/whoami", "Bearer a1")]
-    # A blank key counts as not given.
+    # A blank key counts as not given: the session for the server a call goes to.
     monkeypatch.setenv("LOOM_API_KEY", "  ")
+    with pytest.raises(AuthInvalid, match="not signed in"):
+        credentials.whoami()  # LOOM_BASE_URL names a server the session is not for
+    monkeypatch.delenv("LOOM_BASE_URL")
     assert credentials.whoami()["profile"] == "default"
 
 
 def test_whoami_sends_the_key_to_the_server_a_call_sends_it_to(server, monkeypatch) -> None:
-    """Fails when, with no LOOM_BASE_URL, `loom whoami` sends the key elsewhere than
-    `loom call` does (the server `loom login` signed in to), or `loom.whoami()` elsewhere
-    than an `Agent()` does (localhost)."""
+    """Fails when, with no LOOM_BASE_URL, `loom whoami` or `loom.whoami()` sends the key
+    elsewhere than `loom call` does: the server `loom login` signed in to."""
     asked: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -2099,10 +2104,28 @@ def test_whoami_sends_the_key_to_the_server_a_call_sends_it_to(server, monkeypat
     monkeypatch.setenv("LOOM_API_KEY", "sk-ci-key")
     credentials._save("default", _SERVER, _TOKENS, session="s")
     assert cli.main(["whoami"]) == 0
-    assert asked == [f"{_SERVER}/v1/whoami"]
-    # The library asks where an `Agent()` sends the key: never the signed-in server.
-    assert credentials.whoami()["server"] == credentials.DEFAULT_SERVER
-    assert asked[1:] == [f"{credentials.DEFAULT_SERVER}/v1/whoami"]
+    assert credentials.whoami()["server"] == _SERVER
+    assert asked == [f"{_SERVER}/v1/whoami"] * 2
+
+
+def test_whoami_asks_with_the_token_file_a_call_sends(
+    server, monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when `loom whoami` says not signed in, or asks with another credential, where
+    `loom call` sends the first line of `~/.loom/token`: no key, and no session for the
+    server."""
+    (tmp_path / "token").write_text("sk-saved-token\n")
+    monkeypatch.setenv("LOOM_BASE_URL", _SERVER)
+    seen: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization", ""))
+        return httpx.Response(200, json={"authenticated": True, "subject": "ci"})
+
+    server.answer = answer
+    assert cli.main(["whoami"]) == 0
+    assert json.loads(capsys.readouterr().out)["credential"] == "~/.loom/token"
+    assert seen == ["Bearer sk-saved-token"]
 
 
 @pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])
