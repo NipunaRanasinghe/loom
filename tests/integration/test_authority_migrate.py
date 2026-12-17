@@ -717,6 +717,18 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
         # one whose rows another test's deletion took out, has no mover row to record its
         # part set on, so each pass reads it again.
         await _write_knowledge(org, (NAMESPACES[0],))
+        # Another test's mutation can leave an active part holding no row, which ClickHouse
+        # drops in the background, merges stopped or not: that changes its partition's part
+        # set between two passes. Each such part goes first.
+        for part in await stores.query_all(
+            "SELECT table, name FROM system.parts WHERE database = {db:String} "
+            "AND table IN {t:Array(String)} AND active AND rows = 0",
+            params={"db": settings.ch_database, "t": list(mover.FINGERPRINTED)},
+        ):
+            await stores.execute(
+                f"ALTER TABLE {settings.ch_database}.{part['table']} DROP PART {{p:String}}",
+                params={"p": part["name"]},
+            )
         # A pass that deferred a scope or the org (a replica that lost its Keeper session,
         # a mutation started after its wait) records no part set for that partition, which
         # the next pass then reads again by design.
