@@ -56,8 +56,13 @@ def _where(sql: str) -> str:
 
 
 def _call(ch: StubCH, kind: str) -> tuple[str, dict[str, Any]]:
-    """The one statement of `kind` ("all" the page, "one" the count): the two may run together."""
-    (call,) = [(sql, params) for k, sql, params in ch.calls if k == kind]
+    """The one statement of `kind` ("all" the page, "one" the count): the two may run
+    together. The memory-activity fold's own read of an active run is no count."""
+    (call,) = [
+        (sql, params)
+        for k, sql, params in ch.calls
+        if k == kind and (kind == "all" or "count()" in sql)
+    ]
     return call
 
 

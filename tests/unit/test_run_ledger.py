@@ -1281,7 +1281,7 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     runs — otherwise the newest 100 of a chatty consumer can all be hollow."""
     fake, _, h = env
     fake.all.append([_run_row(run_id="r9", status="completed", memories_used=["k"])])
-    fake.one.append({"n": 1})
+    fake.one += [{"run_id": "r1"}, {"n": 1}]  # an active run, then the count
     out = asyncio.run(
         h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="with", limit=100))
     )
@@ -1297,12 +1297,22 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     assert runs_store.MEMORY_ACTIVE in count
 
     fake.all.append([])
-    fake.one.append({"n": 0})
+    fake.one += [{"run_id": "r1"}, {"n": 0}]
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="without")))
     pages = [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
     assert len(pages) == 2
     sql = pages[1]
     assert runs_store.HOLLOW in sql.split("WHERE", 1)[1]
+
+    # With no active run in the namespace the fold reads no `loom.memory` row.
+    for activity in ("with", "without"):
+        fake.calls.clear()
+        fake.one += [None, {"n": 0}]
+        asyncio.run(
+            h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity=activity))
+        )
+        listed = [sql for _, sql, _ in fake.calls if "FROM loom.agent_runs FINAL" in sql]
+        assert len(listed) == 3 and not any("loom.memory" in sql for sql in listed)
 
     with pytest.raises(ValidationError):
         RunListInput(org="o", namespace="n", memory_activity="hollow")  # type: ignore[arg-type]
@@ -1391,6 +1401,12 @@ def test_list_memory_activity_reads_an_active_runs_writes_live() -> None:
         ["deleted", "elsewhere", "observing", "quiet", "reflecting"],
         5,
     )
+    # The namespace holds active runs, so the fold reads their writes; one that holds
+    # none reads no `loom.memory` row.
+    assert asyncio.run(runs_store.memory_fold(ch, "o", "n", "with")) == runs_store.MEMORY_ACTIVE
+    assert asyncio.run(runs_store.memory_fold(ch, "o", "n", "without")) == runs_store.HOLLOW
+    for activity in ("with", "without"):
+        assert "loom.memory" not in asyncio.run(runs_store.memory_fold(ch, "o", "other", activity))
 
 
 def test_list_reads_an_active_runs_writes_live(env) -> None:
@@ -1766,17 +1782,79 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
     assert json.loads(written["metadata"]) == {"k": 1, "pr": 7, "retain": "keep"}
 
 
-def test_a_run_its_client_closed_takes_no_second_close(env) -> None:
-    """Fails when a close sent after the client's own credits the run's memories again or
-    writes over its record: it credits nothing, writes nothing and says the run was
-    already closed, with the status and duration the first close stored."""
+def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> None:
+    """Fails when a close sent after the client's own credits a memory that close
+    reported again, writes over how it said the run ended, or drops what it adds: the
+    memories no close reported, its retain, metadata and recalled keys, as a coding
+    plugin's session-end close sends them after the agent's."""
     fake, events, h = env
     fake.one.append(
         _run_row(
             status="completed",
             completed_at=T0,
             duration_ms=5,
+            confidence=0.9,
             final_response="Raised the login timeout.",
+            memories_used=["auth.login.timeout"],
+            used_versions=[7],
+            metadata='{"k": 1, "retain": "keep"}',
+        )
+    )
+    fake.all.append([{"memory_id": "id-b", "memory_key": "ci:flaky"}])
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                confidence=0.1,
+                memories_used=["auth.login.timeout", "ci:flaky"],
+                retain="demote",
+                recalled_keys=["auth.login.timeout"],
+                metadata={"off_record": True, "off_record_spans": 1},
+            )
+        )
+    )
+    assert out.already_closed is True
+    assert (out.status, out.duration_ms, out.retain) == ("completed", 5, "demote")
+    # Only the memory no close reported is credited, with this close's outcome.
+    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
+    assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [
+        ("id-b", "used"),
+        ("id-b", "harm"),
+    ]
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert (written["status"], written["completed_at"], written["duration_ms"]) == (
+        "completed",
+        T0,
+        5,
+    )
+    assert written["confidence"] == 0.9
+    assert written["final_response"] == "Raised the login timeout."
+    assert (written["memories_used"], written["used_versions"]) == (
+        ["auth.login.timeout", "ci:flaky"],
+        [7, 0],
+    )
+    assert json.loads(written["metadata"]) == {
+        "k": 1,
+        "retain": "demote",
+        "off_record": True,
+        "off_record_spans": 1,
+        "recalled_keys": ["auth.login.timeout"],
+    }
+
+
+def test_a_close_sent_again_credits_nothing(env) -> None:
+    """Fails when a close resent after the client's own credits its memories twice or
+    changes how the run ended."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
             memories_used=["auth.login.timeout"],
             metadata='{"k": 1, "retain": "keep"}',
         )
@@ -1787,16 +1865,15 @@ def test_a_run_its_client_closed_takes_no_second_close(env) -> None:
                 org="o",
                 namespace="n",
                 run_id="r1",
-                status="failed",
+                status="completed",
                 memories_used=["auth.login.timeout"],
             )
         )
     )
-    assert out.already_closed is True
-    assert (out.status, out.duration_ms) == ("completed", 5)
-    assert (out.used_applied, out.evidence_applied, out.harm_applied) == (0, 0, 0)
-    assert events == [] and fake.inserted == []
-    assert not [c for c in fake.calls if c[0] == "execute"]
+    assert out.already_closed is True and (out.used_applied, out.evidence_applied) == (0, 0)
+    assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
 
 
 @pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])

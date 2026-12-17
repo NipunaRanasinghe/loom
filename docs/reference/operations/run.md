@@ -157,13 +157,13 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
-| `already_closed` | `bool` | True when the run's client had closed it already: this call credited and changed nothing, and `status` and `duration_ms` are the stored close's. |
+| `already_closed` | `bool` | True when the run's client had closed it already: `status` and `duration_ms` are that close's, which stand, and this call credited only the memories no close of the run had reported. |
 | `used_applied` | `int` | memories_used keys that resolved to a live memory row (each got `used`). |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
 | `harm_applied` | `int` | rows that received a negative-outcome harm event. |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off or the run was already closed. |
+| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |

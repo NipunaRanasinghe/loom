@@ -2119,13 +2119,20 @@ of the reviewed content. See [writing memory](memory/writing.md).
 
 ## One close a run
 
-A run takes one close from its client. A `run.complete` sent after the client's own
-close credits nothing and writes nothing: the answer carries `already_closed: true` with
-the status and `duration_ms` the first close stored, and `run.get` shows the run as that
-close left it. A run the server closed, which `metadata.closed_by` names (the
+The first close a run's client sends says how the run ended. A `run.complete` sent after
+it keeps that close's status, `completed_at`, `duration_ms` and `confidence`, labels no
+session, and credits a memory only when no close of the run reported it before, with its
+own outcome. It adds the rest: those memories to `memories_used`, its checks, commits,
+`retain`, metadata, recalled keys, summary and, when it sends one, its `final_response`.
+The answer carries `already_closed: true` with the first close's status and duration. So a
+coding plugin's session-end close, which comes after the agent's own `run.complete`,
+records the session's response, checks and off-the-record mark without judging the run
+again, and a close sent twice credits nothing the second time.
+
+A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
-or idle close), judged nothing, so its client's close lands and credits once. Two
-closes that race on an open run can each credit its memories.
+or idle close), judged nothing, so its client's close replaces it and says how the run
+ended. Two closes that race on an open run can each credit its memories.
 
 ## A run its client never completes
 
@@ -2150,9 +2157,9 @@ worker closes such a run once no request has named it for
   the last request the request ledger still holds for it, and is 1 when it holds none.
   The dashboard shows the run as "Idle-closed". The close also closes the run's
   [live state](#live-state).
-- **A later `run.complete` replaces it, once.** The client's own close, sent after the
-  sweep's, stands as on any run: its status, outcome and `retain` apply, and `closed_by`
-  goes, so a close after that one changes nothing ([one close a run](#one-close-a-run)).
+- **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
+  says how the run ended: its status, outcome and `retain` apply, and `closed_by` goes, so
+  a close after that one keeps its status and credit ([one close a run](#one-close-a-run)).
   A `run.complete` or `run.begin` that lands while the sweep is closing the run wins too:
   the sweep's row is written one second of the nanosecond clock above the row it read,
   which nothing wrote within the idle window, so it stays below any write made since at
@@ -2543,7 +2550,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`, `requirements`, and its [live state](#live-state)'s `repo`, `branch`, `head_sha`, `base_commit`, `task_id` and `presence`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
 | [`run.progress`](../reference/operations/run.md#runprogress)           | writer | Report a run's [live state](#live-state): `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`; its [checks](#checks), `checks`; and its [commits and pull request](#commits-and-pull-requests), `commits` and `pr_number`. Omitted fields keep. Experimental.                                                                                                                                                                                    |
 | [`run.intent`](../reference/operations/run.md#runintent)               | writer | Record what a run is changing (`paths`, `symbols`, `diff`, `source`, `summary`) and answer the other active runs on the same code ([intents and overlaps](#intents-and-overlaps)). Experimental.                                                                                                                                                                                                                                                                                                                  |
-| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. A close after the client's own changes nothing and answers `already_closed` ([one close a run](#one-close-a-run)).                                                                                                                                                                                                              |
+| `run.complete`                                                         | writer | Close it: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. A close after the client's own keeps its status and credit, adds the rest and answers `already_closed` ([one close a run](#one-close-a-run)).                                                                                                                                                                                        |
 | `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, its `code` (commits and pull requests), the decisions recorded under it, its live `state`, whether it is the caller's `own`, its `intents` and whether they expired (`intents_expired`), the `questions` it asked, and on the caller's own run `visible_to` and `cwd`.                                                                                                                       |
 | [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason, checks and open questions, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id`, with the presence of other namespaces' runs in `repos` and, with `my_repos`, the caller's repositories, and with `with_intents` each run's intents ([active runs](#active-runs)). Experimental.                                                                                                |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, an active run's writes read live, or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                                                                                             |

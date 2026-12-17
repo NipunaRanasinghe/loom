@@ -417,7 +417,7 @@ async def begin_session_run(input: RunBeginInput, *, started_at: datetime) -> No
         version = _FIRST_BEGIN_VERSION_BASE - started_ns
     else:
         metadata = _parse_metadata(existing.get("metadata"))
-        metadata.pop("closed_by", None)
+        metadata.pop(CLOSED_BY, None)
         metadata.pop(RETAIN, None)
         input = input.model_copy(
             update={
@@ -862,15 +862,6 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
-    if _closed_by_client(existing):
-        # The client's own close stands: another would credit the run's memories again
-        # and write over its record.
-        return RunCompleteOutput(
-            run_id=input.run_id,
-            status=existing["status"],
-            duration_ms=int(existing.get("duration_ms") or 0),
-            already_closed=True,
-        )
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
@@ -882,6 +873,39 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     out.checks_recorded = recorded
     out.commits_recorded = linked
     return out
+
+
+def _unreported(input: RunCompleteInput, held: list[str]) -> RunCompleteInput:
+    """`input` with the memories `held` taken out of its report, each version with its key:
+    a close credits a memory once a run."""
+    if not held:
+        return input
+    seen = set(held)
+    versions = input.used_versions or [0] * len(input.memories_used)
+    pairs = [
+        (k, v) for k, v in zip(input.memories_used, versions, strict=True) if k.strip() not in seen
+    ]
+    return input.model_copy(
+        update={
+            "memories_used": [k for k, _ in pairs],
+            "used_versions": [v for _, v in pairs] if input.used_versions else [],
+        }
+    )
+
+
+def _with_held(
+    existing: RunLedgerRow, held: list[str], credit: _UsageCredit
+) -> tuple[list[str], list[int]]:
+    """The memories a close stores, with their versions: those an earlier close of the run
+    reported (`held`), then those this one credited; no versions when neither named one."""
+    if not held:
+        return credit.used_keys, credit.used_versions
+    held_versions = [int(v) for v in existing.get("used_versions") or []]
+    if not held_versions and not credit.used_versions:
+        return held + credit.used_keys, []
+    return held + credit.used_keys, (held_versions or [0] * len(held)) + (
+        credit.used_versions or [0] * len(credit.used_keys)
+    )
 
 
 def _closed_by_client(row: RunLedgerRow) -> bool:
@@ -902,15 +926,23 @@ async def _complete(
     closed_by: str = "",
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
-    `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's.
+    `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's. A close after
+    the client's own keeps that close's account of how the run ended (its status, time,
+    duration, confidence and session label) and the credit of the memories it reported:
+    it credits only the memories no close of the run reported yet, and adds its own
+    checks, retain, metadata, summary and response, as a coding plugin's session-end close
+    does after the agent's.
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
     written since stays open (`write_close_state`)."""
     now = _now()
     started = existing.get("started_at")
+    later = _closed_by_client(existing)
     duration_ms = int(input.duration_ms or 0)
-    if duration_ms <= 0 and isinstance(started, datetime):
+    if later:
+        duration_ms = int(existing.get("duration_ms") or 0)
+    elif duration_ms <= 0 and isinstance(started, datetime):
         duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
 
     outcome = (
@@ -925,8 +957,9 @@ async def _complete(
     # Before the credit: a blacklist check that fails refuses the close before any usage
     # event is written, so a retry never counts the run's usage twice.
     summary = await _close_summary(input, existing)
-    credit = await _credit_used(ch, input, existing, outcome)
-    used_keys = credit.used_keys
+    held = [str(k) for k in existing.get("memories_used") or []] if later else []
+    credit = await _credit_used(ch, _unreported(input, held), existing, outcome)
+    used_keys, used_versions = _with_held(existing, held, credit)
 
     # A procedure the agent relied on is a procedure the agent ran: the same report that
     # credits the row also lands one row in its run ledger, so procedure.evolve (and the
@@ -952,7 +985,7 @@ async def _complete(
     # contrast pass pairs on it and where it outranks anything a judge would later read
     # into the summary. Best effort; `none` says nothing and writes nothing.
     session_id = str(existing.get("session_id") or SENTINEL)
-    if outcome in ("positive", "negative") and names_session(session_id):
+    if not later and outcome in ("positive", "negative") and names_session(session_id):
         await _label_session(ch, existing, input, outcome, session_id)
 
     if scope is None:
@@ -982,17 +1015,21 @@ async def _complete(
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.
         meta["recalled_keys"] = _merge_recalled(meta.get("recalled_keys"), input.recalled_keys)
+    status = existing["status"] if later else input.status
     row = RunLedgerRow(**existing)
     row.update(
         {
-            "status": input.status,
+            "status": status,
             "started_at": started if isinstance(started, datetime) else now,
-            "completed_at": now,
+            "completed_at": existing.get("completed_at") or now if later else now,
             "duration_ms": duration_ms,
-            "final_response": input.final_response,
-            "confidence": float(input.confidence),
+            "final_response": input.final_response
+            or (str(existing.get("final_response") or "") if later else ""),
+            "confidence": float(existing.get("confidence") or 0)
+            if later
+            else float(input.confidence),
             "memories_used": used_keys,
-            "used_versions": credit.used_versions,
+            "used_versions": used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
             "summary": summary,
@@ -1004,7 +1041,7 @@ async def _complete(
 
     await asyncio.gather(
         runs_store.insert_runs(ch, [row]),
-        run_progress.write_close_state(ch, existing, input.status, idle_since=idle_since),
+        run_progress.write_close_state(ch, existing, status, idle_since=idle_since),
     )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
@@ -1013,8 +1050,9 @@ async def _complete(
     note_closer_from_request(input.org)  # this consumer closes the usage loop
     return RunCompleteOutput(
         run_id=input.run_id,
-        status=input.status,
+        status=status,
         duration_ms=duration_ms,
+        already_closed=later,
         used_applied=credit.used,
         undelivered=credit.undelivered,
         evidence_applied=credit.evidence,
@@ -1726,12 +1764,13 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     if input.status:
         where.append("status = {status:String}")
         params["status"] = input.status
+    ch = get_client()
     # The memory-activity fold is a filter, not a client-side slice, so `limit` counts
     # visible runs.
-    if input.memory_activity == "with":
-        where.append(runs_store.MEMORY_ACTIVE)
-    elif input.memory_activity == "without":
-        where.append(runs_store.HOLLOW)
+    if input.memory_activity:
+        where.append(
+            await runs_store.memory_fold(ch, input.org, input.namespace, input.memory_activity)
+        )
     # A grader pages the runs it has not graded yet. A curator pass is not one of them.
     if input.grade == "ungraded":
         where += ["grade = ''", runs_store.NOT_A_CURATOR_ROW]
@@ -1745,7 +1784,6 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     if q:
         where.append(runs_store.RUN_TEXT_MATCH)
         params["q"] = q
-    ch = get_client()
     coverage = None
     if input.served_key:
         # The runs the item's receipts name, then the list's own filters over them.

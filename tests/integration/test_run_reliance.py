@@ -1032,9 +1032,9 @@ async def test_a_rounded_version_reads_reported(control_plane_url: str) -> None:
         assert (item["state"], item["reported_version"]) == ("reported", str(rounded))
         assert str(version) in served and str(rounded) not in served
 
-        # A close sent again changes nothing. The run opened again and closed with the
-        # exact digits: keys and versions are replaced together, and the report now names
-        # a revision the run was served.
+        # A close sent again keeps the version the first close reported for the key. The
+        # run opened again and closed with the exact digits: keys and versions are replaced
+        # together, and the report now names a revision the run was served.
         exact_close = {"memories_used": ["snapshots"], "used_versions": [str(version)]}
         assert (await a.run.complete(run, **exact_close))["already_closed"] is True
         assert await _begin(a, run) == run

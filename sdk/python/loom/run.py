@@ -309,7 +309,7 @@ class AmbientRun:
                 status="failed" if failed else "completed",
                 outcome="negative" if failed else "none",
                 duration_ms=int((time.perf_counter() - self._t0) * 1000) if self._t0 else 0,
-                metadata={"closed_by": "sdk_close", "calls": self.calls},
+                metadata={"calls": self.calls},
             )
         except Exception:  # noqa: BLE001 — never masks the caller's exit
             self.completed = None
@@ -546,8 +546,9 @@ class RunClient:
         as `progress` takes them. Returns {run_id, status, duration_ms,
         already_closed, used_applied, evidence_applied, undelivered,
         memories_written, recalled, observations, reflection_key,
-        checks_recorded, commits_recorded}; `already_closed` means the run
-        was closed by your earlier close and this one changed nothing."""
+        checks_recorded, commits_recorded}; `already_closed` means your
+        earlier close stands: this one credited only the memories it did not
+        report."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

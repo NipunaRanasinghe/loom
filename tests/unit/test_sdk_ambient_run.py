@@ -97,8 +97,7 @@ async def test_first_memory_call_begins_the_run_writes_stamped_reads_labelled(ag
     done = rec.by_path("/v1/run.complete")
     assert len(done) == 1
     assert done[0][1]["run_id"] == "amb-1" and done[0][1]["status"] == "completed"
-    assert done[0][1]["outcome"] == "none" and done[0][1]["metadata"]["closed_by"] == "sdk_close"
-    assert done[0][1]["metadata"]["calls"] == 3
+    assert done[0][1]["outcome"] == "none" and done[0][1]["metadata"] == {"calls": 3}
     assert agent.ambient_run is not None and agent.ambient_run.completed is not None
 
 

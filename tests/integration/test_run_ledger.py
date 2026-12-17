@@ -94,7 +94,8 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         listed = await a.run.list(status="completed")
         assert [r["run_id"] for r in listed["runs"]] == [run_id]
 
-        # A second close credits nothing and leaves the record as the first close wrote it.
+        # A second close credits no memory the first reported and keeps how it said the run
+        # ended: the record stays as the first close wrote it.
         again = await a.run.complete(
             run_id, status="failed", memories_used=["ci:flaky-runner"], final_response=""
         )
@@ -160,6 +161,49 @@ async def test_an_active_runs_writes_count_before_its_close(control_plane_url: s
         assert listed["total"] == 1
         hollow = await a.run.list(memory_activity="without")
         assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
+
+        # With no active run left, the fold reads the column each close stored.
+        await a.run.complete(run_id)
+        await a.run.complete(quiet)
+        listed = await a.run.list(memory_activity="with")
+        assert [r["run_id"] for r in listed["runs"]] == [run_id] and listed["total"] == 1
+        hollow = await a.run.list(memory_activity="without")
+        assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_after_the_agents_adds_what_the_session_end_sends(
+    control_plane_url: str,
+) -> None:
+    """A coding plugin closes its session's run at the session's end, after the agent's own
+    close: the agent's status and credit stand, a memory it did not report is credited, and
+    the session's response and off-the-record mark are recorded."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("ci:flaky-runner", {"v": "pin the image"}, memory_type="semantic")
+        await a.memory.set("ci:cache", {"v": "keyed by lockfile"}, memory_type="semantic")
+        run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
+        first = await a.run.complete(run_id, memories_used=["ci:flaky-runner"], confidence=0.8)
+        assert (first["already_closed"], first["used_applied"]) == (False, 1)
+        closed = (await a.run.get(run_id))["run"]
+
+        end = await a.run.complete(
+            run_id,
+            outcome="none",
+            final_response="Pinned the runner image.",
+            memories_used=["ci:flaky-runner", "ci:cache"],
+            recalled_keys=["ci:flaky-runner"],
+            metadata={"off_record": True, "off_record_spans": 1},
+        )
+        assert (end["already_closed"], end["used_applied"], end["status"]) == (True, 1, "completed")
+        run = (await a.run.get(run_id))["run"]
+        keep = ("status", "completed_at", "duration_ms", "confidence")
+        assert [run[k] for k in keep] == [closed[k] for k in keep] and run["status"] == "completed"
+        assert run["memories_used"] == ["ci:flaky-runner", "ci:cache"]
+        assert run["final_response"] == "Pinned the runner image."
+        assert run["metadata"]["off_record"] is True
 
 
 @pytest.mark.asyncio

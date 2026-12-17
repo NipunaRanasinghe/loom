@@ -136,7 +136,7 @@ async def test_proposal_lifecycle_on_graded_runs(control_plane_url: str, mint_te
         assert (p1["graded_passes"], p1["graded_fails"], p1["ready"]) == (2, 0, "accept")
         assert listing["policy"]["mode"] == "manual"
 
-        # a run.complete sent again changes nothing, the grade included
+        # a run.complete sent again credits nothing and keeps the grade
         resent = await _call(
             c,
             "run.complete",

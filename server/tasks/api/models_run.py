@@ -561,9 +561,9 @@ class RunCompleteOutput(BaseModel):
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int
-    # True when the run's client had closed it already: this call credited and changed
-    # nothing, and `status` and `duration_ms` are the stored close's. A run the server
-    # closed (`metadata.closed_by`) takes one close from its client.
+    # True when the run's client had closed it already: `status` and `duration_ms` are
+    # that close's, which stand, and this call credited only the memories no close of the
+    # run had reported. A run the server closed (`metadata.closed_by`) is not one.
     already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0
@@ -576,8 +576,7 @@ class RunCompleteOutput(BaseModel):
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
     # distinct memory_keys memory.search returned under this run_id — needs
-    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off or the run was already
-    # closed.
+    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0

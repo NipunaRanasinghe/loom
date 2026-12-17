@@ -442,20 +442,39 @@ OFF_RECORD = "JSONExtractBool(metadata, 'off_record')"
 # A `loom.memory` row a run wrote, as `memories_written` counts one: neither an episodic
 # observation nor the run's reflection, which are no fact the run produced, and live.
 _WRITTEN = "memory_type NOT IN ('episodic', 'reflection') AND tombstoned_at IS NULL"
+# The namespace's active runs.
+_ACTIVE = (
+    "SELECT run_id FROM loom.agent_runs FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'active'"
+)
 # An active run that wrote a memory. The stored `memories_written` is written at the
-# close, so an active run's writes are read from `loom.memory`, as run.get reads them.
+# close, so an active run's writes are read from `loom.memory`, as run.get reads them,
+# for the namespace's active runs alone.
 _WRITING = (
     "(status = 'active' AND run_id IN (SELECT run_id FROM loom.memory FINAL"
-    f" WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_WRITTEN}))"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    f" AND run_id IN ({_ACTIVE}) AND {_WRITTEN}))"
 )
 # run.list's memory-activity fold: the runs that relied on or wrote a memory or went off
-# the record (`with`), and the rest (`without`).
+# the record (`with`), and the rest (`without`). `memory_fold` picks the pair.
 MEMORY_ACTIVE = (
     f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {_WRITING} OR {OFF_RECORD})"
 )
 HOLLOW = (
     f"(empty(memories_used) AND empty(memories_written) AND NOT {_WRITING} AND NOT {OFF_RECORD})"
 )
+# The fold of a namespace that holds no active run: it reads no `loom.memory` row.
+_MEMORY_ACTIVE_CLOSED = f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
+_HOLLOW_CLOSED = f"(empty(memories_used) AND empty(memories_written) AND NOT {OFF_RECORD})"
+
+
+async def memory_fold(ch: Any, org: str, ns: str, activity: str) -> str:
+    """run.list's memory-activity fold for `activity` (`with` or `without`). An active
+    run's writes are read from `loom.memory` only while the namespace holds an active run."""
+    active = await ch.query_one(f"{_ACTIVE} LIMIT 1", {"org": org, "ns": ns})
+    if activity == "with":
+        return MEMORY_ACTIVE if active else _MEMORY_ACTIVE_CLOSED
+    return HOLLOW if active else _HOLLOW_CLOSED
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -1210,6 +1229,7 @@ __all__ = [
     "last_request_at",
     "list_runs",
     "live_memories_by_key",
+    "memory_fold",
     "observation_count",
     "receipted_items",
     "receipted_passages",
