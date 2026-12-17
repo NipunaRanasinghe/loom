@@ -368,23 +368,16 @@ def test_the_clickhouse_retire_step_deletes_the_controls_and_rules_under_postgre
     monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG
 ) -> None:
     """A ClickHouse restore's replay runs `knowledge_sources.retire` alone, so its Postgres
-    leg deletes every table the census lists under it, the exclusion rules too."""
+    leg deletes every table the census lists under it but the registry, which it retires
+    with an insert."""
     ch = RecordingCH(strict=False)
     monkeypatch.setattr(ch_client, "get_client", lambda: ch)
 
     asyncio.run(saga_steps._step_retire_knowledge_sources_by_ns(ORG, NS))
 
-    deleted = {
-        table
-        for table in census.STEP_ONLY_TABLES["knowledge_sources.retire"]
-        if ch.statements(f"DELETE FROM {table} ")
-    }
-    assert deleted == {
-        "loom.knowledge_source_controls",
-        "loom.knowledge_source_changes",
-        "loom.knowledge_source_kept_items",
-        "loom.knowledge_source_rules",
-    }
+    listed = set(census.STEP_ONLY_TABLES["knowledge_sources.retire"])
+    deleted = {table for table in listed if ch.statements(f"DELETE FROM {table} ")}
+    assert deleted == listed - {"loom.knowledge_sources"}
     assert fake_pg.calls == []
 
 
