@@ -7980,7 +7980,7 @@ class UserSummary(TypedDict, total=False):
     contact_email: Required[str]
     grants: Required[list["UserNamespaceGrant"]]
     is_platform_admin: Required[bool]
-    is_org_admin: NotRequired[bool]
+    is_org_admin: NotRequired[Optional[bool]]
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
 

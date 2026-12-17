@@ -42,8 +42,9 @@ class UserSummary(BaseModel):
     is_platform_admin: bool
     # Holds a live org admin row of this org: an owner claim it redeemed, or an org admin or
     # platform admin made it one. A member of the org sign-in connection's admin group is an
-    # org admin at its sign-in and is not marked.
-    is_org_admin: bool = False
+    # org admin at its sign-in and is not marked. None where the deployment keeps no org
+    # admin rows (Postgres with no router), where none can be made.
+    is_org_admin: bool | None = False
     last_active: datetime | None = None
     # Distinguishes human signups from token-only / SSO-bridged identities.
     has_password_auth: bool = False

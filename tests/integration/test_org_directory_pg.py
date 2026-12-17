@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1042,6 +1043,45 @@ async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> N
     assert row["subject"] == "ann" and row["revoked_at"] == revoked_at  # kept, revoked
     await org_admins.grant("acme", "ann")
     assert await org_admins.is_admin("acme", "ann")
+
+
+async def test_two_org_admins_removing_each_other_leave_the_org_one(first_cell: Any) -> None:
+    """Ann removes Bob while Bob removes Ann, each keeping one (`org.admin.remove`): both
+    wait on the org's admin rows, one removal commits, and the other, reading the rows
+    again under the lock, refuses as the last org admin's."""
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+    for subject in ("ann", "bob"):
+        await org_admins.grant("acme", subject)
+    # Two pooled connections open before the lock is taken.
+    await asyncio.gather(*(pg.fetchval("SELECT pg_sleep(0.2)") for _ in range(2)))
+    holder = await _connect(settings.pg_dsn)
+    try:
+        tx = holder.transaction()
+        await tx.start()
+        await holder.execute("SELECT 1 FROM loom.org_admins WHERE org = 'acme' FOR UPDATE")
+        removals = [
+            asyncio.create_task(org_admins.revoke("acme", subject, keep_one=True))
+            for subject in ("bob", "ann")
+        ]
+        for _ in range(200):
+            waiting = await holder.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND query LIKE '%org_admins%FOR UPDATE%' AND pid <> pg_backend_pid()"
+            )
+            if waiting >= 2:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the two removals never waited on the admin rows together")
+        await tx.commit()
+        results = await asyncio.gather(*removals, return_exceptions=True)
+    finally:
+        await holder.close()
+    refused = [r for r in results if isinstance(r, PreconditionFailedError)]
+    assert len(refused) == 1, results
+    assert refused[0].extra["reason"] == "last_org_admin"
+    assert sum(isinstance(r, datetime) for r in results) == 1, results
+    assert len(await org_admins.admins("acme")) == 1
 
 
 async def test_a_role_read_after_a_postgres_removal_mints_a_writer_and_takes_no_lease(

@@ -26,5 +26,6 @@ class OrgAdminChangeOutput(BaseModel):
     subject: str = Field(description="The account.")
     is_org_admin: bool = Field(
         description="Whether the account is an org admin of the org now. It carries the role "
-        "from its next sign-in; a removal ends its tokens that carry it at once."
+        "from its next sign-in; a removal ends its tokens that carry it, on every server "
+        "process within the revocation refresh (LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS)."
     )

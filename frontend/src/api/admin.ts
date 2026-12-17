@@ -576,8 +576,9 @@ export interface AdminUserRow {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
-  /** An org admin of the org by its row; absent from a server a release behind. */
-  is_org_admin?: boolean;
+  /** An org admin of the org by its row; null where the deployment keeps no org admins,
+   *  absent from a server a release behind. */
+  is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
 }

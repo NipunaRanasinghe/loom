@@ -906,9 +906,9 @@ def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
 
 def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
     """Refuse a token carrying org_admin in `org` that was issued to any of its holders
-    (`_holders`) before org.update removed that subject's org admin role in `org`
-    (`revocation.org_admin_key`). The same subject name in another org is another account,
-    untouched."""
+    (`_holders`) before `org.admin.remove` or `org.update` removed that subject's org admin
+    role in `org` (`revocation.org_admin_key`). The same subject name in another org is
+    another account, untouched."""
     from server.auth.revocation import is_revoked, org_admin_key
 
     held = _holders(decoded)

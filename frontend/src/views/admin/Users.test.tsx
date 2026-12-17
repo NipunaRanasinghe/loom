@@ -685,7 +685,7 @@ describe("Users, org admins", () => {
   });
 
   // The server lets an org admin change only its own org's org admins.
-  it("offers no change to an org admin of another org, nor where the server does not say", async () => {
+  it("offers no change to an org admin of another org, nor where the server does not say or keeps none", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
     });
@@ -697,7 +697,7 @@ describe("Users, org admins", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] },
     });
-    adminListUsers.mockResolvedValue(result([user(1)]));
+    adminListUsers.mockResolvedValue(result([user(1), { ...user(2), is_org_admin: null }]));
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();

@@ -269,7 +269,8 @@ async def roles_at_issue(
 
 async def _holds_org_admin(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    docs/architecture/cells.md "Owner claims", or an org admin or platform admin made it
+    one), read as of every removal that returned.
     A failed read raises."""
     from server.core import org_admins
 

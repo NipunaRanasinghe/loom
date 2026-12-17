@@ -448,7 +448,7 @@ async function changeAdmin(org: string, u: AdminUserRow): Promise<boolean> {
         }
       : {
           title: `Remove ${u.subject} as org admin?`,
-          message: `Their sessions that carry the role end now, and their next sign-in carries only their own grants. The last org admin of ${org} can't be removed here.`,
+          message: `Their sessions that carry the role stop working at once on the server that takes the change, and on the others at their next revocation check (30 seconds unless an operator changed it). Their next sign-in carries only their own grants. The last org admin of ${org} can't be removed here.`,
           confirmLabel: "Remove org admin",
           danger: true,
         },
@@ -463,10 +463,11 @@ async function changeAdmin(org: string, u: AdminUserRow): Promise<boolean> {
   }
 }
 
-/** The row's Make org admin or Remove org admin; none from a server that does not say. */
+/** The row's Make org admin or Remove org admin; none from a server that does not say, or
+ *  that keeps no org admins. */
 function OrgAdminAction({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
-  if (user.is_org_admin === undefined) return null;
+  if (user.is_org_admin == null) return null;
   const label = user.is_org_admin ? "Remove org admin" : "Make org admin";
   return (
     <BusyButton

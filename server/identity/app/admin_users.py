@@ -198,7 +198,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
             for r in contact_rows
         }
 
-    org_admin_subjects = await org_admins.admins(input.org) if subjects else set()
+    kept = org_admins.kept()
+    org_admin_subjects = await org_admins.admins(input.org) if subjects and kept else set()
     users: list[UserSummary] = []
     for subj in sorted(by_subject.keys()):
         grants = by_subject[subj]
@@ -226,7 +227,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                     for g in sorted(grants.values(), key=lambda x: x["namespace"])
                 ],
                 is_platform_admin=is_admin,
-                is_org_admin=subj in org_admin_subjects,
+                is_org_admin=subj in org_admin_subjects if kept else None,
                 last_active=last_active_map.get(subj),
                 has_password_auth=bool(info.get("has_pw")),
             )

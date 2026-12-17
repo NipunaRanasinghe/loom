@@ -1,7 +1,8 @@
 """Owner claims and org admins (docs/architecture/cells.md, "Owner claims"). On a cell: the
 claim columns of an org's Postgres `loom.orgs` row, which the org_directory_sync worker
-copies from the router's org directory, and Postgres `loom.org_admins`, the subjects a
-redeemed claim made org admins. With no router under the ClickHouse authority (`local`):
+copies from the router's org directory, and Postgres `loom.org_admins`, the subjects that
+are org admins: by a redeemed claim, or made by an org admin or a platform admin
+(`server.identity.app.org_admin_changes`). With no router under the ClickHouse authority (`local`):
 ClickHouse's `loom.org_directory` (`server.auth.local_orgs`) and `loom.org_admins`, each row
 written at its next version under the org's lease (`lease_name`). Sign-in reads one org admin
 row per token (`is_admin`).
@@ -50,8 +51,8 @@ _LIVE = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_admins "
     "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL)"
 )
-# Locks the org's live admin rows, so two removals that would each leave the other the
-# last one run one after the other.
+# The org's live admin rows. A removal that keeps one reads them FOR UPDATE, so two
+# removals that would each leave the other the last one run one after the other.
 _ADMINS = "SELECT subject FROM loom.org_admins WHERE org = $1 AND revoked_at IS NULL"
 # Every column of ClickHouse's loom.org_admins: each write inserts the whole row.
 CH_COLUMNS = ("org", "subject", "granted_at", "revoked_at", "version")

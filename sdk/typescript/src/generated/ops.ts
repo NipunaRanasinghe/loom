@@ -16,7 +16,7 @@ export interface UserSummary {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
-  is_org_admin?: boolean;
+  is_org_admin?: boolean | null;
   last_active?: string | null;
   has_password_auth?: boolean;
 }
@@ -17030,7 +17030,7 @@ export interface OrgAdminChangeOutput {
   org: string;
   /** The account. */
   subject: string;
-  /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it at once. */
+  /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
   is_org_admin: boolean;
 }
 

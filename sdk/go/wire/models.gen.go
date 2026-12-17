@@ -22744,7 +22744,7 @@ type UserSummary struct {
 	ContactEmail    string               `json:"contact_email"`
 	Grants          []UserNamespaceGrant `json:"grants"`
 	IsPlatformAdmin bool                 `json:"is_platform_admin"`
-	IsOrgAdmin      *bool                `json:"is_org_admin,omitempty"`
+	IsOrgAdmin      Optional[bool]       `json:"is_org_admin,omitempty"`
 	LastActive      Optional[string]     `json:"last_active,omitempty"`
 	HasPasswordAuth *bool                `json:"has_password_auth,omitempty"`
 }

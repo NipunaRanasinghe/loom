@@ -10372,7 +10372,7 @@ pub struct UserSummary {
     pub grants: Vec<UserNamespaceGrant>,
     pub is_platform_admin: bool,
     #[serde(default = "default_user_summary_is_org_admin")]
-    pub is_org_admin: bool,
+    pub is_org_admin: Option<bool>,
     #[serde(default = "default_user_summary_last_active")]
     pub last_active: Option<String>,
     #[serde(default = "default_user_summary_has_password_auth")]
@@ -102040,7 +102040,7 @@ fn default_user_namespace_grant_granted_at() -> Option<String> {
 fn default_user_namespace_grant_pending_role() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_user_summary_is_org_admin() -> bool {
+fn default_user_summary_is_org_admin() -> Option<bool> {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_user_summary_last_active() -> Option<String> {

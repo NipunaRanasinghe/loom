@@ -92,3 +92,25 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
         set_current_auth(None)
     assert [(u.subject, u.is_org_admin) for u in out.users] == [("ann", False), ("bob", True)]
     admins.assert_awaited_once_with("o")
+
+    # A Postgres deployment with no router keeps no org admins: none is said either way.
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "cell", "")
+    set_current_auth(
+        AuthInfo(
+            subject="a",
+            org="o",
+            namespaces=("*",),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
+        )
+    )
+    try:
+        out = await h.handle_admin_users(AdminUsersInput(org="o", include_service_accounts=True))
+    finally:
+        set_current_auth(None)
+    assert [(u.subject, u.is_org_admin) for u in out.users] == [("ann", None), ("bob", None)]
+    admins.assert_awaited_once()

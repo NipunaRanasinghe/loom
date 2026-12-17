@@ -2230,10 +2230,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the cell's org directory sync worker writes it. Move class: fenced."
     ),
     "loom.org_admins": (
-        "auth plane: the account subjects a redeemed owner claim made org admins of an org, "
-        "and when each was granted or revoked; no memory content. A revoked row is kept, as "
-        "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
-        "revokes one. Move class: fenced."
+        "auth plane: the account subjects that are org admins of an org (by a redeemed owner "
+        "claim, org.admin.add or org.update add_org_admin), and when each was granted or "
+        "revoked; no memory content. A revoked row is kept, as a revoked grant is, and no "
+        "erasure deletes a row: org.admin.remove or org.update remove_org_admin revokes one. "
+        "Move class: fenced."
     ),
     "loom.org_oidc_connections": (
         "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "

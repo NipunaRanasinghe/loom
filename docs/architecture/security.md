@@ -262,8 +262,10 @@ Each op declares `required_role`.
 
 - Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
   `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
-- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom assigns
-  it at sign-in to a subject whose `loom.org_admins` row is live, on a cell and with no
+- A flat `roles` claim may name any role, so a gateway can sign `org_admin`, and its token
+  then reaches what an org admin's does
+  ([what an org admin reaches](#what-an-org-admin-reaches)) though no `loom.org_admins` row
+  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is live, on a cell and with no
   router alike: the row is written when the subject redeems its org's owner claim
   ([owner claims](cells.md#owner-claims)) or when an org admin or platform admin makes it
   one ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's `org_admin` tokens of
@@ -464,13 +466,17 @@ An org admin administers its own org: every standard namespace of it, at each ro
 conditions platform reach takes: the namespace's org is the token's own (a `*` org reaches
 none), the token holds `org_admin`, and its principal uses it itself
 (`AuthorizationClaims.principal_own`: no `ns_roles`, no subject acted for, no `creator` or
-`parents`, and no third-party client's session). On any other token an `org_admin` keeps
-the org-level ops it gates and admits on no namespace past the token's claim and grants,
-so an org admin cannot hand its reach to a client or an agent. The reach never covers:
+`parents`, and no third-party client's session). On any other token an `org_admin` admits
+on no namespace past the token's claim and grants, and changes neither who is or becomes
+an org admin nor how the org's people sign in (below), so an org admin cannot hand its
+reach to a client or an agent, nor reach it again through one. Such a token keeps the
+role for the org's other org-level ops (its accounts, audit, cost, settings and policies).
+The reach never covers:
 
 - a restricted namespace: the restricted gate runs first and asks for a token that names
-  the namespace and a direct grant, so the refusal reads as for a missing namespace, in the
-  words a writer gets;
+  the namespace and a direct grant, and its refusal uses the words a writer gets, never
+  saying the namespace is restricted (a registration already tells that the name is in
+  use);
 - a repository, which its maintainers administer, as with platform reach;
 - a collection, which `sharing.check` decides;
 - another org's namespace.
@@ -485,14 +491,30 @@ the org, yet administered only the namespaces its claim named, so the dashboard 
 namespace admin controls the server refused. An org's admin now administers the org's
 namespaces, and a restricted namespace is where an org keeps data from its own admins.
 
+**Who may change who administers an org** (`org_admin.own_authority` in
+`server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
+or how the org's people sign in, admits only a platform admin or an org admin of the org on
+a token its principal uses itself, as the reach does: `org.admin.add` and
+`org.admin.remove`, `org.sso.set` and `org.sso.delete` (the sign-in connection, whose
+`admin_group` makes org admins), `org.issuers.set` and `org.issuers.delete`, and
+`org.domain.add`, `org.domain.verify` and `org.domain.remove` (which emails sign in to the
+org). Otherwise a token that keeps `org_admin` without the reach, such as a third-party
+client's session, could repoint the connection and sign in through it again as a
+first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
+keep the op's role.
+
 **Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
 admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
-in its own org with `org.admin.add` and `org.admin.remove`, under the same reach conditions;
-both run on the org's own cell (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
+in its own org with `org.admin.add` and `org.admin.remove`; both run on the org's own cell
+(else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
 next sign-in. A removal ends the tokens carrying `org_admin` in the org that were issued to
-the subject before it (`revocation.org_admin_key`, audited as a revocation). `org.admin.remove`
+the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
+process that served it, and on the others at their next revocation refresh
+(`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
+their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they refuse
+every token. `org.admin.remove`
 refuses the org's last org admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`,
 checked with the org's rows locked on Postgres and under the org's lease in ClickHouse, so two
 org admins removing each other cannot leave none; a platform admin's `remove_org_admin` can.

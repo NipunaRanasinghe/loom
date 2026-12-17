@@ -220,16 +220,20 @@ An account becomes an org admin, from its next sign-in, when:
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
 
 The account must already exist in the org. Removing one (**Remove org admin**,
-`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends at once
-its tokens that carry the role, and its next sign-in carries only its own grants.
+`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends its
+tokens that carry the role: at once on the server process that made the change, and on the
+others at their next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by
+default). Its next sign-in carries only its own grants.
 `org.admin.remove` refuses the org's last org admin (409 `PRECONDITION_FAILED`,
 `reason: "last_org_admin"`); a platform admin's `remove_org_admin` does not. Each change is
 audited.
 
 The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
-subject, and a third-party MCP client's OAuth session keep their claim and grants and
-nothing more. The account menu names the role a token carries, **Org admin** or
+subject, and a third-party MCP client's OAuth session keep their claim and grants on
+namespaces, and cannot change the org's org admins, its sign-in connection, its token
+issuers or its email domains; they keep the role for the org's other org-wide views and
+settings. The account menu names the role a token carries, **Org admin** or
 **Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access

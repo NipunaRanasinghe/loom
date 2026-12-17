@@ -8301,12 +8301,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
-    # One router call: a create, an update or a delete is one directory transaction under
-    # the name lock, a get or a list one read.
     # add: an account read, then under the org's lease a row read and insert; remove: the
     # same reads and insert, then the token cutoff's write.
     "org.admin.add": 300,
     "org.admin.remove": 400,
+    # One router call: a create, an update or a delete is one directory transaction under
+    # the name lock, a get or a list one read.
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,

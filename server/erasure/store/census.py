@@ -1181,10 +1181,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no memory content, kept after the org is deleted."
     ),
     "loom.org_admins": (
-        "auth plane, with no router: the account subjects a redeemed owner claim made org "
-        "admins of an org, and when each was granted or revoked; no memory content. A revoked "
-        "row is kept, as a revoked grant is, and no erasure deletes a row: org.update "
-        "remove_org_admin revokes one."
+        "auth plane, with no router: the account subjects that are org admins of an org (by a "
+        "redeemed owner claim, org.admin.add or org.update add_org_admin), and when each was "
+        "granted or revoked; no memory content. A revoked row is kept, as a revoked grant is, "
+        "and no erasure deletes a row: org.admin.remove or org.update remove_org_admin "
+        "revokes one."
     ),
     "loom.retention_restamps": (
         "the retention ledger: org, namespace and table names with the times of the "

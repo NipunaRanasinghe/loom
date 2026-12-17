@@ -1937,8 +1937,9 @@ created before owner claims: a platform admin issues one with
   (`login.roles_at_issue`). With no router the read sees every removal that returned on
   another replica. A failed read gives a sign-in `writer`, but fails a code exchange, device
   poll or refresh, whose refresh grant would keep the demotion: the client retries. A
-  password sign-in's token never refreshes, so `org.update(remove_org_admin=<subject>)`
-  revokes the row on the org's cell and writes a cutoff on the org and the subject
+  password sign-in's token never refreshes, so a removal
+  (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
+  the row on the org's cell and writes a cutoff on the org and the subject
   (`revocation.org_admin_key`), taken from the clock once the revoke returned. A sign-in
   whose read missed the removal was therefore issued before the cutoff, and its token ends
   with it. A revoke that raises may still have landed, so the cutoff is written then too and
@@ -2127,9 +2128,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
   `org.list` lists the rows.
-- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
-  row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
-  as on a cell. Each write reads the row and writes its next version under the org's lease,
+- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
+  `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
+  `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
+  cell. Each write reads the row and writes its next version under the org's lease,
   the directory's, so the later write wins whatever the clocks say. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its

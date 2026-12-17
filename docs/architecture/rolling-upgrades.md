@@ -8264,7 +8264,14 @@ those tables in ClickHouse as before.
      `grants.pending_for_me` lists the caller the requests on every namespace with no
      admin on N, and on N-1 only those its claim covers. A retry that lands on N is
      admitted. Restricted namespaces, repositories, collections and other orgs answer the
-     same on both. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     same on both. The widening needs no opt-in and no new token: every token that carries
+     `org_admin` and qualifies gains it at the upgrade, a token a trusted gateway or issuer
+     signed with `org_admin` included, though no `loom.org_admins` row names its subject.
+     The other way, N refuses `org.sso.set`, `org.sso.delete`, `org.issuers.set`,
+     `org.issuers.delete`, `org.domain.add`, `org.domain.verify` and `org.domain.remove` to
+     a token holding `org_admin` that its principal does not use itself (a scoped,
+     delegated or impersonated token, or a third-party client's session), which N-1
+     admits; a retry that lands on N-1 is admitted there. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
      `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
      names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
      change, and lists no `is_org_admin`, so the dashboard offers no org admin change on an
