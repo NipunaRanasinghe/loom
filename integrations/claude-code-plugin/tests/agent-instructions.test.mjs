@@ -822,6 +822,28 @@ test("a CLAUDE.md that is a link to a file of the block alone is the person's la
   }
 });
 
+test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, is the person's layout too", (t) => {
+  const opts = { client: "claude-code" };
+  const unchanged = (root, file, label) => {
+    assert.equal(instructionStatus(root, "claude-code").state, "current", label);
+    assert.deepEqual(applyInstructions(root, opts), [{ file, action: "unchanged" }], label);
+    assert.deepEqual(apply(root, opts), { file, action: "unchanged" }, label);
+    assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`, label);
+  };
+  // A .claude folder that links to a folder outside the checkout, whose CLAUDE.md holds only the block.
+  const root = plant({ "AGENTS.md": RULES });
+  const shared = scratch();
+  fs.writeFileSync(path.join(shared, "CLAUDE.md"), `${BLOCK}\n`);
+  fs.symlinkSync(shared, path.join(root, ".claude"), "junction");
+  unchanged(root, path.join(root, ".claude", "CLAUDE.md"), "linked .claude folder");
+  // An AGENTS.md that links to the CLAUDE.md, beside a .claude/AGENTS.md with rules: no run empties the one file,
+  // and the next does not write it back.
+  const other = plant({ "CLAUDE.md": `${BLOCK}\n`, ".claude/AGENTS.md": RULES });
+  if (!linkFile("CLAUDE.md", path.join(other, "AGENTS.md"))) return t.skip("the system refuses a file symlink");
+  unchanged(other, path.join(other, "CLAUDE.md"), "AGENTS.md linked to CLAUDE.md");
+  assert.deepEqual(apply(other, opts), { file: path.join(other, "CLAUDE.md"), action: "unchanged" });
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));

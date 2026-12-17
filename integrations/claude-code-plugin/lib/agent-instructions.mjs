@@ -152,24 +152,23 @@ export function blockState(text) {
  *  a CLAUDE.md that links to it reads. */
 function viewOf() {
   const changes = new Map();
+  /** The text the run staged for `file`, undefined where it staged none. */
+  const staged = (file) => changes.get(linksResolved(file))?.text;
   return {
     changes,
-    /** The text the run staged for `file`, undefined where it staged none. */
-    staged: (file) => changes.get(linksResolved(file))?.text,
+    staged,
     stage: (file, text) => changes.set(linksResolved(file), { file, text }),
     /** The file's text, "" where it cannot be read. */
-    read(file) {
-      const staged = this.staged(file);
-      if (staged !== undefined) return staged;
+    read: (file) => {
+      const text = staged(file);
+      if (text !== undefined) return text;
       try {
         return readFileSync(file, "utf8");
       } catch {
         return "";
       }
     },
-    exists(file) {
-      return this.staged(file) !== undefined || existsSync(file);
-    },
+    exists: (file) => staged(file) !== undefined || existsSync(file),
   };
 }
 
@@ -336,22 +335,28 @@ export function instructionFile(root, client, view = DISK) {
  *  AGENTS.md with text of the repository's own, "" where there is none.
  *  Only setup writes such a file, and with it Claude Code reads the block in
  *  place of the repository's instructions. Setup writes no symbolic link: a
- *  CLAUDE.md that is one is the person's layout, and emptying it would empty
- *  the file it links to, an AGENTS.md or one outside the repository. */
+ *  CLAUDE.md reached through one (the file or its `.claude` folder), or one
+ *  an AGENTS.md links to, is the person's layout, and emptying it would empty
+ *  a file the layout shares, an AGENTS.md or one outside the repository. */
 function blockOnlyClaude(root, client, view = DISK) {
   const present = claudeFiles(root).filter((f) => hasText(f, view));
   if (client === "codex" || present.length !== 1 || !agentsFiles(root, view).some((f) => ownText(f, view))) return "";
   const [claude] = present;
-  return holdsBlock(claude, view) && !ownText(claude, view) && !isLink(claude) ? claude : "";
+  if (!holdsBlock(claude, view) || ownText(claude, view) || throughLink(root, claude)) return "";
+  const real = linksResolved(claude);
+  return agentsFiles(root, view).some((f) => linksResolved(f) === real) ? "" : claude;
 }
 
-/** Whether `file` is a symbolic link; false where it is missing. */
-function isLink(file) {
-  try {
-    return lstatSync(file).isSymbolicLink();
-  } catch {
-    return false;
+/** Whether a part of `file` below `root` is a symbolic link. */
+function throughLink(root, file) {
+  for (let at = file; at !== root && at !== dirname(at); at = dirname(at)) {
+    try {
+      if (lstatSync(at).isSymbolicLink()) return true;
+    } catch {
+      // A missing part is no link.
+    }
   }
+  return false;
 }
 
 /** {importer, because, spelled}: the CLAUDE.md that has to import the

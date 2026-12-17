@@ -691,8 +691,8 @@ is not read and name the file that keeps it unread, and `/clickhouse-loom:loom-s
 `--remove --write` takes the block out and leaves the import line. A block in an `AGENTS.md` that
 a later `CLAUDE.md` with text
 does not import is the one Codex reads: setup under Claude Code puts its own in that
-`CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
-`$loom-setup --remove`.
+`CLAUDE.md`, and `--remove --write` there leaves the `AGENTS.md` one to the Codex plugin's
+`$loom-setup --remove --write`.
 
 Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
 default a checkout whose own repository no lookup has found in an index), and where the
@@ -786,7 +786,7 @@ occurred.
 
 Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at
 its default in a checkout whose own repository is indexed, or `on`) setup adds no
-block, and removes the one it finds as `--remove` does. Where that leaves a `CLAUDE.md`
+block, and shows the one it finds to remove, as `--remove` does; `--write` removes it. Where that leaves a `CLAUDE.md`
 without text, Claude Code reads the `AGENTS.md` beside it, so a block in that file goes
 in the same run. A line that imports `AGENTS.md` stays: it may be your own. Neither setting covers an index that is
 still being built or that stopped on an error: searches of it are incomplete, so a
