@@ -139,7 +139,9 @@ def test_every_read_and_write_is_a_postgres_statement(fake_pg: FakePG) -> None:
     statement on the three tables, but the legs that count or reseal the frozen rows."""
     fake_pg.on("RETURNING 1", 1)
     for label, call in ch_path.CALLS.items():
-        ch = RecordingCH(strict=False).on("count() AS n", [{"n": 0}])
+        # The export's left-behind counts are sorted by kind and scope.
+        counted = {"kind": "documents", "org": ORG, "namespace": NS, "n": 0}
+        ch = RecordingCH(strict=False).on("count() AS n", [counted])
         before = len(fake_pg.calls)
         asyncio.run(call(ch))
         assert len(fake_pg.calls) > before or label in NO_POSTGRES_READ, label
@@ -410,7 +412,7 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
         ("loom.knowledge_mirrors", "written_at", " AND NOT deleted"),
     ):
         where = f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3{changed})"
-        assert f"FROM {table} {where}" in count
+        assert f"FROM {table} t {where}" in count
 
 
 def test_the_in_use_check_reads_the_three_tables_in_postgres(fake_pg: FakePG) -> None:

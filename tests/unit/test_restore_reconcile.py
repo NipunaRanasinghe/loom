@@ -86,6 +86,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # worker row.
     from server.knowledge.app import connected_restore, crawl_restore, worker_restore
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+    from server.knowledge.store import pg_sources
 
     async def no_private_sources(*a: Any, **k: Any) -> None:
         pass
@@ -97,6 +98,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
+    monkeypatch.setattr(pg_sources, "worker_restore_inventory", no_rows)
     # Nor any document source sync row or registry row to copy, or source changed past
     # the point.
     monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
@@ -1267,11 +1269,8 @@ def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
     """`loom reconcile --json` after a ClickHouse restore, on the stub steps."""
     from server.cli import hygiene
     from server.core import pg
-    from server.knowledge.store import sources as source_store
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    # Under the Postgres authority the worker check reads the registry there: none.
-    monkeypatch.setattr(source_store, "worker_restore_inventory", AsyncMock(return_value=[]))
     monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
