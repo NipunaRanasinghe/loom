@@ -894,6 +894,11 @@ test("a CLAUDE.md that is a link to a file of the block alone is the person's la
       `${claude} holds only the Loom instruction block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`,
       target,
     );
+    assert.equal(
+      setupNotice(root, { client: "claude-code", tmp: scratch() }),
+      `Loom: ${missingBlockMessage(status)}. Tell the user once.`,
+      target,
+    );
     assert.deepEqual(applyInstructions(root, opts), [{ file: claude, action: "unchanged", shadows }], target);
     assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", shadows }, target);
     assert.equal(fs.readFileSync(path.join(root, target), "utf8"), `${BLOCK}\n`, target);

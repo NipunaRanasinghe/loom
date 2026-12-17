@@ -638,14 +638,15 @@ every session. Where prompts get no pointers and a `CLAUDE.md` holds only the bl
 an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
 that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the block out of that
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
-`CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
-or its `.claude` folder), one an `AGENTS.md` links to, or one with a hard link, is a layout of your own: setup
-does not clear it, since emptying it would empty the file it shares, and the session-start
-line, the status and setup say that `AGENTS.md` is not read and that you move the block.
-Setup still updates the block in such a file, and takes it out where prompts get pointers. A
-change setup makes through a link lands in the file the link names, and its line names that
-file; the line for a file with a hard link says its other name changes too. A `CLAUDE.md` with a line of your own stays, and so does the
-rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+`CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the
+file or its `.claude` folder), one an `AGENTS.md` links to, or one with a hard link, is a
+layout of your own: setup does not clear it, since emptying it would empty the file it
+shares, and the session-start line, the status and setup say that `AGENTS.md` is not read
+and that you move the block. Setup still updates the block in such a file, and takes it out
+where prompts get pointers. A change setup makes through a link lands in the file the link
+names, and its line names that file; the line for a file with a hard link says its other
+name changes too. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
+replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
 telemetry off, as the default of its **Project instructions** setting in `/config`. An
@@ -767,8 +768,9 @@ What a run of setup does and leaves alone:
   cannot be read. Delete the stray marker line or the extra block, or save the file as
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
-  checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name the
-  command, except for a `CLAUDE.md` a link shares, where they say to move the block yourself. Neither appears in memory mode or in a checkout a lookup found in no index,
+  checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name
+  the command, except for a `CLAUDE.md` a link shares, where they say to move the block
+  yourself. Neither appears in memory mode or in a checkout a lookup found in no index,
   nor where prompts get pointers and the file holds no block. The SessionStart line
   appears only when that session's own lookup found the checkout in an index: not in a
   checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not

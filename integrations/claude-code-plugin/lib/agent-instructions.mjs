@@ -165,15 +165,7 @@ function stagedView() {
     staged,
     stage: (file, text) => changes.set(fileKey(file), { file, text }),
     /** The file's text, "" where it cannot be read. */
-    read: (file) => {
-      const text = staged(file);
-      if (text !== undefined) return text;
-      try {
-        return readFileSync(file, "utf8");
-      } catch {
-        return "";
-      }
-    },
+    read: (file) => staged(file) ?? tried(() => readFileSync(file, "utf8")) ?? "",
     exists: (file) => staged(file) !== undefined || existsSync(file),
   };
 }
@@ -239,11 +231,22 @@ function agentsFile(root, view) {
 /** `file` with its symbolic links resolved and its letter case kept, unlike
  *  `realPath`; as given where the file is missing. */
 function linksResolved(file) {
+  return tried(() => realpathSync(file)) ?? file;
+}
+
+/** What `read()` returns, undefined where it throws. */
+function tried(read) {
   try {
-    return realpathSync(file);
+    return read();
   } catch {
-    return file;
+    return undefined;
   }
+}
+
+/** Whether `file` has another name through a hard link, which changes with
+ *  it; false where it cannot be read. */
+function hardLinked(file) {
+  return (tried(() => statSync(file).nlink) ?? 1) > 1;
 }
 
 /** `p` in the file system's letter case where it holds no symbolic link and
@@ -368,18 +371,8 @@ function blockOnlyClaude(root, client, view = DISK) {
 function agentsHiddenByLink(root, claude, view = DISK) {
   const real = linksResolved(claude);
   const agents = agentsFiles(root, view);
-  const hardLinked = statSync(claude).nlink > 1;
-  if (!hardLinked && !throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
+  if (!hardLinked(claude) && !throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
   return agents.find((f) => ownText(f, view));
-}
-
-/** What `read()` returns, undefined where it throws. */
-function tried(read) {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
 }
 
 /** The file a change to `file` lands in where a part of it below `root` is a
@@ -400,8 +393,7 @@ function landsIn(root, file) {
  *  another name through a hard link, which changes with it. */
 function reach(root, file) {
   const target = landsIn(root, file);
-  const hardLinked = (tried(() => statSync(file).nlink) ?? 1) > 1;
-  return { ...(target ? { target } : {}), ...(hardLinked ? { hardLinked } : {}) };
+  return { ...(target ? { target } : {}), ...(hardLinked(file) ? { hardLinked: true } : {}) };
 }
 
 /** Whether a part of `file` below `root` is a symbolic link. */
@@ -490,15 +482,15 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  clone of a fork of it, whose prompts get no pointers). */
 export function instructionStatus(root, client, pointers = false, shared = false) {
   const file = instructionFile(root, client);
-  const alone = blockOnlyClaude(root, client);
+  const blockOnly = blockOnlyClaude(root, client);
   const state = blockState(DISK.read(file));
   if (pointers) {
     if (state === "missing") return { file, state: "none", client };
-    return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
+    return { file, state: shared && state === "current" && !blockOnly ? "current" : "unneeded", client };
   }
-  const shadows = alone && agentsHiddenByLink(root, alone);
+  const shadows = blockOnly && agentsHiddenByLink(root, blockOnly);
   if (shadows) return { file, state: "linked", client, shadows };
-  if (alone) return { file, state: "alone", client };
+  if (blockOnly) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
   if (!unread) return { file, state, client };
   const { importer, ...cause } = unread;
@@ -525,17 +517,18 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
  *  is {importer, line, because, spelled}, with `target` and `hardLinked` as
- *  for the block's file. A removal leaves that line: a person may have written it. No file
- *  is deleted: one left empty stays, for the person to delete.
+ *  for the block's file. A removal leaves that line: a person may have
+ *  written it. No file is deleted: one left empty stays, for the person to
+ *  delete.
  *  Throws when the block's file holds a marker outside a whole block (a start
  *  marker whose end was lost, or the reverse) or more than one block: where
  *  the block ends, and which one stays, is the person's to say. Throws when
  *  the file cannot be read as UTF-8 text. */
 function stageInstructions(root, client, remove, view) {
-  const only = remove ? "" : blockOnlyClaude(root, client, view);
-  const shadows = only && agentsHiddenByLink(root, only, view);
-  const alone = shadows ? "" : only;
-  const file = alone ? agentsFile(root, view) : instructionFile(root, client, view);
+  const blockOnly = remove ? "" : blockOnlyClaude(root, client, view);
+  const shadows = blockOnly && agentsHiddenByLink(root, blockOnly, view);
+  const cleared = shadows ? "" : blockOnly;
+  const file = cleared ? agentsFile(root, view) : instructionFile(root, client, view);
   const text = readWhole(file, view);
   const blocks = new RegExp(BLOCK_RE, "g");
   if (MARKER_RE.test(text.replace(blocks, ""))) {
@@ -560,14 +553,14 @@ function stageInstructions(root, client, remove, view) {
   }
   if (state !== "current") view.stage(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
-  if (alone) view.stage(alone, "");
+  if (cleared) view.stage(cleared, "");
   const above = state === "missing" && insertAt(text) >= 0;
   const done = {
     file,
     action: ACTION[state],
     ...(above ? { aboveGenerated: true } : {}),
     ...(state === "current" ? {} : through),
-    ...(alone ? { cleared: alone } : {}),
+    ...(cleared ? { cleared } : {}),
     ...(shadows ? { shadows } : {}),
   };
   const missing = missingImport(root, client, view);
