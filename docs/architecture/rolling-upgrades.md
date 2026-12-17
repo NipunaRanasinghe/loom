@@ -2719,11 +2719,11 @@ those tables in ClickHouse as before.
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
      `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
-     `261_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     `262_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
      release of a held document and erasure of a user's name in another writer's document do
      not reach a `loom authority migrate` pre-copy, and a build before 162 reaches it from
      nothing. So `--precopy` refuses while a live process of any deployment sharing the
-     database reports a schema version below 261, every replica runs N with `LOOM_PG_DSN`
+     database reports a schema version below 262, every replica runs N with `LOOM_PG_DSN`
      set to the mover's Postgres before the first pass, and every other CLI command runs
      from N until the move ends ([authority migration](authority-migration.md)). The gate's
      file takes the number one above the highest on `origin/main` when it merges, as rule

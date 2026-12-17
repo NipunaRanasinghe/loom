@@ -1264,9 +1264,10 @@ async def test_the_memory_fingerprint_keeps_its_form() -> None:
 
 
 def _form_rows(table: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Rows of `table` in two inserts, the second a newer version of a row of the first, so
-    a read without `FINAL` counts one row more. A dataset's rows hold two versions of its
-    document, so its key counts them apart."""
+    """Rows of `table` in two inserts. For documents and catalog rows the second is a newer
+    version of a row of the first, so a read without `FINAL` counts one row more, and a
+    dataset's rows hold two versions of its document, which its key counts apart. For
+    refusals the second repeats a row of the first, and the duplicate counts apart."""
     if table == "documents":
         return [_doc_row("a", 1), _doc_row("b", 1)], [_doc_row("a", 1, version=2)]
     if table == "datasets":

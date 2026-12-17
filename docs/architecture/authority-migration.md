@@ -316,7 +316,10 @@ failed removal fails the batch the same way, whose records stay `removed` for th
 next walk, and after the purge's own failure it is logged and the purge's error raised. The
 Slack source sync's purges of older message versions and of moved days run the same purge,
 so they reach the copy too; a failed removal fails such a purge, whose ClickHouse deletes
-stand, and the sync logs it and keeps its queue for the next turn. A privacy purge's residue
+stand, and the sync logs it and keeps its queue for the next turn. A speaker erasure purges
+the versions below each document it rewrote, and the documents it removed, through the same
+purge, so the text it removes leaves the copy too, and its census counts the copy's rows of
+those documents (`versions:copy:loom.<table>`). A privacy purge's residue
 counts the copy's rows of its addresses below the purge's floors, a head below the revision
 floor, live or not, as the copy may hold a version from before the removal, and a catalog
 row below the version floor, so a record stays `removed` while the copy holds a version the
@@ -325,7 +328,7 @@ org's refusals, so the largest namespace, or the org's refusals, bound that wait
 build before this one lacks the privacy purge's, the org deletion's and the release's
 removal and a user's erasure's removal of another writer's heads that name the user, and one
 before migration 162 the marker and every removal. So `--precopy` refuses while a live
-process of any deployment sharing the database reports a schema version below 261
+process of any deployment sharing the database reports a schema version below 262
 (`COPY_MIGRATION`, a migration with no statement that marks this build), every replica runs
 this build with `LOOM_PG_DSN` set to the mover's Postgres before the first pass, and no
 command of an earlier build (an erasure resumed from an older install, say) runs until the
