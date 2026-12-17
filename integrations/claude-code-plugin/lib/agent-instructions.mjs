@@ -378,12 +378,12 @@ function agentsHiddenByLink(root, claude, view = DISK) {
 /** The file a change to `file` lands in where a part of it below `root` is a
  *  symbolic link, "" where none is or where that file is `file` itself. A
  *  link that names a missing file, and a missing file under a linked folder,
- *  land where the link points. */
+ *  land where the link points; a relative link from the folder it is in. */
 function landsIn(root, file) {
   if (!throughLink(root, file)) return "";
   const target =
     tried(() => realpathSync(file)) ??
-    tried(() => resolve(dirname(file), readlinkSync(file))) ??
+    tried(() => resolve(linksResolved(dirname(file)), readlinkSync(file))) ??
     tried(() => join(realpathSync(dirname(file)), basename(file)));
   return target && target !== file ? target : "";
 }

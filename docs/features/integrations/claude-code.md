@@ -617,16 +617,16 @@ there), for you to paste. To have setup make the change itself, run it with `--w
 
 With `--write` it writes the block into that file and creates the file when there is
 none. Setup deletes no file, with or without `--write`. Where `CLAUDE.md` imports
-`AGENTS.md` with a line `@AGENTS.md`, the block goes into
-`AGENTS.md`, so a repository that Codex also works in keeps one copy. A block that one of
-those files already holds stays in that file. A block setup adds goes above a block
-[`loom instructions sync`](agent-instructions.md#one-source-for-every-client) generated (one
-that opens with a `<!-- loom-sync: generated from` line), so the copy stays below it; a
-block already below one is updated where it is. Nothing outside the markers changes, apart
-from the two `CLAUDE.md` cases below, the block takes the file's line endings, and no
-server is called. Without `--write`, setup prints the same change in those cases: what to
-take out, what to add and where. The block applies from the next session. Commit the
-file: teammates get the block from the repository.
+`AGENTS.md` with a line `@AGENTS.md`, the block goes into `AGENTS.md`, so a repository
+that Codex also works in keeps one copy. A block that one of those files already holds
+stays in that file. A block setup adds goes above a block
+[`loom instructions sync`](agent-instructions.md#one-source-for-every-client) generated
+(one that opens with a `<!-- loom-sync: generated from` line), so the copy stays below
+it; a block already below one is updated where it is. Nothing outside the markers
+changes, apart from the two `CLAUDE.md` cases below, the block takes the file's line
+endings, and no server is called. Without `--write`, setup prints the same change in
+those cases: what to take out, what to add and where. The block applies from the next
+session. Commit the file: teammates get the block from the repository.
 
 Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
 it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
@@ -688,10 +688,10 @@ link there or under another letter case (all checked on Claude Code 2.1.335 on m
 Setup counts no other import through a symbolic link. Where prompts get no pointers and no
 file of yours imports `AGENTS.md`, setup prints the line `@AGENTS.md` for the `CLAUDE.md` at
 the root, and with `--write` adds it: it creates the file where there is none, and a root
-`CLAUDE.md` that held only the block becomes that one line (a `.claude/CLAUDE.md` that did
-stays, empty). Your sessions then read the repository's `AGENTS.md`, which
-they did not before. Every machine reads the two files, with or without a file of its own
-above the checkout, so commit them together.
+`CLAUDE.md` that held only the block becomes that one line (a `.claude/CLAUDE.md` that
+did stays, empty). Your sessions then read the repository's `AGENTS.md`, which they did
+not before. Every machine reads the two files, with or without a file of its own above
+the checkout, so commit them together.
 
 Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
 prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status` say that the block

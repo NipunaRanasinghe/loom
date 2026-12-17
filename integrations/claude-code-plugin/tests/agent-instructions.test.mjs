@@ -479,6 +479,18 @@ test("applyInstructions writes the block above the generated block of a CLAUDE.m
   fs.writeFileSync(file, original);
   assert.deepEqual(apply(root, opts), { file, action: "written", aboveGenerated: true });
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n${SYNC}\n`);
+  // A generated block on the first line after a byte order mark: the printed line says where the block goes.
+  const marked = scratch();
+  execFileSync("git", ["init", "-q"], { cwd: marked });
+  const markedFile = path.join(marked, "CLAUDE.md");
+  fs.writeFileSync(markedFile, `\uFEFF${SYNC}\n`);
+  assert.deepEqual(applyInstructions(marked, opts), [{ file: markedFile, action: "written", aboveGenerated: true }]);
+  assert.equal(
+    setup(marked, [], { LOOM_MODE: "code" }, scratch(), { print: true }).stdout,
+    `loom: add the Loom block below to ${markedFile}, above its \`<!-- loom-sync: generated from\` line, not at ` +
+      `its end\n${UNWRITTEN}\n${BLOCK}\n`,
+  );
+  assert.equal(fs.readFileSync(markedFile, "utf8"), `\uFEFF${SYNC}\n`, "printed");
   assert.equal(apply(root, opts).action, "unchanged");
   assert.deepEqual(apply(root, { ...opts, remove: true }), { file, action: "removed" });
   assert.equal(fs.readFileSync(file, "utf8"), original);
@@ -1114,6 +1126,26 @@ test("a write to a missing file under a linked .claude folder names the file in 
   fs.symlinkSync(shared, path.join(root, ".claude"), "junction");
   const agents = path.join(root, ".claude", "AGENTS.md");
   const landed = path.join(fs.realpathSync(shared), "AGENTS.md");
+  assert.equal(
+    setup(root, [], { LOOM_MODE: "code" }).stdout,
+    `loom: wrote the Loom block to ${agents} (through a symbolic link, in ${landed})\n`,
+  );
+  assert.equal(fs.readFileSync(landed, "utf8"), `${BLOCK}\n`);
+});
+
+test("a relative link to a missing file under a linked folder lands from the folder the link is in", (t) => {
+  // .claude links to cfg, whose AGENTS.md links to ../x/AGENTS.md: the write lands in x beside cfg.
+  const base = scratch();
+  const cfg = path.join(base, "cfg");
+  fs.mkdirSync(cfg);
+  fs.mkdirSync(path.join(base, "x"));
+  if (!linkFile(path.join("..", "x", "AGENTS.md"), path.join(cfg, "AGENTS.md"))) {
+    return t.skip("the system refuses a file symlink");
+  }
+  const root = plant({ "CLAUDE.md": "Mine.\n\n@.claude/AGENTS.md\n" });
+  fs.symlinkSync(cfg, path.join(root, ".claude"), "junction");
+  const agents = path.join(root, ".claude", "AGENTS.md");
+  const landed = path.join(base, "x", "AGENTS.md");
   assert.equal(
     setup(root, [], { LOOM_MODE: "code" }).stdout,
     `loom: wrote the Loom block to ${agents} (through a symbolic link, in ${landed})\n`,
