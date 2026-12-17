@@ -1,29 +1,8 @@
-"""The conversation message heads and their projection after a restore, run by `loom
-reconcile` once the erasures ran again, with every server and worker stopped
-(docs/operations/backup-and-recovery.md). A write after the point is one whose version,
-or tombstone, is at or after `since`: the point less the reconcile's margin.
-
-After a Postgres restore the projection holds what the restored heads lost. Each key's
-latest projection version from `since` goes back into its head when newer, except a
-tombstone nobody claimed or released, whose only copy is the projection: the restored head
-of such a key goes, as a landing deletes it. The projection says whether a version holds a
-release but not whose, so a version that holds one keeps the head's release or takes one
-that names no user. Then every head the projection lacks is sent, and the unclaimed
-tombstone heads with no release go as a landed publication's do.
-
-After a ClickHouse restore the summaries, the turns and the projection rewound apart from
-the heads. In order: a compaction whose summary the restore lost is taken back (its
-projection tombstones deleted, its claimed and released heads untombstoned, the others
-deleted), so its turns are live again as in ClickHouse-only; in each namespace a publication
-landed in from `since`, every summary ClickHouse holds gets its tombstones again on every
-turn it names that holds neither a tombstone nor a head; every head is sent again, and a
-release after the point removes the turn's unsaved rows again, up to the release's `ts`, as
-the removing unsave did.
-
-A landing deletes a tombstone's head only after it marked the namespace in
-`loom.conversation_marks`, which a ClickHouse restore leaves. A send that keeps failing
-retries for as long as it takes, so a tombstone can land long after its compaction: the
-namespaces marked from `since` bound the summaries read, not when the compaction ran.
+"""The conversation message heads and their projection brought together after a restore,
+run by `loom reconcile` once the erasures ran again, with every server and worker stopped.
+The steps: docs/operations/backup-and-recovery.md; the rules they keep:
+docs/architecture/storage-layout.md, "Conversation state". A write after the point is
+one whose version, or tombstone, is at or after `since`: the point less the margin.
 """
 
 from __future__ import annotations
@@ -37,7 +16,7 @@ from typing import Any, Literal
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
-from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.knowledge.app import state_publish
 from server.knowledge.store import conversations as conversation_store
 from server.knowledge.store import pg_conversation_states as states
@@ -143,12 +122,6 @@ class Reconciled:
         )
 
 
-def _aware(at: datetime | None) -> datetime | None:
-    if at is None:
-        return None
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at
-
-
 def _projected_head(row: dict[str, Any]) -> states.Head:
     """A projection row as a head. The projection says whether the head holds a release, not
     whose nor its `ts`, so a release here names no user."""
@@ -160,12 +133,13 @@ def _projected_head(row: dict[str, Any]) -> states.Head:
         msg_id=str(row["msg_id"]),
         user_id=str(row["user_id"]),
         is_saved=bool(row["is_saved"]),
-        saved_at=_aware(row["saved_at"]),
-        tombstoned_at=_aware(row["tombstoned_at"]),
+        saved_at=as_aware_utc(row["saved_at"]),
+        tombstoned_at=as_aware_utc(row["tombstoned_at"]),
         summary_msg_id=str(row["summary_msg_id"]),
-        released_by="-" if row["released"] else "",
+        released=bool(row["released"]),
+        released_by=None,
         released_ts=None,
-        ts=_aware(row["ts"]) or _EPOCH,
+        ts=as_aware_utc(row["ts"]) or _EPOCH,
         version=int(row["version"]),
     )
 
@@ -174,12 +148,14 @@ def _full(head: states.Head) -> states.FullKey:
     return head.org, head.namespace, *head.key
 
 
-def _sent(head: states.Head) -> states.Sent:
+def _at_version(head: states.Head) -> states.Sent:
     return *_full(head), head.version
 
 
-def _unclaimed_tombstone(head: states.Head) -> bool:
-    return head.tombstoned_at is not None and head.user_id == "-"
+def _projected_alone(head: states.Head) -> bool:
+    """A tombstone nobody claimed or released: once landed, the projection is its only
+    copy."""
+    return head.tombstoned_at is not None and head.user_id == "-" and not head.released
 
 
 async def reconcile(
@@ -222,13 +198,12 @@ async def _write_back(ch: Any, org: str, since_us: int, out: Reconciled) -> None
         latest = [_projected_head(r) for r in rows]
         if not latest:
             return
-        # As a landing does: a tombstone nobody claimed or released keeps no head, since the
-        # projection is its only copy; any other version is written back.
+        # As a landing does: such a tombstone keeps no head.
         gone, newer = [], []
         for h in latest:
             if pg.unstorable(_full(h)):
                 continue
-            if _unclaimed_tombstone(h) and not h.released_by:
+            if _projected_alone(h):
                 gone.append(_full(h))
             else:
                 newer.append(h)
@@ -244,7 +219,7 @@ async def _projected(ch: Any, heads: Sequence[states.Head]) -> set[states.Sent]:
     """Those of the heads' versions the projection holds."""
     found: set[states.Sent] = set()
     with sequential_reads():
-        for part in chunks([_sent(h) for h in heads]):
+        for part in chunks([_at_version(h) for h in heads]):
             for r in await ch.query_all(_PROJECTED, params={"sent": part}):
                 found.add(
                     (
@@ -271,20 +246,19 @@ async def _send(
         send = list(heads)
         if missing_only:
             held = await _projected(ch, heads)
-            send = [h for h in heads if _sent(h) not in held]
+            send = [h for h in heads if _at_version(h) not in held]
         await pg_publish_jobs.insert(
             state_publish.PROJECTION, [state_publish.head_row(h) for h in send]
         )
-        # As every sender marks: a later ClickHouse restore reads the summaries of the
-        # namespaces whose tombstones landed after its point.
+        # As every sender marks: a later ClickHouse restore reads these namespaces' summaries.
         await states.mark({(h.org, h.namespace) for h in send})
         out.sent += len(send)
         async with pg.transaction() as conn:
-            landed = [_sent(h) for h in heads if _unclaimed_tombstone(h)]
+            landed = [_at_version(h) for h in heads if _projected_alone(h)]
             out.deleted += await states.delete_landed(conn, landed)
         if released_since is not None:
             for head in heads:
-                if head.released_ts is not None and head.version >= released_since:
+                if head.released_by is not None and head.version >= released_since:
                     await _remove_released(ch, head)
                     out.released += 1
         after = _full(heads[-1])
@@ -401,30 +375,27 @@ async def _tombstone_turns(
                 (r["thread_id"], r["agent"], r["msg_id"])
                 for r in await ch.query_all(_PROJECTED_TOMBSTONES, params=params)
             }
-        # A turn with a head is not one whose landed tombstone the restore lost: only a
-        # restore takes a tombstone off a head, and a head whose turn keeps rows is deleted
-        # only by the landing of a tombstone nobody claimed or released (`delete_landed`).
-        # So an untombstoned head means the compaction skipped the turn because it was
-        # saved; a tombstoned one is sent again below.
+        # A turn with a head is one the compaction skipped, or one whose tombstone the head
+        # still holds and `_send` sends again (storage-layout.md, "Conversation state").
         bare = [k for k in turns if k not in done and not pg.unstorable(k)]
         heads_of = await states.read_by_keys([(org, ns, k) for k in bare])
         by_summary: dict[str, list[tuple[str, str, str, datetime]]] = defaultdict(list)
+        threads: dict[tuple[str, str], list[str]] = defaultdict(list)
         for key in bare:
             if (org, ns, key) not in heads_of:
-                by_summary[summary_of[key]].append((*key, _aware(turns[key]) or _EPOCH))
+                by_summary[summary_of[key]].append((*key, as_aware_utc(turns[key]) or _EPOCH))
+                threads[key[:2]].append(key[2])
         now = naive_utc_now()
-        heads: list[states.Head] = []
-        async with pg.transaction() as conn:
-            for summary, keys in sorted(by_summary.items()):
-                heads += await states.upsert_tombstones(
-                    conn, org, ns, keys, at=now.replace(tzinfo=UTC), summary_msg_id=summary
-                )
-        threads: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for head in heads:
-            threads[(head.thread_id, head.agent)].append(head.msg_id)
+        # The embeddings first: a run cut after the heads are written skips their turns
+        # when it runs again.
         for (thread_id, agent), msg_ids in sorted(threads.items()):
             await conversation_store.tombstone_embeddings(
                 org, ns, agent, thread_id, msg_ids=msg_ids, when=now, ch=ch
             )
-        changed += len(heads)
+        async with pg.transaction() as conn:
+            for summary, keys in sorted(by_summary.items()):
+                heads = await states.upsert_tombstones(
+                    conn, org, ns, keys, at=now.replace(tzinfo=UTC), summary_msg_id=summary
+                )
+                changed += len(heads)
     return changed

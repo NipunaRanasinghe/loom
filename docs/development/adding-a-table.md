@@ -69,6 +69,8 @@ For a `_CENSUS` table:
 - `speaker_step` names the owner step in the speaker scope; empty means the speaker scope
   does not count the table.
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.
+- `pg_only` marks a table only the Postgres authority fills, such as the projection of a
+  Postgres table; the census counts it only under that authority.
 - The step is a function in `server/erasure/store/steps_*.py`, listed with its step name
   in each saga table that applies (`NAMESPACE_STEPS`, `USER_STEPS` in
   `server/erasure/app/saga_steps.py`). A step over a plain `MergeTree` passes `final=False`

@@ -713,8 +713,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   rows into Postgres has ended, it leaves the table as it is and starts that copy again,
   which `loom migrate` or the next boot runs. Under `--allow-live` it does not rebuild and
   exits 1, naming the step: run it again with every server and worker stopped;
-- under the Postgres authority, after that rebuild: brings the conversation message heads
-  and their projection together (the `conversation_states` step). After a Postgres restore
+- under the Postgres authority, after that rebuild, last: brings the conversation message
+  heads and their projection together (the `conversation_states` step); when a step before
+  it failed, it prints that the states were not reconciled. After a Postgres restore
   it writes back into the heads each message's newer projection version from the point less
   the margin, deletes a restored head whose message's latest version is a tombstone nobody
   claimed or released (the projection is its only copy), and sends every head the projection

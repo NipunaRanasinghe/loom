@@ -111,7 +111,7 @@ class Head(NamedTuple):
     user: str
     saved: bool
     tomb: bool
-    released: str  # released_by, '' for none
+    released: str  # '' for none, '-' for a release that names no user, else its user
     version: int
 
 

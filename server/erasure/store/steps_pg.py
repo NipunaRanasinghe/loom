@@ -2075,6 +2075,21 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
+# A thread head's `updated_at` is its write's time floored to the second: the write may be
+# up to a second later.
+_THREAD_WRITTEN = "updated_at + interval '1 second'"
+# What each session step deletes that was written after $4 (`pg_session_written_after`).
+_SESSION_WRITES = {
+    "pg_cell_jobs.delete": _SESSION_ENQUEUED_AFTER,
+    "pg_threads.delete": (
+        "SELECT count(*) FROM loom.conversation_threads WHERE org = $1 AND namespace = $2 "
+        f"AND thread_id = $3 AND {_THREAD_WRITTEN} > $4"
+    ),
+    "pg_conversation_states.delete": (
+        "SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND namespace = $2 "
+        "AND thread_id = $3 AND to_timestamp(version / 1e6) > $4"
+    ),
+}
 
 
 async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: str) -> int:
@@ -2115,17 +2130,13 @@ _RECORD_SAVED = """, recorded AS (
     SELECT $1, $4, namespace, thread_id, agent, msg_id FROM gone WHERE $4::uuid IS NOT NULL
     ON CONFLICT DO NOTHING
 )"""
-# A page of at most $2 of the heads a user ($3) released, in key order, locked, recorded
-# with each release's `ts`. Each head stays, its release replaced, with no new version, by
-# one that names no user ('-' and no `ts`): a landing and a restore's undo keep it as they
-# keep any released head, and a later claim clears it. So a turn another writer appended to
-# since the release keeps its head, which a ClickHouse restore reads as a turn the
-# compaction skipped (`state_restore`).
+# A page of at most $2 of the heads a user ($3) released, recorded with each release's
+# `ts`. Each head keeps its release, naming no user, so its turn keeps the head that marks
+# it as one the compaction skipped (storage-layout.md, "Conversation state").
 _RELEASED_PAGE = """
 WITH picked AS (
     SELECT s.namespace, s.thread_id, s.agent, s.msg_id, s.released_ts
     FROM loom.conversation_states s WHERE s.org = $1 AND s.released_by = $3
-      AND s.released_by <> ''
     ORDER BY s.namespace, s.thread_id, s.agent, s.msg_id LIMIT $2 FOR UPDATE OF s
 ), recorded AS (
     INSERT INTO loom.erased_messages (org, erasure_id, namespace, thread_id, agent, msg_id,
@@ -2133,7 +2144,7 @@ WITH picked AS (
     SELECT $1, $4, namespace, thread_id, agent, msg_id, released_ts FROM picked
     WHERE $4::uuid IS NOT NULL ON CONFLICT DO NOTHING
 ), replaced AS (
-    UPDATE loom.conversation_states s SET released_by = '-', released_ts = NULL
+    UPDATE loom.conversation_states s SET released_by = NULL, released_ts = NULL
     FROM picked p WHERE s.org = $1 AND s.namespace = p.namespace
       AND s.thread_id = p.thread_id AND s.agent = p.agent AND s.msg_id = p.msg_id
 )
@@ -2736,6 +2747,8 @@ _COUNTED_APART = frozenset({"loom.jobs", "loom.conversation_threads", "loom.task
 # namespaces', or the user's): a titler write in flight holds its namespace's and its head's
 # user's shared, so it commits before the count reads and its head is counted.
 _THREAD_COUNT = "SELECT count(*) FROM loom.conversation_threads WHERE org = $1 AND {pred}"
+# A user's message heads: a released head names its user only as its releaser.
+_STATES_OF_USER = "(user_id = $2 OR released_by = $2)"
 
 
 async def _session_threads(org: str, scope_value: str) -> int:
@@ -2903,8 +2916,7 @@ async def pg_residue(
         jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
         out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)
         out["pg:loom.conversation_threads"] = await _scope_threads(conn, org, scope_type, pred, arg)
-        # A released head names its user only as `released_by`.
-        states_pred = pred if scope_type == "namespace" else "(user_id = $2 OR released_by = $2)"
+        states_pred = pred if scope_type == "namespace" else _STATES_OF_USER
         out["pg:loom.conversation_states"] = int(
             await conn.fetchval(
                 f"SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND {states_pred}",
@@ -2971,6 +2983,8 @@ _WRITE_TIMES = {
     "loom.working_memory": "updated_at",
     _CATALOG: "written_at",
     _UPLOADERS: "created_at",
+    "loom.conversation_threads": _THREAD_WRITTEN,
+    "loom.conversation_states": "to_timestamp(version / 1e6)",  # the commit's microseconds
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the
@@ -3010,6 +3024,7 @@ async def pg_written_after(
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     census = pg_census(scope_type)
+    of_scope = {} if scope_type == "namespace" else {"loom.conversation_states": _STATES_OF_USER}
     # A candidate has no user column: a user scope counts its curator drafts below.
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
     counted, by_actor = [], []
@@ -3023,9 +3038,8 @@ async def pg_written_after(
             )
         else:
             counted.append(
-                f"(SELECT count(*) FROM {table} t WHERE org = $1 AND {pred} AND {at} > $3"
-                + (_NOT_A_COPY if table == "loom.memory_journal" else "")
-                + ")"
+                f"(SELECT count(*) FROM {table} t WHERE org = $1 AND {of_scope.get(table, pred)}"
+                f" AND {at} > $3" + (_NOT_A_COPY if table == "loom.memory_journal" else "") + ")"
             )
     if "pg_cell_jobs.delete" in steps:
         enqueued = (
@@ -3069,11 +3083,14 @@ async def pg_written_after(
 
 
 async def pg_session_written_after(
-    org: str, namespace: str, session_id: str, after: datetime
+    org: str, namespace: str, session_id: str, after: datetime, steps: set[str]
 ) -> int:
-    """The session's extraction jobs enqueued after `after`: what `pg_cell_jobs.delete`,
-    run again, would delete that was written then."""
+    """The session's rows written after `after` that `steps`, run again, would delete: its
+    extraction jobs enqueued since, and its thread and message heads written since."""
     named = (org, namespace, session_id)
     if pg.unstorable(named):
         return 0  # no row holds what Postgres cannot store
-    return int(await pg.fetchval(_SESSION_ENQUEUED_AFTER, *named, after) or 0)
+    counted = [f"({sql})" for step, sql in _SESSION_WRITES.items() if step in steps]
+    if not counted:
+        return 0
+    return int(await pg.fetchval("SELECT " + " + ".join(counted), *named, after) or 0)

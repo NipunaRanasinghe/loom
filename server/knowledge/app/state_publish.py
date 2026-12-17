@@ -1,16 +1,11 @@
 """The publication of conversation message heads (`pg_conversation_states`) to their
-ClickHouse projection, `loom.conversation_states`, through the delivery pass's publish
-loop (`server.workers.pg_publish_jobs`) or, for a write that answers once its rows land,
-by the writer itself (`send`). Why a job sends what it does: docs/architecture/
-storage-layout.md, "Conversation state".
+ClickHouse projection, through the delivery pass's publish loop
+(`server.workers.pg_publish_jobs`) or by the writer itself (`send`). The rules:
+docs/architecture/storage-layout.md, "Conversation state".
 
-A job names one thread and one saver. It sends each of its keys' heads as Postgres holds
-it now, at its version, while the head still names the job's saver: a key whose head a
-later write gave to another user is that write's to send, under its own job, which the
-other user's erasure fences. Once a job's rows land, the namespaces they belong to are
-marked for read-your-writes (`conversation_reads`), and the completion that ends the job
-deletes the unclaimed tombstone heads it sent that hold no release: the projection keeps
-those tombstones.
+A job names one thread and one saver, and sends each of its keys' heads while the head
+still names that saver: a head a later write gave to another user is sent by that write's
+job, which the other user's erasure fences.
 """
 
 from __future__ import annotations
@@ -58,7 +53,7 @@ def head_row(head: states.Head) -> dict[str, Any]:
         if head.tombstoned_at is None
         else to_naive_utc_second(head.tombstoned_at),
         "summary_msg_id": head.summary_msg_id,
-        "released": head.released_by != "",
+        "released": head.released,
         "ts": to_naive_utc(head.ts),
         "version": head.version,
     }
@@ -82,37 +77,30 @@ async def publish_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[li
             yield rows
 
 
-def _pick(row: dict[str, Any]) -> states.Sent | None:
-    """An unclaimed tombstone sent, at its version: its head leaves once its job ends,
-    unless it holds a release."""
-    if row["tombstoned_at"] is None or row["user_id"] != "-":
-        return None
-    return (
-        row["org"],
-        row["namespace"],
-        row["thread_id"],
-        row["agent"],
-        row["msg_id"],
-        int(row["version"]),
-    )
-
-
-async def _sent(rows: list[dict[str, Any]]) -> None:
+async def _landed(rows: list[dict[str, Any]]) -> list[states.Sent]:
+    """Mark the rows' namespaces for read-your-writes; returns the unclaimed tombstones
+    among them that hold no release, each at its version, whose heads leave once their
+    jobs end."""
     await states.mark({(r["org"], r["namespace"]) for r in rows})
+    return [
+        (r["org"], r["namespace"], r["thread_id"], r["agent"], r["msg_id"], int(r["version"]))
+        for r in rows
+        if r["tombstoned_at"] is not None and r["user_id"] == "-" and not r["released"]
+    ]
 
 
-async def _completed(conn: Any, ended: list[jobs.Job], picked: list[states.Sent]) -> None:
-    """Delete the unclaimed tombstone heads the ended jobs sent, those that hold no
-    release. A job whose token moved left its keys' heads to whoever holds it now."""
+async def _ended(conn: Any, ended: list[jobs.Job], tombstones: list[states.Sent]) -> None:
+    """Delete the heads of the tombstones the ended jobs sent. A job whose token moved left
+    its keys' heads to whoever holds it now."""
     named = {k for job in ended for k in _keys(job)}
-    await states.delete_landed(conn, [p for p in picked if (p[0], p[1], p[2:5]) in named])
+    await states.delete_landed(conn, [t for t in tombstones if (t[0], t[1], t[2:5]) in named])
 
 
 PUBLISHER = pg_publish_jobs.Publisher(
     KIND,
     PROJECTION,
     publish_rows,
-    landed=pg_publish_jobs.Landed(_pick, _sent, _completed),
+    landed=pg_publish_jobs.Landed[states.Sent](_landed, _ended),
 )
 
 

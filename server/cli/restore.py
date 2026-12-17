@@ -516,13 +516,7 @@ async def _reconcile(
             "not complete; run again",
             file=sys.stderr,
         )
-        _conversation_states_skipped()
-        return 1
-    # Once every erasure ran again: the rebuild would copy a head a failed one left.
-    if await _thread_projection(ch, live=live, steps=steps):
-        _conversation_states_skipped()
-        return 1
-    return await _conversation_states(ch, store, after, steps=steps)
+    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
 
 
 async def _erasures(
@@ -590,13 +584,20 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
     return 0
 
 
-def _conversation_states_skipped() -> None:
-    """Under the Postgres authority, the line naming the conversation state step that a
-    failed step before it left out."""
+async def _conversations(
+    ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
+) -> int:
+    """Last, once every step before them completed: the conversation thread projection
+    rebuilt, then the message states brought together. 1 when a step failed, before them
+    or here."""
     from server.core import pg
 
-    if pg.enabled():
-        print(STATES_SKIPPED)
+    # The rebuild would copy a head a failed erasure left.
+    if failed or await _thread_projection(ch, live=live, steps=steps):
+        if pg.enabled():
+            print(STATES_SKIPPED)
+        return 1
+    return await _conversation_states(ch, store, since, steps=steps)
 
 
 async def _conversation_states(

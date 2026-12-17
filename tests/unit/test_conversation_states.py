@@ -48,6 +48,7 @@ def _job(
         },
         attempts=1,
         token=1,
+        created_at=AT,
         deadline=FAR,
     )
 
@@ -64,7 +65,8 @@ def _head(msg_id: str = "m1", **kw: Any) -> states.Head:
         "saved_at": None,
         "tombstoned_at": None,
         "summary_msg_id": "",
-        "released_by": "",
+        "released": False,
+        "released_by": None,
         "released_ts": None,
         "ts": AT,
         "version": 7,
@@ -79,11 +81,12 @@ def test_a_head_names_its_saver_and_a_release_its_releaser_until_a_tombstone_hol
     assert _head(user_id="u", is_saved=True).saver == "u"
     assert _head(user_id="u").saver == "u"  # a kept claim
     assert _head().saver == "-"
-    assert _head(released_by="u").saver == "u"
+    released = {"released": True, "released_by": "u", "released_ts": AT}
+    assert _head(**released).saver == "u"
     # Its releaser's erasure must not fence the tombstone's publication.
-    assert _head(released_by="u", tombstoned_at=AT).saver == "-"
+    assert _head(**released, tombstoned_at=AT).saver == "-"
     # A release whose user was erased names nobody.
-    assert _head(released_by="-").saver == "-"
+    assert _head(released=True).saver == "-"
 
 
 async def test_a_job_per_thread_and_saver_names_its_thread_at_the_top(
@@ -179,12 +182,17 @@ async def test_the_completion_deletes_only_the_unclaimed_tombstones_ended_jobs_s
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     deleted: list[list[states.Sent]] = []
+    marked: list[set[tuple[str, str]]] = []
 
     async def delete_landed(conn: Any, sent: Sequence[states.Sent]) -> int:
         deleted.append(list(sent))
         return len(sent)
 
+    async def mark(pairs: set[tuple[str, str]]) -> None:
+        marked.append(pairs)
+
     monkeypatch.setattr(states, "delete_landed", delete_landed)
+    monkeypatch.setattr(states, "mark", mark)
     landed = state_publish.PUBLISHER.landed
     assert landed is not None
     rows = [
@@ -192,11 +200,13 @@ async def test_the_completion_deletes_only_the_unclaimed_tombstones_ended_jobs_s
         state_publish.head_row(_head("m2", tombstoned_at=AT, user_id="u")),
         state_publish.head_row(_head("m3", user_id="u", is_saved=True)),
         state_publish.head_row(_head("m4", tombstoned_at=AT)),
+        state_publish.head_row(_head("m5", tombstoned_at=AT, released=True)),
     ]
-    picked = [p for p in map(landed.pick, rows) if p is not None]
-    assert picked == [("o", "n", "t", "a", "m1", 7), ("o", "n", "t", "a", "m4", 7)]
+    tombstones = await landed.sent(rows)
+    assert marked == [{("o", "n")}]
+    assert tombstones == [("o", "n", "t", "a", "m1", 7), ("o", "n", "t", "a", "m4", 7)]
     # The job naming m4 did not end: its token moved, and its later run deletes the head.
-    await landed.completed(None, [_job(keys=[("a", "m1")])], picked)
+    await landed.completed(None, [_job(keys=[("a", "m1")])], tombstones)
     assert deleted == [[("o", "n", "t", "a", "m1", 7)]]
 
 
@@ -232,22 +242,23 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
     return seen
 
 
-def _rows_publisher(landed: loop.Landed | None) -> loop.Publisher:
+def _rows_publisher(landed: loop.Landed[int] | None) -> loop.Publisher:
     async def rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict[str, Any]]]:
         yield [{"id": i} for i in range(len(batch))]
 
     return loop.Publisher("k", "loom.k", rows, landed=landed)
 
 
-def _landed(calls: _Calls) -> loop.Landed:
-    async def sent(rows: list[dict[str, Any]]) -> None:
+def _landed(calls: _Calls) -> loop.Landed[int]:
+    async def sent(rows: list[dict[str, Any]]) -> list[int]:
         calls.order.append(f"sent {len(rows)}")
+        return [row["id"] for row in rows]
 
-    async def completed(conn: Any, ended: list[jobs.Job], picked: list[Any]) -> None:
+    async def completed(conn: Any, ended: list[jobs.Job], kept: list[int]) -> None:
         calls.order.append("completed")
-        calls.completed.append((conn, ended, picked))
+        calls.completed.append((conn, ended, kept))
 
-    return loop.Landed(lambda row: row["id"], sent, completed)
+    return loop.Landed(sent, completed)
 
 
 async def test_the_landed_hook_runs_in_the_completion_with_the_jobs_it_ended(calls: _Calls) -> None:
@@ -440,18 +451,22 @@ async def test_a_round_sends_the_projection_one_delete_for_every_namespace_it_sw
         ("o", "a", cutoff, 99),
         ("p", "b", old - timedelta(days=1), 99),
     ]
-    # The next pass within the day starts no new round.
+    # The next pass within the rescan interval starts no new round.
     stores.heads[("o", "c")] = old
     assert await state_retention.walk(stores, batch=10, until=FAR) == thread_retention.Expired()
     assert len(stores.deletes) == 1
 
 
-async def test_a_round_starts_again_a_day_after_the_last_began(
+async def test_a_round_starts_again_once_the_rescan_interval_has_passed(
     stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stores.heads[("o", "a")] = AT - timedelta(days=40)
     await state_retention.walk(stores, batch=10, until=FAR)
-    later = AT + timedelta(seconds=state_retention._ROUND_S)
+    later = AT + timedelta(seconds=settings.pg_sweep_rescan_seconds - 1)
+    monkeypatch.setattr(state_retention, "_now", lambda: later.timestamp())
+    await state_retention.walk(stores, batch=10, until=FAR)
+    assert len(stores.deletes) == 1
+    later = AT + timedelta(seconds=settings.pg_sweep_rescan_seconds)
     monkeypatch.setattr(state_retention, "_now", lambda: later.timestamp())
     await state_retention.walk(stores, batch=10, until=FAR)
     assert len(stores.deletes) == 2

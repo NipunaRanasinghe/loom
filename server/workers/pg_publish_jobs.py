@@ -63,16 +63,15 @@ _after: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
-class Landed:
+class Landed[T]:
     """What a kind does once its rows have landed, beside its jobs' completion."""
 
-    # A sent row -> what the kind acts on once the row's job has ended, or None.
-    pick: Callable[[dict[str, Any]], Any]
-    # Awaited after each committed insert, with its rows, before any job ends.
-    sent: Callable[[list[dict[str, Any]]], Awaitable[None]]
-    # (conn, the jobs the completion ended, what `pick` gave for every row sent), in the
+    # Awaited after each committed insert, with its rows, before any job ends: what the
+    # completion needs of them.
+    sent: Callable[[list[dict[str, Any]]], Awaitable[list[T]]]
+    # (conn, the jobs the completion ended, what `sent` gave for every insert), in the
     # completion's transaction: a job whose token moved is not among them.
-    completed: Callable[[Any, list[jobs.Job], list[Any]], Awaitable[None]]
+    completed: Callable[[Any, list[jobs.Job], list[T]], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -85,7 +84,7 @@ class Publisher:
     # an id with no head gives no row.
     rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]]
     # None: the round's jobs end in one autocommit statement.
-    landed: Landed | None = None
+    landed: Landed[Any] | None = None
 
     @property
     def source(self) -> str:
@@ -195,8 +194,8 @@ async def publish_held(publisher: Publisher, held: Sequence[jobs.Job]) -> None:
 
 
 async def _send(publisher: Publisher, batch: Sequence[jobs.Job]) -> list[Any]:
-    """The rows of the batch's jobs in committed inserts; what the kind's `Landed.pick`
-    gave for each row sent."""
+    """The rows of the batch's jobs in committed inserts; what the kind's `Landed.sent`
+    gave for them."""
     landed = publisher.landed
     picked: list[Any] = []
     async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
@@ -204,8 +203,7 @@ async def _send(publisher: Publisher, batch: Sequence[jobs.Job]) -> list[Any]:
             continue
         await insert(publisher.table, rows)
         if landed is not None:
-            picked += [p for p in map(landed.pick, rows) if p is not None]
-            await landed.sent(rows)
+            picked += await landed.sent(rows)
     return picked
 
 

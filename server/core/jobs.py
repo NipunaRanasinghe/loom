@@ -264,7 +264,9 @@ WITH job AS (
 SELECT id, created_at FROM job
 """
 # A ready job, due $13 seconds from now.
-_INSERT = _INSERT_TEMPLATE.format(lease_and_state="now() + make_interval(secs => $13), 'ready', 0, 0")
+_INSERT = _INSERT_TEMPLATE.format(
+    lease_and_state="now() + make_interval(secs => $13), 'ready', 0, 0"
+)
 # A job its writer holds from the start: running under a lease of $13 seconds from the
 # statement's own clock, so the writer's deadline, read before it, ends first.
 _INSERT_HELD = _INSERT_TEMPLATE.format(

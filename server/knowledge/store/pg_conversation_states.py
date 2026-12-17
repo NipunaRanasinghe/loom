@@ -1,24 +1,10 @@
-"""The saved state and tombstone of each conversation message under the Postgres authority:
-`loom.conversation_states` in Postgres, one head per (org, namespace, thread_id, agent,
-msg_id), published to ClickHouse's `loom.conversation_states`
-(schemas/pg_migrations/054_conversation_states.sql; docs/architecture/storage-layout.md,
-"Conversation state").
+"""Conversation message heads under the Postgres authority (`loom.conversation_states`,
+schemas/pg_migrations/089_conversation_states.sql), published to ClickHouse's projection
+of the same name. The rules: docs/architecture/storage-layout.md, "Conversation state".
 
-A head holds a message a user saved, the claim a flag-clearing unsave keeps, the release a
-removing unsave leaves (`released_by`), or a tombstone. A tombstone nobody claimed or
-released leaves Postgres once its projection row has landed (`delete_landed`), and the
-projection keeps it; a release outlasts a later tombstone until retention takes the head.
-A release that names no user (`released_by` '-', no `released_ts`) is what the releaser's
-erasure leaves, what the saver '-' keeps for its claim and what a Postgres restore writes
-back for a release, so a head saved once and now unowned always holds a release; a later
-claim clears it.
-`ts` is the newest `ts` of the message's rows that a writer read, and only rises; `version`
-is the commit's clock in microseconds and rises with every write of a head, so the
-projection's ReplacingMergeTree(version) orders the versions as Postgres committed them.
-
-Each write enqueues its publication in its own transaction (`publish`): one job per
-thread and saver, so a user's erasure cancels exactly the jobs of that user's heads. A
-caller never passes a key Postgres cannot store (`pg.unstorable`).
+Each write enqueues its publication in its own transaction (`publish`), one job per thread
+and saver, so a user's erasure cancels exactly the jobs of that user's heads. A caller
+never passes a key Postgres cannot store (`pg.unstorable`).
 """
 
 from __future__ import annotations
@@ -46,7 +32,8 @@ _NOW_US = "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint"
 _NEXT = f"GREATEST({_NOW_US}, s.version + 1)"
 _COLUMNS = (
     "s.org, s.namespace, s.thread_id, s.agent, s.msg_id, s.user_id, s.is_saved, s.saved_at, "
-    "s.tombstoned_at, s.summary_msg_id, s.released_by, s.released_ts, s.ts, s.version"
+    "s.tombstoned_at, s.summary_msg_id, s.released, s.released_by, s.released_ts, s.ts, "
+    "s.version"
 )
 _KEY = "s.org = $1 AND s.namespace = $2 AND s.thread_id = $3 AND s.agent = $4 AND s.msg_id = $5"
 
@@ -71,7 +58,7 @@ INSERT INTO loom.conversation_states AS s (org, namespace, thread_id, agent, msg
     user_id, is_saved, saved_at, ts, version)
 VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, {_NOW_US})
 ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET is_saved = true,
-    user_id = EXCLUDED.user_id, released_by = '', released_ts = NULL,
+    user_id = EXCLUDED.user_id, released = false, released_by = NULL, released_ts = NULL,
     saved_at = coalesce(s.saved_at, EXCLUDED.saved_at), ts = GREATEST(s.ts, EXCLUDED.ts),
     version = {_NEXT}
 WHERE s.user_id IN ('-', '', EXCLUDED.user_id) AND s.tombstoned_at IS NULL
@@ -85,10 +72,10 @@ SELECT EXISTS (SELECT 1 FROM loom.erased_messages e JOIN loom.erasure_ledger l
       AND e.msg_id = $5 AND l.completed_at IS NULL)
 """
 # An unsave by $6 of a message it saved: the flag cleared, the claim kept. The saver '-'
-# names nobody, so it keeps a release that names no user instead, which a landing keeps.
+# names nobody, so it keeps a release instead, which a landing keeps.
 _CLEAR = f"""
 UPDATE loom.conversation_states s SET is_saved = false, saved_at = NULL,
-    released_by = CASE WHEN $6 = '-' THEN '-' ELSE '' END, version = {_NEXT}
+    released = ($6 = '-'), version = {_NEXT}
 WHERE {_KEY} AND s.is_saved AND s.user_id = $6
 RETURNING {_COLUMNS}
 """
@@ -96,7 +83,7 @@ RETURNING {_COLUMNS}
 # the release, the bound of the rows the unsave deleted.
 _RELEASE = f"""
 UPDATE loom.conversation_states s SET is_saved = false, saved_at = NULL, user_id = '-',
-    released_by = $6, released_ts = s.ts, version = {_NEXT}
+    released = true, released_by = $6, released_ts = s.ts, version = {_NEXT}
 WHERE {_KEY} AND s.is_saved AND s.user_id = $6
 RETURNING {_COLUMNS}
 """
@@ -109,7 +96,7 @@ WITH picked AS (
         AS p(org, namespace, thread_id, agent, msg_id, version)
       ON s.org = p.org AND s.namespace = p.namespace AND s.thread_id = p.thread_id
      AND s.agent = p.agent AND s.msg_id = p.msg_id AND s.version = p.version
-    WHERE s.tombstoned_at IS NOT NULL AND s.user_id = '-' AND s.released_by = ''
+    WHERE s.tombstoned_at IS NOT NULL AND s.user_id = '-' AND NOT s.released
     ORDER BY 1, 2, 3, 4, 5 FOR UPDATE OF s
 ), gone AS (
     DELETE FROM loom.conversation_states s USING picked p
@@ -153,7 +140,9 @@ class Head(NamedTuple):
     saved_at: datetime | None
     tombstoned_at: datetime | None
     summary_msg_id: str
-    released_by: str
+    released: bool
+    # The releasing user and the head's ts then; None for a release that names no user.
+    released_by: str | None
     released_ts: datetime | None
     ts: datetime
     version: int
@@ -168,7 +157,7 @@ class Head(NamedTuple):
         releaser while no tombstone holds it."""
         if self.user_id not in ("-", ""):
             return self.user_id
-        if self.released_by and self.tombstoned_at is None:
+        if self.released_by is not None and self.tombstoned_at is None:
             return self.released_by
         return "-"
 
@@ -226,16 +215,13 @@ async def upsert_tombstones(
 async def claim_saved(
     org: str, namespace: str, key: Key, *, ts: datetime, user_id: str, at: datetime
 ) -> Claimed | None:
-    """A save of `key` by `user_id` at `at`, with `ts` the newest of the message's rows the
-    caller read: the head claimed, and its publication enqueued held, in one transaction.
-    None when another user owns the message, it is tombstoned, or an erasure that has not
-    completed took it (as CH-only answers a message another user owns).
+    """A save of `key` by `user_id` at `at`, `ts` the newest of the message's rows the
+    caller read: the head claimed and its publication enqueued held, in one transaction.
+    None when another user owns the message, it is tombstoned, or an unfinished erasure
+    took it.
 
-    Both checks run after the upsert, while the transaction holds the key's row: an
-    erasure page that committed while the upsert waited on its lock is seen by the next
-    statement, and a tombstone whose head its landed publication deleted is in ClickHouse
-    alone, inserted before that delete. The transaction stays open across the ClickHouse
-    read, with the idle allowance of one read."""
+    The checks run after the upsert, which holds the key's row lock, so an erasure page or
+    a landing that committed meanwhile is seen."""
     thread_id, agent, msg_id = key
     try:
         async with pg.transaction() as conn:
@@ -295,9 +281,8 @@ async def release_saved(
     conn: Any, org: str, namespace: str, key: Key, *, user_id: str
 ) -> Head | None:
     """A removing unsave by `user_id` of a message it saved, in `conn`'s transaction: the
-    head stays, unsaved and unowned, naming the user in `released_by`, and its publication
-    supersedes the saved version in the projection. None when the user has not saved
-    it."""
+    head stays, unsaved and unowned, holding the user's release. None when the user has
+    not saved it."""
     row = await conn.fetchrow(_RELEASE, org, namespace, *key, user_id)
     return None if row is None else _head(row)
 
@@ -339,10 +324,9 @@ async def publish(
 
 async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:
     """In the transaction that completes the publications that sent them, delete the
-    unclaimed tombstone heads of `sent`, each still at the version sent, in statements of
-    at most `pg_publish_insert_rows`: their projection rows have landed and keep the
-    tombstones. A head a later write moved stays, and so does a released one, which a
-    ClickHouse restore reads (`state_restore`). Returns how many."""
+    unclaimed tombstone heads of `sent` that hold no release and are still at the version
+    sent, in statements of at most `pg_publish_insert_rows`; returns how many. Their
+    landed projection rows keep the tombstones."""
     ordered = sorted(set(sent))
     page = settings.pg_publish_insert_rows
     deleted = 0
@@ -450,12 +434,12 @@ async def next_namespace(after: tuple[str, str]) -> tuple[str, str] | None:
 
 async def oldest(org: str, namespace: str) -> datetime | None:
     """The oldest `ts` of the namespace's heads, by the age index."""
-    oldest: datetime | None = await pg.fetchval(
+    at: datetime | None = await pg.fetchval(
         "SELECT min(ts) FROM loom.conversation_states WHERE org = $1 AND namespace = $2",
         org,
         namespace,
     )
-    return oldest
+    return at
 
 
 async def delete_older(
@@ -542,26 +526,25 @@ _WRITTEN_BACK = (
     "saved_at",
     "tombstoned_at",
     "summary_msg_id",
-    "released_by",
+    "released",
     "ts",
     "version",
 )
-# Each version into its head where the head is older or missing. A version's release ($11)
-# is '-' or '': the projection says whether it holds one, not whose.
+# Each version into its head where the head is older or missing. The projection says
+# whether a version holds a release, not whose: one that does keeps the head's releaser.
 _WRITE_BACK = """
 WITH written AS (
     INSERT INTO loom.conversation_states AS s (org, namespace, thread_id, agent, msg_id,
-        user_id, is_saved, saved_at, tombstoned_at, summary_msg_id, released_by, ts, version)
+        user_id, is_saved, saved_at, tombstoned_at, summary_msg_id, released, ts, version)
     SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::bool[], $8::timestamptz[], $9::timestamptz[], $10::text[],
-        $11::text[], $12::timestamptz[], $13::bigint[])
+        $11::bool[], $12::timestamptz[], $13::bigint[])
     ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET
         user_id = EXCLUDED.user_id, is_saved = EXCLUDED.is_saved,
         saved_at = EXCLUDED.saved_at, tombstoned_at = EXCLUDED.tombstoned_at,
-        summary_msg_id = EXCLUDED.summary_msg_id,
-        released_by = CASE WHEN EXCLUDED.released_by = '-'
-            THEN coalesce(nullif(s.released_by, ''), '-') ELSE '' END,
-        released_ts = CASE WHEN EXCLUDED.released_by = '-' THEN s.released_ts END,
+        summary_msg_id = EXCLUDED.summary_msg_id, released = EXCLUDED.released,
+        released_by = CASE WHEN EXCLUDED.released THEN s.released_by END,
+        released_ts = CASE WHEN EXCLUDED.released THEN s.released_ts END,
         ts = EXCLUDED.ts, version = EXCLUDED.version
     WHERE s.version < EXCLUDED.version
     RETURNING 1
@@ -572,8 +555,7 @@ SELECT count(*) FROM written
 
 async def write_back(conn: Any, heads: Sequence[Head]) -> int:
     """Write each of `heads`, versions the projection holds, where the head is older or
-    missing; returns how many changed. A version that holds a release keeps the head's
-    release, or takes one that names no user, and any other holds none."""
+    missing; returns how many changed."""
     ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
     if not ordered:
         return 0
@@ -619,14 +601,14 @@ async def undo_compaction(conn: Any, keys: Collection[FullKey], summary_msg_id: 
     kept = await conn.fetchval(
         f"WITH kept AS (UPDATE loom.conversation_states s SET tombstoned_at = NULL, "
         f"summary_msg_id = '', version = {_NEXT} FROM {keys_sql} "
-        f"WHERE {match} AND (s.user_id <> '-' OR s.released_by <> '') RETURNING 1) "
+        f"WHERE {match} AND (s.user_id <> '-' OR s.released) RETURNING 1) "
         "SELECT count(*) FROM kept",
         *columns,
         summary_msg_id,
     )
     gone = await conn.fetchval(
         f"WITH gone AS (DELETE FROM loom.conversation_states s USING {keys_sql} "
-        f"WHERE {match} AND s.user_id = '-' AND s.released_by = '' RETURNING 1) "
+        f"WHERE {match} AND s.user_id = '-' AND NOT s.released RETURNING 1) "
         "SELECT count(*) FROM gone",
         *columns,
         summary_msg_id,

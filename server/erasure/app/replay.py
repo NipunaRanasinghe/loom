@@ -175,11 +175,9 @@ async def _written_after(entry: Mapping[str, Any]) -> int | None:
         return 0
     after = as_aware_utc(entry["completed_at"]) + timedelta(seconds=1)
     if scope_type == "session":
-        if "pg_cell_jobs.delete" not in steps:
-            return 0
         session = parse_session_scope(value)
         return await steps_pg.pg_session_written_after(
-            org, session.namespace, session.session_id, after
+            org, session.namespace, session.session_id, after, steps
         )
     if scope_type == "user_id":
         # A step that finds the user's rows by who wrote them needs the user's spellings.

@@ -27,7 +27,7 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot, thread_rebuild
+from server.knowledge.app import latch_boot, source_states_boot, state_restore, thread_rebuild
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -448,9 +448,9 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     assert asyncio.run(_LATER_WRITES(_now())) == [(entries[0], None)]
 
 
-def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A session's erasure counts the extraction jobs the session enqueued from the second
-    after it completed, and nothing once its jobs step is recorded."""
+def test_later_writes_counts_a_session_s_postgres_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session's erasure counts what its Postgres steps not yet recorded would delete
+    from the second after it completed, and nothing once every one is recorded."""
     from server.erasure.store import pg_ledger, steps_pg
 
     done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
@@ -477,9 +477,15 @@ def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.Mon
     monkeypatch.setattr(replay, "completed_since", completed_since)
     monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
     monkeypatch.setattr(steps_pg, "pg_session_written_after", session_written_after)
+    steps = {"pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete"}
+    after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
-    assert asked == [("o", "n", "s", done.replace(tzinfo=UTC) + timedelta(seconds=1))]
+    assert asked == [("o", "n", "s", after, steps)]
     marked.add("pg_cell_jobs.delete")
+    asked.clear()
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
+    assert asked == [("o", "n", "s", after, steps - marked)]
+    marked.update(steps)
     asked.clear()
     assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
 
@@ -603,8 +609,67 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
-    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after)) == 0
+    every = set(PG_ONLY_STEPS)
+    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after, every)) == 0
     assert not asked
+
+
+def test_pg_written_after_counts_the_conversation_heads_written_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A message head counts by its version, the commit's clock in microseconds, and in a
+    user's scope by its saver or its releaser, whom a release names alone; a thread head
+    counts by its last write. A session counts its own heads the same way."""
+    import contextlib
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            asked.append((sql, args))
+            return 1
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        asked.append((sql, args))
+        return 2
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    after = _now()
+    heads = {"pg_threads.delete", "pg_conversation_states.delete"}
+    states = "loom.conversation_states t WHERE org = $1 AND {} AND to_timestamp(version / 1e6) > $3"
+    threads = (
+        "loom.conversation_threads t WHERE org = $1 AND {}"
+        " AND updated_at + interval '1 second' > $3"
+    )
+    assert asyncio.run(steps_pg.pg_written_after("o", "user_id", "u1", after, heads)) == 1
+    sql, args = asked.pop()
+    assert args == ("o", "u1", after)
+    assert states.format("(user_id = $2 OR released_by = $2)") in sql
+    assert threads.format("user_id = $2") in sql
+    assert asyncio.run(steps_pg.pg_written_after("o", "namespace", ["a"], after, heads)) == 1
+    sql, _ = asked.pop()
+    assert states.format("namespace = ANY($2::text[])") in sql
+    assert threads.format("namespace = ANY($2::text[])") in sql
+    count = steps_pg.pg_session_written_after
+    assert asyncio.run(count("o", "n", "s", after, {"pg_conversation_states.delete"})) == 2
+    sql, args = asked.pop()
+    assert args == ("o", "n", "s", after)
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND namespace = $2 "
+        "AND thread_id = $3 AND to_timestamp(version / 1e6) > $4)"
+    )
+    assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
+    sql, _ = asked.pop()
+    assert sql.count("SELECT count(*)") == 3 and "loom.conversation_threads" in sql
+    assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -825,8 +890,8 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         return 0
 
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
-    # The thread projection step rebuilds from Postgres heads; it has tests of its own.
-    monkeypatch.setattr(cli_restore, "_thread_projection", no_projection)
+    # The conversation steps work from the Postgres heads; they have tests of their own.
+    monkeypatch.setattr(cli_restore, "_conversations", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -1024,6 +1089,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
     rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
     monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
+    monkeypatch.setattr(state_restore, "reconcile", taking(1, state_restore.Reconciled(sent=3)))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1309,17 +1375,46 @@ def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A rebuild after a failed erasure would copy a head it left back into the projection,
-    so a run with any failure leaves the rebuild to the run again."""
+    so a run with any failure leaves the rebuild, and the message states after it, to the
+    run again, and says so."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     assert _reconcile_json(monkeypatch, apply=True) == 0
     steps = json.loads(capsys.readouterr().out)["steps"]
-    assert [s["step"] for s in steps][-2:] == ["redactions", "thread_projection"]
-    assert steps[-1]["rows"] == 4
+    assert [s["step"] for s in steps][-3:] == [
+        "redactions",
+        "thread_projection",
+        "conversation_states",
+    ]
+    assert (steps[-2]["rows"], steps[-1]["rows"]) == (4, 3)
 
     monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
     assert _reconcile_json(monkeypatch, apply=True) == 1
-    steps = json.loads(capsys.readouterr().out)["steps"]
-    assert "thread_projection" not in [s["step"] for s in steps]
+    out, err = capsys.readouterr()
+    names = [s["step"] for s in json.loads(out)["steps"]]
+    assert "thread_projection" not in names and "conversation_states" not in names
+    assert cli_restore.STATES_SKIPPED in err
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_a_failed_step_before_the_state_step_names_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
+) -> None:
+    """Under `--allow-live` the thread rebuild does not run, and after a failed erasure
+    neither conversation step does; either way a line says the message states were not
+    reconciled. ClickHouse-only has neither step."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(state_restore, "reconcile", AsyncMock(side_effect=AssertionError))
+    since = _now()
+    run = cli_restore._conversations
+    rc = asyncio.run(run(_CH(), "postgres", since, failed=0, live=True, steps=[]))
+    out, err = capsys.readouterr()
+    assert rc == (1 if postgres else 0)
+    assert (cli_restore.THREADS_NOT_REBUILT_LIVE in err) is postgres
+    assert (cli_restore.STATES_SKIPPED in out) is postgres
+    rc = asyncio.run(run(_CH(), "postgres", since, failed=1, live=False, steps=[]))
+    assert rc == 1 and (cli_restore.STATES_SKIPPED in capsys.readouterr().out) is postgres
 
 
 def test_a_failed_entry_prints_its_type_and_code_never_its_message(

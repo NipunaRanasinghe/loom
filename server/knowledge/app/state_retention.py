@@ -2,17 +2,10 @@
 its projection rows leave once `loom.conversations` holds no row of their message
 (docs/architecture/storage-layout.md, "Conversation state").
 
-A round walks the namespaces that hold a head or a projection row in (org, namespace)
-order, across as many passes as it needs, and a new round starts once a day has passed
-since the last one began. In each namespace whose conversation window is set it takes
-V0, the Postgres clock, and C, the oldest `ts` `loom.conversations` still holds below
-the window's cutoff (the cutoff when it holds none). Every head and projection row with
-`ts < C` and `version < V0` governs nothing: its `ts` is the newest of its message's
-rows, all gone. At the round's end one lightweight DELETE takes those rows from the
-projection for every namespace the round swept, then the Postgres heads go namespace by
-namespace. A row written after V0 waits for a later round. The round lives in the
-process: one that stops part way loses what it collected, and the next round collects it
-again.
+A round walks the namespaces that hold a head or a projection row, across as many passes
+as it needs. It lives in this process: a new one starts `pg_sweep_rescan_seconds` after the
+last began, and a restart or a hand-over to another process starts one at once, which
+collects again what the lost round had collected.
 """
 
 from __future__ import annotations
@@ -24,12 +17,11 @@ from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks_multi, rendered_width
+from server.core.datetimes import as_aware_utc
 from server.knowledge.app import thread_retention
 from server.knowledge.store import pg_conversation_states as states
+from server.settings import settings
 from server.workers import pass_context
-
-# A new round starts once this long has passed since the last one began.
-_ROUND_S = 86_400  # not a setting: rows past their window cost only storage
 
 # Seams for the tests: the budget's clock and the wall clock.
 _clock = time.monotonic
@@ -96,10 +88,6 @@ async def _next_namespace(ch: Any, after: tuple[str, str]) -> tuple[str, str] | 
     return min((ns for ns in (projected, held) if ns is not None), default=None)
 
 
-def _utc(at: datetime) -> datetime:
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-
-
 async def _visit(ch: Any, org: str, namespace: str, days: int, now: float) -> Swept | None:
     """The namespace's entry of the round; None when its window is unset or neither store
     holds a row past it."""
@@ -113,10 +101,10 @@ async def _visit(ch: Any, org: str, namespace: str, days: int, now: float) -> Sw
             _OLDEST, params={"org": org, "ns": namespace, "c0": c0.replace(tzinfo=None)}
         )
     projected = row is not None and row["state"] is not None
-    if not projected and (held is None or _utc(held) >= c0):
+    if not projected and (held is None or as_aware_utc(held) >= c0):
         return None
-    turn = None if row is None else row["turn"]
-    return Swept(org, namespace, c0 if turn is None else _utc(turn), v0)
+    turn = None if row is None else as_aware_utc(row["turn"])
+    return Swept(org, namespace, c0 if turn is None else turn, v0)
 
 
 async def _finish(ch: Any, swept: list[Swept], batch: int) -> int:
@@ -164,7 +152,8 @@ async def walk(ch: Any, *, batch: int, until: float) -> thread_retention.Expired
     at the round's end, delete what it collected."""
     global _round
     now = _now()
-    if _round is None or (_round.after is None and now - _round.began >= _ROUND_S):
+    rescan = settings.pg_sweep_rescan_seconds
+    if _round is None or (_round.after is None and now - _round.began >= rescan):
         _round = _Round(began=now)
     current = _round
     out = thread_retention.Expired()
