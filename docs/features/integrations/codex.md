@@ -256,8 +256,7 @@ the file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable uns
 are not Loom documents, the skill relays the server's `loom:` notice
 [as under Claude Code](claude-code.md#the-instruction-block) and never turns them on
 itself: an admin of the repository runs `loom docs enable --repo <repo>` in their own
-terminal
-([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
+terminal ([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

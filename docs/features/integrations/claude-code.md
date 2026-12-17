@@ -628,25 +628,27 @@ endings, and no server is called. Without `--write`, setup prints the same chang
 those cases: what to take out, what to add and where. The block applies from the next
 session. Commit the file: teammates get the block from the repository.
 
-Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
-it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
-rule was checked on Claude Code 2.1.333; in a session, `/context` lists the instruction
-files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
-text, setup therefore puts the block in `AGENTS.md` and creates no `CLAUDE.md`: a
-`CLAUDE.md` holding only the block would replace the repository's own instructions in
-every session. Where prompts get no pointers and a `CLAUDE.md` holds only the block beside
-an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
-that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the block out of that
-`CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
-`CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the
-file or its `.claude` folder), one an `AGENTS.md` links to, or one with a hard link, is a
-layout of your own: setup does not clear it, since emptying it would empty the file it
-shares, and the session-start line, the status and setup say that `AGENTS.md` is not read
-and that you move the block. Setup still updates the block in such a file, and takes it out
-where prompts get pointers. A change setup makes through a link lands in the file the link
-names, and its line names that file; the line for a file with a hard link says its other
-name changes too. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
-replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only
+where it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count.
+The rule was checked on Claude Code 2.1.333; in a session, `/context` lists the
+instruction files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or
+one without text, setup therefore puts the block in `AGENTS.md` and creates no
+`CLAUDE.md`: a `CLAUDE.md` holding only the block would replace the repository's own
+instructions in every session. Where prompts get no pointers and a `CLAUDE.md` holds only
+the block beside an `AGENTS.md` with text of its own, the session-start line and
+`/clickhouse-loom:loom-status` say that `AGENTS.md` is not read, and
+`/clickhouse-loom:loom-setup` says to take the block out of that `CLAUDE.md` and put it
+in `AGENTS.md`. With `--write` it makes that change and leaves the `CLAUDE.md` empty, for
+you to delete. A `CLAUDE.md` reached through a symbolic link (the file or its `.claude`
+folder), one an `AGENTS.md` links to, or one with a hard link, is a layout of your own:
+setup does not clear it, since emptying it would empty the file it shares, and the
+session-start line, the status and setup name the file it shares, say that `AGENTS.md` is
+not read and say to move the block and change the link. Setup still updates the block in
+such a file, and takes it out where prompts get pointers. A change setup makes through a
+link lands in the file the link names, and its line names that file; the line for a file
+with a hard link says its other name changes too. A `CLAUDE.md` with a line of your own
+stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to
+have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
 telemetry off, as the default of its **Project instructions** setting in `/config`. An

@@ -41,6 +41,7 @@ import {
   instructionBlock,
   noBlockReason,
   promptsGetPointers,
+  reachNote,
   SHARED_BY_LINK,
   setupPointers,
   unreadCause,
@@ -55,16 +56,7 @@ import { lastLookup } from "../lib/repo-scope.mjs";
  *  block-only CLAUDE.md it does not clear because a link shares it. */
 function linesFor(done, write) {
   const { file, action, emptied, cleared, imports, aboveGenerated, shadows } = done;
-  // What else a change reaches: the file a symbolic link (the file's or a folder's) lands it in, which may be
-  // outside the checkout, and the other name a hard link gives the file.
-  const named = (path, { target, hardLinked }) => {
-    const notes = [
-      ...(target ? [`through a symbolic link, in ${target}`] : []),
-      ...(hardLinked ? ["its file has another name through a hard link, which changes too"] : []),
-    ];
-    return notes.length ? `${path} (${notes.join("; ")})` : path;
-  };
-  const at = named(file, done);
+  const at = reachNote(file, done);
   const lines = [];
   // A cleared CLAUDE.md that then takes the import line is not left empty.
   if (cleared)
@@ -92,7 +84,7 @@ function linesFor(done, write) {
   lines.push(said[action]);
   if (imports) {
     const why = `Claude Code does not read ${file} by itself while ${unreadCause(imports)}`;
-    const importer = named(imports.importer, imports);
+    const importer = reachNote(imports.importer, imports);
     lines.push(
       write
         ? `${importer} now holds the line \`${imports.line}\`: ${why}`
@@ -100,7 +92,7 @@ function linesFor(done, write) {
     );
   }
   if (shadows)
-    lines.push(`${file} holds only the Loom block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`);
+    lines.push(`${at} holds only the Loom block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`);
   return lines;
 }
 

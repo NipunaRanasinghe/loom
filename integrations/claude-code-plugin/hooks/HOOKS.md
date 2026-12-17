@@ -839,40 +839,41 @@ in.
   `readonly` one no write sentence. With no collection or no reply, the hook is
   silent.
 - **loom-session-start, setup line.** In a checkout whose instruction file
-  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
-  where CLAUDE.md imports it, or where no CLAUDE.md holds text)
-  lacks the block the `loom-setup` skill gives, or holds one from an older
-  plugin or with edits, one `Loom:` line says so and names the command, at
-  most once a day for each instruction file (a marker among the tmp state
-  files, which the daily sweep removes). Where this session's prompts get
-  pointers (under `on`, and under `auto` where the index is the checkout's
-  own repository's; under neither while the index is being built or after
-  it stopped on an error; whatever `prompt_context` says) setup adds no block:
-  the line says nothing of a file without one, and names a block the file
-  holds as one setup removes; under `auto` only a block that is not the
-  current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
-  its own. Where prompts get no pointers the line names, under the same
-  daily limit, a CLAUDE.md that holds
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, where
+  CLAUDE.md imports it, or where no CLAUDE.md holds text) lacks the block the
+  `loom-setup` skill gives, or holds one from an older plugin or with edits,
+  one `Loom:` line says so and names the command, at most once a day for each
+  instruction file (a marker among the tmp state files, which the daily sweep
+  removes). Where this session's prompts get pointers (under `on`, and under
+  `auto` where the index is the checkout's own repository's; under neither
+  while the index is being built or after it stopped on an error; whatever
+  `prompt_context` says) setup adds no block: the line says nothing of a file
+  without one, and names a block the file holds as one setup removes; under
+  `auto` only a block that is not the current text, or one alone in a
+  CLAUDE.md beside an AGENTS.md with text of its own. Where prompts get no
+  pointers the line names, under the same daily limit, a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where no CLAUDE.md holds text, so the repository's own
   instructions reach no session until the block moves into AGENTS.md (setup
   shows how; `--write` moves it). Setup does not clear such a CLAUDE.md that a
   link shares (reached through a symbolic link, the file or its `.claude`
-  folder; one an AGENTS.md links to; or one with a hard link): for it the line names the
-  AGENTS.md it hides, says to move the block by hand, and names no command.
-  Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
-  unread on this machine, with the file that keeps it unread: a
+  folder; one an AGENTS.md links to; or one with a hard link): for it the line
+  names the file the link shares and the AGENTS.md it hides, says to move the
+  block and change the link by hand, and names no command. Where prompts get
+  no pointers it also names a current block in an AGENTS.md that Claude Code
+  leaves unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
   Where that file, or the path its links resolve to, is Claude Code's own
-  CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
-  says so. Where prompts get no pointers setup prints the line that imports
-  AGENTS.md for the root's CLAUDE.md, and adds it with `--write`. The block names a code tool, so the line is printed only when
-  this session's own repository lookup found the checkout in an index:
-  silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
-  checkout with no git remote or that no index holds, when the lookup did not
-  answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
-  writes to the repository, and a command the line names prints the change
-  and writes it only with `--write`.
+  CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line says
+  so. Where prompts get no pointers setup prints the line that imports
+  AGENTS.md for the root's CLAUDE.md, and adds it with `--write`. The block
+  names a code tool, so the line is printed only when this session's own
+  repository lookup found the checkout in an index: silent in memory mode and
+  with `LOOM_CODE_MAP=false` (no lookup runs), in a checkout with no git
+  remote or that no index holds, when the lookup did not answer, and with
+  `LOOM_SETUP_LINE=off`. The hook reads the file and never writes to the
+  repository, and a command the line names prints the change and writes it
+  only with `--write`.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace, token); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts

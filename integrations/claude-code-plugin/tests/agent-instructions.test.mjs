@@ -883,11 +883,11 @@ test("a CLAUDE.md that is a hard link of AGENTS.md is that file too: setup write
 
 /** What to do about a block-only CLAUDE.md a link shares, which setup does not clear. */
 const SHARED_BY_LINK =
-  "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md " +
-  "without text yourself";
-/** What setup says of such a file. */
-const sharedByLinkLine = (claude, agents) =>
-  `${claude} holds only the Loom block, so Claude Code reads it and not ${agents}; ${SHARED_BY_LINK}`;
+  "setup does not clear a CLAUDE.md a link shares, since emptying it empties the file it shares too, so move the " +
+  "block into that AGENTS.md and change the link yourself";
+/** What setup says of such a file, `at` naming it with the file it shares. */
+const sharedByLinkLine = (at, agents) =>
+  `${at} holds only the Loom block, so Claude Code reads it and not ${agents}; ${SHARED_BY_LINK}`;
 
 test("a CLAUDE.md that is a link to a file of the block alone is the person's layout: setup empties neither and says so", (t) => {
   const opts = { client: "claude-code" };
@@ -899,11 +899,14 @@ test("a CLAUDE.md that is a link to a file of the block alone is the person's la
     const claude = path.join(root, "CLAUDE.md");
     const shadows = path.join(root, rules);
     if (!linkFile(target, claude)) return t.skip("the system refuses a file symlink");
+    // Every line names the file the link shares, which emptying the CLAUDE.md would empty.
+    const shared = fs.realpathSync(path.join(root, target));
+    const at = `${claude} (through a symbolic link, in ${shared})`;
     const status = instructionStatus(root, "claude-code");
-    assert.deepEqual(status, { file: claude, state: "linked", client: "claude-code", shadows }, target);
+    assert.deepEqual(status, { file: claude, state: "linked", client: "claude-code", shadows, target: shared }, target);
     assert.equal(
       missingBlockMessage(status),
-      `${claude} holds only the Loom instruction block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`,
+      `${at} holds only the Loom instruction block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`,
       target,
     );
     assert.equal(
@@ -911,14 +914,15 @@ test("a CLAUDE.md that is a link to a file of the block alone is the person's la
       `Loom: ${missingBlockMessage(status)}. Tell the user once.`,
       target,
     );
-    assert.deepEqual(applyInstructions(root, opts), [{ file: claude, action: "unchanged", shadows }], target);
-    assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", shadows }, target);
+    const step = { file: claude, action: "unchanged", target: shared, shadows };
+    assert.deepEqual(applyInstructions(root, opts), [step], target);
+    assert.deepEqual(apply(root, opts), step, target);
     assert.equal(fs.readFileSync(path.join(root, target), "utf8"), `${BLOCK}\n`, target);
     assert.ok(fs.lstatSync(claude).isSymbolicLink(), target);
     for (const print of [true, false])
       assert.equal(
         setup(root, [], { LOOM_MODE: "code" }, scratch(), { print }).stdout,
-        `loom: the Loom block is already current in ${claude}\nloom: ${sharedByLinkLine(claude, shadows)}\n`,
+        `loom: the Loom block is already current in ${claude}\nloom: ${sharedByLinkLine(at, shadows)}\n`,
         target,
       );
   }
@@ -952,7 +956,7 @@ test("a linked block-only CLAUDE.md with an older block gets the current one thr
   assert.equal(
     setup(root, [], { LOOM_MODE: "code" }).stdout,
     `loom: updated the Loom block in ${claude} (through a symbolic link, in ${dotfile})\n` +
-      `loom: ${sharedByLinkLine(claude, agents)}\n`,
+      `loom: ${sharedByLinkLine(`${claude} (through a symbolic link, in ${dotfile})`, agents)}\n`,
   );
   assert.deepEqual(
     [dotfile, agents].map((f) => fs.readFileSync(f, "utf8")),
@@ -963,14 +967,14 @@ test("a linked block-only CLAUDE.md with an older block gets the current one thr
 
 test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, is the person's layout too", (t) => {
   const opts = { client: "claude-code" };
-  const unchanged = (root, file, shadows, label) => {
+  const unchanged = (root, file, shadows, label, shared = {}) => {
     assert.deepEqual(
       instructionStatus(root, "claude-code"),
-      { file, state: "linked", client: "claude-code", shadows },
+      { file, state: "linked", client: "claude-code", shadows, ...shared },
       label,
     );
-    assert.deepEqual(applyInstructions(root, opts), [{ file, action: "unchanged", shadows }], label);
-    assert.deepEqual(apply(root, opts), { file, action: "unchanged", shadows }, label);
+    assert.deepEqual(applyInstructions(root, opts), [{ file, action: "unchanged", ...shared, shadows }], label);
+    assert.deepEqual(apply(root, opts), { file, action: "unchanged", ...shared, shadows }, label);
     assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`, label);
   };
   // A .claude folder that links to a folder outside the checkout, whose CLAUDE.md holds only the block.
@@ -980,7 +984,9 @@ test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, i
   fs.writeFileSync(inShared, `${BLOCK}\n`);
   fs.symlinkSync(shared, path.join(root, ".claude"), "junction");
   const claude = path.join(root, ".claude", "CLAUDE.md");
-  unchanged(root, claude, path.join(root, "AGENTS.md"), "linked .claude folder");
+  unchanged(root, claude, path.join(root, "AGENTS.md"), "linked .claude folder", {
+    target: fs.realpathSync(inShared),
+  });
   // A CLAUDE.md of its own there takes the block, and the line names the file in the folder the link names.
   fs.writeFileSync(inShared, RULES);
   assert.equal(
@@ -1056,9 +1062,14 @@ test("a block-only CLAUDE.md with a hard link is shared too: clearing it would e
     path.join(root, f),
   );
   if (!hardLink(claude, agents)) return t.skip("the system refuses a hard link");
-  const status = { file: claude, state: "linked", client: "claude-code", shadows: rules };
+  const status = { file: claude, state: "linked", client: "claude-code", shadows: rules, hardLinked: true };
   assert.deepEqual(instructionStatus(root, "claude-code"), status);
-  assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", shadows: rules });
+  assert.equal(
+    missingBlockMessage(status),
+    `${claude} (its file has another name through a hard link, which changes too) holds only the Loom instruction ` +
+      `block, so Claude Code reads it and not ${rules}; ${SHARED_BY_LINK}`,
+  );
+  assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", hardLinked: true, shadows: rules });
   assert.deepEqual(
     [claude, agents].map((f) => fs.readFileSync(f, "utf8")),
     [`${BLOCK}\n`, `${BLOCK}\n`],
@@ -1071,7 +1082,7 @@ test("a block-only CLAUDE.md with a hard link is shared too: clearing it would e
   if (!hardLink(copy, otherClaude)) return t.skip("the system refuses a hard link between these folders");
   const shadows = path.join(other, "AGENTS.md");
   assert.deepEqual(instructionStatus(other, "claude-code"), { ...status, file: otherClaude, shadows });
-  assert.deepEqual(apply(other, opts), { file: otherClaude, action: "unchanged", shadows });
+  assert.deepEqual(apply(other, opts), { file: otherClaude, action: "unchanged", hardLinked: true, shadows });
   assert.equal(fs.readFileSync(copy, "utf8"), `${BLOCK}\n`);
   // A removal the person asks for empties the file in place, and its line says the other name changes too.
   assert.equal(

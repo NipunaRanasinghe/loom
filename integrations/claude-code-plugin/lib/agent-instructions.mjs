@@ -469,8 +469,9 @@ export function noBlockReason(dir, mode, asked = {}) {
 }
 
 /** Where the repository's block stands for `client`: {file, state, client},
- *  `because` and `spelled` for "unread" (`missingImport`), and `shadows` for
- *  "linked". The state is the block's (`blockState`), "alone" for a
+ *  `because` and `spelled` for "unread" (`missingImport`), and `shadows`, with
+ *  `target` and `hardLinked` for the file it shares (`reach`), for "linked".
+ *  The state is the block's (`blockState`), "alone" for a
  *  CLAUDE.md that holds only the block beside the repository's AGENTS.md
  *  (`blockOnlyClaude`), "linked" for such a file that setup does not clear
  *  and the AGENTS.md it keeps unread (`agentsHiddenByLink`), or "unread"
@@ -491,7 +492,7 @@ export function instructionStatus(root, client, pointers = false, shared = false
     return { file, state: shared && state === "current" && !blockOnly ? "current" : "unneeded", client };
   }
   const shadows = blockOnly && agentsHiddenByLink(root, blockOnly);
-  if (shadows) return { file, state: "linked", client, shadows };
+  if (shadows) return { file, state: "linked", client, shadows, ...reach(root, blockOnly) };
   if (blockOnly) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
   if (!unread) return { file, state, client };
@@ -514,7 +515,9 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
  *  (`cleared`), so Claude Code reads the repository's instructions again;
  *  where a link shares that CLAUDE.md, the step does not clear it
- *  and `shadows` names the AGENTS.md it keeps unread (`agentsHiddenByLink`).
+ *  and `shadows` names the AGENTS.md it keeps unread (`agentsHiddenByLink`),
+ *  with `target` and `hardLinked` for the file it shares, also where the
+ *  block is current.
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
@@ -561,7 +564,7 @@ function stageInstructions(root, client, remove, view) {
     file,
     action: ACTION[state],
     ...(above ? { aboveGenerated: true } : {}),
-    ...(state === "current" ? {} : through),
+    ...(state === "current" && !shadows ? {} : through),
     ...(cleared ? { cleared } : {}),
     ...(shadows ? { shadows } : {}),
   };
@@ -626,7 +629,18 @@ export function unreadCause({ because, spelled }) {
 
 /** What to do about a block-only CLAUDE.md that setup does not clear (`agentsHiddenByLink`). */
 export const SHARED_BY_LINK =
-  "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
+  "setup does not clear a CLAUDE.md a link shares, since emptying it empties the file it shares too, so move the block into that AGENTS.md and change the link yourself";
+
+/** `path` with what else a change to it reaches (`reach`): the file a
+ *  symbolic link (the file's or a folder's) lands it in, which may be outside
+ *  the checkout, and the other name a hard link gives the file. */
+export function reachNote(path, { target, hardLinked }) {
+  const notes = [
+    ...(target ? [`through a symbolic link, in ${target}`] : []),
+    ...(hardLinked ? ["its file has another name through a hard link, which changes too"] : []),
+  ];
+  return notes.length ? `${path} (${notes.join("; ")})` : path;
+}
 
 /** What a check says about a repository whose block is not as setup leaves
  *  it (`instructionStatus`), with the command the person types: the skill
@@ -640,7 +654,7 @@ export function missingBlockMessage(status) {
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` shows how to move the block into AGENTS.md`;
   if (state === "linked")
-    return `${file} holds only the Loom instruction block, so Claude Code reads it and not ${status.shadows}; ${SHARED_BY_LINK}`;
+    return `${reachNote(file, status)} holds only the Loom instruction block, so Claude Code reads it and not ${status.shadows}; ${SHARED_BY_LINK}`;
   if (state === "unread")
     return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(status)}; \`${run}\` shows the line that imports it, for the root's CLAUDE.md`;
   return state === "outdated"
