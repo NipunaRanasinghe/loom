@@ -311,7 +311,7 @@ async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str
 # reach the copy. It has no statement: a build from the marker's migration, 162, removes
 # from the copy on its erasures and redactions alone, short of another writer's documents
 # that name an erased user, and an older one on none.
-COPY_MIGRATION = 262
+COPY_MIGRATION = 263
 
 
 async def check_live_builds(ch: Any) -> None:

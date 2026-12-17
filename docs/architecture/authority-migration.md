@@ -328,7 +328,7 @@ so the largest namespace, or the org's refusals, bound that wait too. A build be
 one lacks the privacy purge's, the org deletion's and the release's removal and a user's
 erasure's removal of another writer's heads that name the user, and one before migration 162
 the marker and every removal. So `--precopy` refuses while a live process of any deployment
-sharing the database reports a schema version below 262 (`COPY_MIGRATION`, a migration with
+sharing the database reports a schema version below 263 (`COPY_MIGRATION`, a migration with
 no statement that marks this build), every replica runs this build with `LOOM_PG_DSN` set to
 the mover's Postgres before the first pass, and no command of an earlier build (an erasure
 resumed from an older install, say) runs until the move ends.
