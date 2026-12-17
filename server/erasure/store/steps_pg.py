@@ -1331,17 +1331,6 @@ async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
     return deleted
 
 
-async def _rewrite_registry(org: str, where: str, sets: str, arg: str) -> int:
-    """`sets` on the registry head's rows `where` names, `$2` bound to `arg`, with the
-    step's mark. The rows rewritten."""
-    if pg.unstorable((org, arg)):
-        return 0
-    async with grant_cache.writing() as w:
-        rewritten = await pg_registry.rewrite(w, org, where, sets, arg)
-        await _mark_step(w.conn, org)
-    return len(rewritten)
-
-
 async def mark_pg_step(org: str) -> None:
     """The step's mark alone, for a step whose writes each commit in a transaction of their
     own: after the last, so a copy restored from between two of them lacks it."""
@@ -1354,12 +1343,19 @@ async def mark_pg_step(org: str) -> None:
 async def retire_pg_personal_collection_by_user(org: str, user_id: str) -> int:
     """The user's personal collection out of the registry head, and the user's id off its
     row."""
-    return await _rewrite_registry(
-        org,
-        "namespace = $2 AND active",
-        "active = false, owner_email = '', description = '', title = ''",
-        personal_name(org, "user:" + user_id),
-    )
+    personal = personal_name(org, "user:" + user_id)
+    if pg.unstorable((org, personal)):
+        return 0
+    async with grant_cache.writing() as w:
+        retired = await pg_registry.rewrite(
+            w,
+            org,
+            "namespace = $2 AND active",
+            "active = false, owner_email = '', description = '', title = ''",
+            personal,
+        )
+        await _mark_step(w.conn, org)
+    return len(retired)
 
 
 async def pg_collections_created_by(org: str, user_id: str) -> list[str]:
