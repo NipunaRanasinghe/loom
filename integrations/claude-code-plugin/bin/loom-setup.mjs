@@ -1,38 +1,42 @@
 #!/usr/bin/env node
-// Sets Loom up in the repository it is run from: writes the instruction block
-// into CLAUDE.md (AGENTS.md under Codex, where CLAUDE.md imports it, and
-// where the repository has AGENTS.md and no CLAUDE.md with text), between
-// markers, creating the file when there is none. A second run changes
-// nothing; a run after the block's wording changed replaces the block in
-// place; nothing outside the markers is touched, but for two cases beside an
-// AGENTS.md. A CLAUDE.md that holds only the block is deleted and the block
-// goes into the AGENTS.md: Claude Code reads AGENTS.md only where it finds no
-// CLAUDE.md. Where a CLAUDE.local.md, or a CLAUDE.md of the person's own in
-// a folder above the checkout, keeps that AGENTS.md unread, the root's
-// CLAUDE.md gets the line that imports it, which every machine reads.
+// Sets Loom up in the repository it is run from. By default it changes no
+// file: it prints the instruction block and the file it belongs in, CLAUDE.md
+// (AGENTS.md under Codex, where CLAUDE.md imports it, and where the
+// repository has AGENTS.md and no CLAUDE.md with text), for the person to
+// paste. `--write` makes that change, between markers, creating the file when
+// there is none. A second run changes nothing; a run after the block's
+// wording changed replaces the block in place; nothing outside the markers is
+// touched, but for two cases beside an AGENTS.md. A CLAUDE.md that holds only
+// the block keeps Claude Code from reading that AGENTS.md: the block goes
+// into the AGENTS.md and out of the CLAUDE.md, which stays, empty. Where a
+// CLAUDE.local.md, or a CLAUDE.md of the person's own in a folder above the
+// checkout, keeps that AGENTS.md unread, the root's CLAUDE.md gets the line
+// that imports it, which every machine reads. Setup deletes no file.
 //
-//   node loom-setup.mjs            write or update the block, or remove it
-//                                  where prompts get pointers
-//   node loom-setup.mjs --remove   take the block out again
+//   node loom-setup.mjs                     print the change: the block to add,
+//                                           update or remove, and where
+//   node loom-setup.mjs --write             make that change
+//   node loom-setup.mjs --remove [--write]  the same, to take the block out
 //
-// The block names a code tool, so nothing is written for an install in
-// memory mode (the mode the installed MCP endpoint selects, as the last
-// session saved it, else LOOM_MODE) or in a checkout a session found
-// unindexed. Nor is one written where prompts get the index's pointers (the
-// `prompt_pack` option as the last session saved it, else LOOM_PROMPT_PACK):
-// under `on`, and under `auto` where the hooks' last lookup found the
-// checkout's own repository in an index of their server; under neither
-// while that lookup's index is being built or after it stopped on an error,
-// where the block is written. The pointers of a
-// search answer say of themselves what the block would. A run there takes
-// out the block the file holds, as `--remove` does, and then the block of
-// the AGENTS.md Claude Code reads once a CLAUDE.md that held only the block
-// is gone. A run after the option or the index changed writes the block or
-// removes it. The `prompt_context` option changes neither. The only request
-// is an agent token's exchange, at the hooks' server, where the saved one
-// expired.
+// The block names a code tool, so there is none for an install in memory
+// mode (the mode the installed MCP endpoint selects, as the last session
+// saved it, else LOOM_MODE) or in a checkout a session found unindexed. Nor
+// is there one where prompts get the index's pointers (the `prompt_pack`
+// option as the last session saved it, else LOOM_PROMPT_PACK): under `on`,
+// and under `auto` where the hooks' last lookup found the checkout's own
+// repository in an index of their server; under neither while that lookup's
+// index is being built or after it stopped on an error, where the block
+// belongs. The pointers of a search answer say of themselves what the block
+// would. A run there takes out the block the file holds, as `--remove` does,
+// and then the block of the AGENTS.md Claude Code reads once a CLAUDE.md that
+// held only the block has no text. A run after the option or the index
+// changed adds the block or removes it. The `prompt_context` option changes
+// neither. The only request is an agent token's exchange, at the hooks'
+// server, where the saved one expired.
 import {
   applyInstructions,
+  changesFile,
+  instructionBlock,
   noBlockReason,
   promptsGetPointers,
   setupPointers,
@@ -43,38 +47,44 @@ import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 
-const SAID = {
-  written: "wrote the Loom block to",
-  updated: "updated the Loom block in",
-  unchanged: "the Loom block is already current in",
-  moved:
-    "deleted the CLAUDE.md that held only the Loom block, which kept Claude Code from reading " +
-    "the repository's own instructions; the block is in",
-  removed: "removed the Loom block from",
-  absent: "no Loom block in",
-};
-
-/** What a run that added the import line says: the file that holds the line,
- *  why the block's file went unread (`unreadCause`), the CLAUDE.md it deleted
- *  when that is another file, and the block's file. */
-const imported = (done) => {
-  const { file, importer, line, deleted } = done;
-  return (
-    `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself ` +
-    `while ${unreadCause(done)}` +
-    `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`
-  );
-};
-
-/** What a run did, for its line: a removal that left the file empty deleted it. */
-const lineFor = (done) => {
-  if (done.action === "imported") return imported(done);
-  if (done.deleted) return `deleted ${done.deleted}, which held only the Loom block`;
-  return `${SAID[done.action]} ${done.file}`;
-};
+/** What a step did (`write`) or would do, one line each: a block-only
+ *  CLAUDE.md it clears, the block's own change, the import line it adds. */
+function linesFor(done, write) {
+  const { file, action, emptied, cleared, imports } = done;
+  const lines = [];
+  if (cleared)
+    lines.push(
+      write
+        ? `took the Loom block out of ${cleared}, which held nothing else and kept Claude Code from reading ` +
+            "the repository's own instructions; the file stays, empty"
+        : `take the Loom block out of ${cleared}: it holds nothing else and keeps Claude Code from reading ` +
+            "the repository's own instructions",
+    );
+  const said = {
+    written: write ? `wrote the Loom block to ${file}` : `add the Loom block below to ${file}`,
+    updated: write ? `updated the Loom block in ${file}` : `replace the Loom block in ${file} with the one below`,
+    unchanged: `the Loom block is already current in ${file}`,
+    removed: write
+      ? `removed the Loom block from ${file}${emptied ? ", which stays, empty" : ""}`
+      : `remove the Loom block, the lines from \`<!-- loom:start\` to \`<!-- loom:end -->\`, from ${file}` +
+        (emptied ? ", which then holds nothing else" : ""),
+    absent: `no Loom block in ${file}`,
+  };
+  lines.push(said[action]);
+  if (imports) {
+    const why = `Claude Code does not read ${file} by itself while ${unreadCause(imports)}`;
+    lines.push(
+      write
+        ? `${imports.importer} now holds the line \`${imports.line}\`: ${why}`
+        : `add the line \`${imports.line}\` to ${imports.importer}: ${why}`,
+    );
+  }
+  return lines;
+}
 
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
+const write = args.includes("--write");
 const root = gitToplevel(process.cwd()) || process.cwd();
 // The token, its exchange and the lookup's cache key are the hooks' own, on
 // their server. A saved invalid endpoint reads as mode null below.
@@ -88,39 +98,37 @@ const mode = installMode();
 // endpoint (mode null) names no server.
 const asked = mode === null ? {} : { serverUrl: hooksServerUrl() };
 const reason = remove ? "" : noBlockReason(root, mode, asked);
-if (args.some((a) => a !== "--remove")) {
-  process.stderr.write("usage: loom-setup.mjs [--remove]\n");
+if (args.some((a) => a !== "--remove" && a !== "--write")) {
+  process.stderr.write("usage: loom-setup.mjs [--write] [--remove]\n");
   process.exitCode = 2;
 } else if (reason) {
-  process.stdout.write(`loom: ${reason}: nothing written\n`);
+  process.stdout.write(`loom: ${reason}: this checkout gets no block\n`);
 } else {
   try {
     const setting = setupPointers(process.env, installPointers());
     const lookup = remove ? null : lastLookup(root, undefined, asked);
     const pointers = !remove && promptsGetPointers(setting, lookup);
-    const apply = () =>
-      applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
+    const client = entryIsFixed() ? "codex" : "claude-code";
+    const steps = applyInstructions(root, { client, remove, pointers, write });
+    const lines = [];
     // What setup read, not what a prompt gets: under `on` the choice depends
     // on the lookup only for an index that is not ready (one that found the
     // checkout in no index ended the run above), and `prompt_context` is not
     // read.
-    const why = pointers
-      ? `\`prompt_pack\` is \`${setting}\`` +
-        (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +
-        ", so setup writes no block: "
-      : "";
-    const report = (done) => process.stdout.write(`loom: ${why}${lineFor(done)}\n`);
-    let done = apply();
-    report(done);
-    // A removal that deleted a CLAUDE.md leaves Claude Code reading the
-    // AGENTS.md beside it: where that file holds a block too, it goes as well.
-    while (pointers && done.action === "removed") {
-      done = apply();
-      if (done.action === "removed") report(done);
-    }
+    if (pointers)
+      lines.push(
+        `\`prompt_pack\` is \`${setting}\`` +
+          (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +
+          ", so this checkout needs no block",
+      );
+    for (const done of steps) lines.push(...linesFor(done, write));
     // The person's own text on the repository's Markdown files, from the
     // lookup the hooks cached: setup asks the server nothing.
-    if (lookup?.documentsNotice) process.stdout.write(`loom: ${lookup.documentsNotice}\n`);
+    if (lookup?.documentsNotice) lines.push(lookup.documentsNotice);
+    if (!write && steps.some(changesFile))
+      lines.push("setup changed no file: make this change yourself, or run setup again with `--write`");
+    const block = !write && steps.some((d) => d.action === "written" || d.action === "updated");
+    process.stdout.write(lines.map((line) => `loom: ${line}\n`).join("") + (block ? `\n${instructionBlock()}\n` : ""));
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);
     process.exitCode = 1;

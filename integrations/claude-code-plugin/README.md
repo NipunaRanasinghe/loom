@@ -595,21 +595,22 @@ Then set Loom up in each repository whose prompts get no code pointers
 (`prompt_pack` is `off`, or at its default the index the checkout matched is
 another repository's), and in one whose index is still being built or stopped
 on an error, where a prompt may get none: run `/clickhouse-loom:loom-setup` in a session
-there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
+there. It prints a short block for the repository's `CLAUDE.md` (`AGENTS.md`
 where `CLAUDE.md` imports it, and where the repository has no `CLAUDE.md`:
-there setup adds one that imports `AGENTS.md` if a `CLAUDE.md` of your own
-keeps Claude Code from reading it). The block says `loom_code_search` is for
+there setup also gives the `CLAUDE.md` that imports `AGENTS.md` if a `CLAUDE.md` of your own
+keeps Claude Code from reading it), and changes no file: paste it, or run
+`/clickhouse-loom:loom-setup --write` to have setup write it. Setup deletes no file. The block says `loom_code_search` is for
 code the agent's own search misses and for a task that names no file or
 symbol. Without it the agent rarely searches the index: it
 follows its project's instruction file, not a tool listing. Where prompts get the index's pointers
 (`prompt_pack` at its default where the checkout's own repository is indexed, or `on`; in
 both, an index that is ready) the
 checkout needs no block, since the pointer block of a search answer says what to do with it:
-setup writes none there and removes the one it finds. Run setup again after changing the option or once the
+setup adds none there and removes the one it finds. Run setup again after changing the option or once the
 repository's index is ready (`prompt_context` does not change
-the block). `/clickhouse-loom:loom-setup --remove`
+the block). `/clickhouse-loom:loom-setup --remove --write`
 takes it out. Memory needs no line, since the hooks put it in the
-session, so setup writes nothing in `memory` [mode](#modes) or in a checkout
+session, so setup has no block in `memory` [mode](#modes) or in a checkout
 no index holds. A session in a checkout that lacks the block it needs says so in one
 line, once a day (`LOOM_SETUP_LINE=off` drops it), and `/clickhouse-loom:loom-status`
 reports it. Where prompts get pointers both name a block the file holds as one
@@ -727,8 +728,8 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   the checkout's own repository, whether the token reads that index, the
   index's stage, and the risk one test search read.
 - After a change of the option, or once a repository is indexed, run
-  `/clickhouse-loom:loom-setup` in the repository: it writes the instruction block for
-  prompts that get no pointers and removes it for prompts that do, and
+  `/clickhouse-loom:loom-setup` in the repository: it gives the instruction block for
+  prompts that get no pointers and removes it for prompts that do (with `--write`; without it, it prints the change), and
   `prompt_context` does not change it.
 - **A session whose prompt already carries Loom's answer** sets
   `LOOM_PROMPT_CONTEXT=off`: a pipeline that calls Loom through the SDK, puts
@@ -1145,7 +1146,7 @@ Eleven skills ship with the plugin and load on their triggers:
 | `improve-loom-for-my-repo` | end of a session in which loom's code tools missed                                                                                                                                          | turns this session's transcript into reproducible findings for the maintainers                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom-status`              | a loom tool answers "unauthenticated" or empty for something the user says was saved; the primer did not appear; "is loom working?"; a hook says it found no Node                           | read-only checks in order — the hook runtime (`ensure-node.sh --check`), the packaged client check (`bin/loom-client-status.mjs`: server, the session search gaps it reports, token, where the token came from, auth, writer grant, out-of-date checks, stranded captures, the instruction block, why prompts do or do not get code pointers, what the code hook answers in this checkout, the repository rules sync), plugin and MCP registration — and the one cause and fix |
 | `loom-optimize`            | "optimize my loom namespace", "audit memory", "my memory search is bad"; a mentor hint naming rows to rework                                                                                | runs `namespace.audit`, writes a plan the owner approves, reworks rows with `memory.move` so every old key stays readable through a redirect; retires nothing                                                                                                                                                                                                                                                                                                                  |
-| `loom-setup`               | only when the user runs `/clickhouse-loom:loom-setup` (Codex: an explicit "set Loom up in this repository" or "remove the Loom block"); a line saying the block is missing is not a request | writes, updates or removes the instruction block in the repository's `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`), which says when to search the index; where prompts get the index's pointers it writes none and removes the one it finds                                                                                                                                                                                                 |
+| `loom-setup`               | only when the user runs `/clickhouse-loom:loom-setup` (Codex: an explicit "set Loom up in this repository" or "remove the Loom block"); a line saying the block is missing is not a request | prints the instruction block to add, update or remove in the repository's `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`), which says when to search the index, and makes the change only with `--write`; where prompts get the index's pointers it adds none and removes the one it finds                                                                                                                                                    |
 | `loom-session`             | only an explicit "save this session", "hand this off", "resume", "where was I on this branch"; a brief the primer mentions is not a request                                                 | loads a session brief with what moved in the checkout since it was saved (`bin/loom-brief.mjs get`), or saves one the agent writes from its own context — goal, status, decisions and why, dead ends, done, next steps, files, rules, pointers                                                                                                                                                                                                                                 |
 | `loom-mentor`              | unsure which operation serves documents, issue history, queued work or typed records; "what can loom do"; a "Loom mentor" line (a hint that names its op needs no skill)                    | the situation → plane → op table for every plane (code index, tracker record, documents, records, working memory, offload, graph, runs, decisions, procedures, duplicates, conflicts, bisect), what each hint code means and what to do, and `mentor.brief` for the evidence                                                                                                                                                                                                   |
 | `loom-promote`             | "put Loom's rules for this repo into AGENTS.md"; after a plan, "decline N", "keep N", "undecline N", "add N anyway"; a rules PR closed unmerged                                             | runs `bin/loom-instructions.mjs plan`, which edits the file the agent loads with the decided rules a person stated (nothing committed), then records declines and kept lines                                                                                                                                                                                                                                                                                                   |

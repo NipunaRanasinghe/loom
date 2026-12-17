@@ -15,8 +15,8 @@ block once and the file each client reads it from; paste it, fill in its two nam
 from `code.repos` (below), and commit it with the repository.
 
 The Claude Code and Codex plugins load memory through their hooks and, where prompts get
-no code pointers, write their own shorter block, for the code index, with the `loom-setup`
-skill ([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
+no code pointers, print their own shorter block, for the code index, with the `loom-setup`
+skill, and write it with `--write` ([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
 for every other client, and for Claude Code or Codex connected without the plugin. It names the
 tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
 `loom install --client <name> --toolset coding` for the clients it covers, else

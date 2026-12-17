@@ -100,8 +100,8 @@ Those are instruction files a person writes. The client loads them into the sess
 stores what agents learn while they work, on the server, so another person, machine or
 client that can read the same namespace can recall it, and a lesson about indexed code
 stays linked to that code. Keep the rules in the instruction file. The Claude Code and
-Codex plugins write a short Loom block with the `loom-setup` skill, and remove it where
-the plugin already adds code pointers
+Codex plugins print a short Loom block with the `loom-setup` skill for you to paste, or
+write it with `--write`, and remove it where the plugin already adds code pointers
 ([the instruction block](features/integrations/claude-code.md#the-instruction-block)).
 Other clients paste the block from
 [agent instructions](features/integrations/agent-instructions.md).

@@ -994,13 +994,19 @@ test("as a process the instructions check reads the lookup the hooks cached and 
   assert.equal(await instructions(plugin), undefined);
   // The same index while it is being built: the block is one to write.
   const building = await instructions(plugin, { ...ready, stage: "embedding", searchable: false });
-  assert.match(building.detail, /CLAUDE\.md has no Loom instruction block.*`\/clickhouse-loom:loom-setup` writes it$/);
+  assert.match(
+    building.detail,
+    /CLAUDE\.md has no Loom instruction block.*`\/clickhouse-loom:loom-setup` shows the block to add$/,
+  );
   // A block under `on`, which searches another repository's index too: one setup removes.
   fs.writeFileSync(path.join(root, "CLAUDE.md"), `${instructionBlock()}\n`);
   const on = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   const held = await instructions(on, { ...ready, own: false });
   assert.equal(held.grade, "WARN");
-  assert.match(held.detail, /CLAUDE\.md holds a Loom instruction block.*`\/clickhouse-loom:loom-setup` removes it$/);
+  assert.match(
+    held.detail,
+    /CLAUDE\.md holds a Loom instruction block.*`\/clickhouse-loom:loom-setup` shows how to remove it$/,
+  );
 });
 
 for (const [kind, configUrl, secret] of [

@@ -44,7 +44,7 @@ claude plugin install clickhouse-loom@loom \
   --config token=<writer JWT>
 ```
 
-Both `--config` values are optional. Without them, Claude Code asks once. On a single-user server on the same machine, the local URL is `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` and the token can be empty. Start a new session. In each repository, run `/clickhouse-loom:loom-setup`. Where prompts get no code pointers, that writes a short block into `CLAUDE.md`. The pointers of a search answer replace that block once the index is ready.
+Both `--config` values are optional. Without them, Claude Code asks once. On a single-user server on the same machine, the local URL is `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` and the token can be empty. Start a new session. In each repository, run `/clickhouse-loom:loom-setup`. Where prompts get no code pointers, that prints a short block for `CLAUDE.md`; paste it, or run `/clickhouse-loom:loom-setup --write`. The pointers of a search answer replace that block once the index is ready.
 
 The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates. Install this plugin or `loom-code-skill`, not both. The rest of the options, what the hooks send, and `/clickhouse-loom:loom-status` are on the [Claude Code page](../features/integrations/claude-code.md#install) and in [connect a coding agent](../getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory).
 

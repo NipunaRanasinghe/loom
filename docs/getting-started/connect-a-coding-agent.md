@@ -91,9 +91,10 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/clickhouse-loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
-repository's `CLAUDE.md` that says when Loom's code search is worth a call; without that
-block the agent rarely searches the index
+`/clickhouse-loom:loom-setup`. Where prompts get no code pointers it prints a short block for the
+repository's `CLAUDE.md` that says when Loom's code search is worth a call, and changes no
+file: paste the block, or run `/clickhouse-loom:loom-setup --write` to have setup write it.
+Without that block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 The plugin adds recalled memory to the first prompt of a session and, where the Loom
 you connect to indexes the checkout's own repository, the code index's pointers to each
@@ -129,9 +130,10 @@ and your token to `~/.loom/config.json` and override the MCP entry in
 `~/.codex/config.toml`, as shown in [Codex: the server](../features/integrations/codex.md#the-server).
 
 Then set Loom up in each repository you work in: in a session there, run the
-`loom-setup` skill (`$loom-setup`). Where prompts get no code pointers it writes the
-[instruction block](../features/integrations/claude-code.md#the-instruction-block) into
-the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
+`loom-setup` skill (`$loom-setup`). Where prompts get no code pointers it prints the
+[instruction block](../features/integrations/claude-code.md#the-instruction-block) for
+the repository's `AGENTS.md`, for you to paste, or writes it with `$loom-setup --write`;
+without it the agent rarely searches Loom's code index.
 
 The Codex plugin ships the same hooks and skills; the differences are on the
 [Codex](../features/integrations/codex.md) page. Don't also run `codex mcp add loom` with

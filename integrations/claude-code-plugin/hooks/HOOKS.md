@@ -599,11 +599,12 @@ in.
   so a block would say it again on every request. A prompt that gets no such
   block has no line there that names the search: one the hook sends no
   pointers for, and a named definition, callers or impact question, whose
-  answer opens with a line of its own. `loom-setup` writes none there and
+  answer opens with a line of its own. `loom-setup` adds none there and
   removes the one the file holds, and then the one in the AGENTS.md Claude
-  Code reads once a CLAUDE.md that held only the block is gone. Where
-  prompts get no pointers it writes the block, and nothing in memory mode,
+  Code reads once a CLAUDE.md that held only the block has no text. Where
+  prompts get no pointers it gives the block, and none in memory mode,
   in a checkout a lookup found in no index, or with an invalid endpoint.
+  Without `--write` it changes no file and prints the change; it deletes no file.
   SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`) for the
   setup and status scripts, whose shell gets no option. Under `on` a block
   the file holds reads as one to remove: the setup line and `loom-status`
@@ -840,13 +841,13 @@ in.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
   where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
-  lacks the block the `loom-setup` skill writes, or holds one from an older
+  lacks the block the `loom-setup` skill gives, or holds one from an older
   plugin or with edits, one `Loom:` line says so and names the command, at
   most once a day for each instruction file (a marker among the tmp state
   files, which the daily sweep removes). Where this session's prompts get
   pointers (under `on`, and under `auto` where the index is the checkout's
   own repository's; under neither while the index is being built or after
-  it stopped on an error; whatever `prompt_context` says) setup writes no block:
+  it stopped on an error; whatever `prompt_context` says) setup adds no block:
   the line says nothing of a file without one, and names a block the file
   holds as one setup removes; under `auto` only a block that is not the
   current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
@@ -866,7 +867,8 @@ in.
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
-  writes to the repository.
+  writes to the repository, and the command the line names prints the change
+  and writes it only with `--write`.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace, token); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts

@@ -1532,7 +1532,7 @@ test("a checkout without the instruction block hears so once where its prompts g
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
-  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/clickhouse-loom:loom-setup\` writes it\. Tell the user once\.`;
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/clickhouse-loom:loom-setup\` shows the block to add\. Tell the user once\.`;
   const env = { ...PLUGIN, ...UNPOINTED };
   const first = await startSession(loom.url, dir, home, { env });
   assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}${SWITCHES}\n$`));
@@ -1545,7 +1545,7 @@ test("a checkout without the instruction block hears so once where its prompts g
   const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex", env: UNPOINTED });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` shows the current one\. Tell the user once\.\n/,
   );
   // The current block is as setup leaves it.
   const done = checkout(t);
@@ -1562,7 +1562,7 @@ test("where a session's prompts get pointers its checkout needs no block: none i
     if (block) fs.writeFileSync(path.join(dir, "AGENTS.md"), `${block}\n`);
     return startSession(loom.url, dir, home, { client: "codex", env });
   };
-  const removal = String.raw`^Loom: [^\n]*AGENTS\.md holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`\$loom-setup\` removes it\. Tell the user once\.\n`;
+  const removal = String.raw`^Loom: [^\n]*AGENTS\.md holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`\$loom-setup\` shows how to remove it\. Tell the user once\.\n`;
   const edited = instructionBlock().replace("## Loom", "## Loom (mine)");
   // At the default in an indexed checkout, and with the pointers on: no file, no line.
   for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }, { LOOM_PROMPT_PACK: "on" }]) {
@@ -1593,7 +1593,7 @@ test("while its index is being built, or after it stopped on an error, a checkou
       const bare = checkout(t);
       assert.match(
         await startSession(loom.url, bare.dir, bare.home, { client: "codex", env }),
-        /^Loom: [^\n]*AGENTS\.md has no Loom instruction block[^\n]*`\$loom-setup` writes it\./,
+        /^Loom: [^\n]*AGENTS\.md has no Loom instruction block[^\n]*`\$loom-setup` shows the block to add\./,
         `${standing.stage} ${setting}`,
       );
     }
@@ -1621,7 +1621,10 @@ test("a session that turns the prompt's context off hears about the block what o
   const { home, dir } = checkout(t);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
   const out = await startSession(loom.url, dir, home, { env });
-  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/clickhouse-loom:loom-setup` writes it\./);
+  assert.match(
+    out,
+    /CLAUDE\.md has no Loom instruction block[^\n]*`\/clickhouse-loom:loom-setup` shows the block to add\./,
+  );
   assert.equal(installPointers({ tmp: home }), "off");
 });
 
@@ -1846,7 +1849,7 @@ test("in a checkout whose index is another repository's, auto asks for the block
   assert.doesNotMatch(await start(false, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
   assert.match(
     await start(true, { LOOM_PROMPT_PACK: "on" }),
-    /AGENTS\.md holds a Loom instruction block, which [^\n]*`\$loom-setup` removes it/,
+    /AGENTS\.md holds a Loom instruction block, which [^\n]*`\$loom-setup` shows how to remove it/,
   );
 });
 
