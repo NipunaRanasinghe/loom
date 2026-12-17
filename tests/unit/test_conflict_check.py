@@ -217,8 +217,9 @@ _NEGATED = [
         "The search service caches empty results",
         "The search service never caches empty results",
     ),
-    ("The importer retries failed uploads", "The importer doesn't retry failed uploads"),
-    ("The bot can merge its own pull requests", "The bot cannot merge its own pull requests"),
+    ("The importer skips failed uploads", "The importer doesn't skip failed uploads"),
+    ("The bot merged its own pull requests", "The bot hasn't merged its own pull requests"),
+    ("Deploys wait for a review", "Deploys don\u2019t wait for a review"),
     ("Deploys need a review", "Deploys need no review"),
 ]
 
@@ -228,6 +229,17 @@ def test_a_negation_on_one_side_only_is_not_the_same_content(old: str, new: str)
     from server.memory.domain.conflicts import same_content_words
 
     assert not same_content_words(old, new) and not same_content_words(new, old)
+
+
+def test_a_restatement_that_adds_a_negated_clause_is_not_the_same_content() -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    # the cautious side: the added clause goes to the conflict check, not hidden as a
+    # duplicate of the shorter statement
+    assert not same_content_words(
+        "PR 1 has a bug in the hash join",
+        "PR 1 has a bug in the hash join; it does not affect the merge join",
+    )
 
 
 def test_a_negation_on_both_sides_is_judged_by_its_words() -> None:

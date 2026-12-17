@@ -53,16 +53,14 @@ _COMMON_STARTERS = frozenset(
     "there here then now yes no not later earlier last first next also however".split()
 )
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|isn't|aren't|wasn't|weren't|doesn't|don't|didn't|"
-    r"won't|can't|cannot|couldn't|without|stopped|quit|no)\b",
-    re.I,
+    r"\b(?:not|never|no longer|cannot|without|stopped|quit|no|\w+n['\u2019]t)\b", re.I
 )
 
 
 def negates(text: str) -> bool:
-    """Whether `text` states a negation: "not", "never", "no", "no longer", a "n't"
-    contraction, "cannot", "without", "stopped" or "quit"."""
-    return _NEGATION_RE.search(text or "") is not None
+    """Whether `text` states a negation: "not", "never", "no", "no longer", "cannot",
+    "without", "stopped", "quit" or any "n't" contraction, with either apostrophe."""
+    return _NEGATION_RE.search(text) is not None
 
 
 def _norm(v: str) -> str:
@@ -131,4 +129,4 @@ def merge_preserves(sources: list[str], merged: str) -> MergeVerdict:
     return MergeVerdict(ok=not lost, lost=lost)
 
 
-__all__ = ["MergeVerdict", "distinguishing_values", "merge_preserves"]
+__all__ = ["MergeVerdict", "distinguishing_values", "merge_preserves", "negates"]

@@ -206,7 +206,9 @@ def same_content_words(a: str, b: str) -> bool:
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
     "beat my PB, 26:30"). A value that negates the other says the opposite, though
-    its words hold all of the other's ("supports X" / "does not support X")."""
+    its words hold all of the other's ("supports X" / "does not support X"); a
+    negation on one side only counts wherever it stands, so a restatement that adds
+    a negated clause goes to the conflict check too."""
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b) or negates(a) != negates(b):
         return False
