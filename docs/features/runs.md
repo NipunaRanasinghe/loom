@@ -2389,7 +2389,9 @@ draws it as a green **Completed**. A close Loom made reads **Idle-closed** when 
 named the run for the idle window or its MCP session went idle, and **Session ended**
 when its MCP session ended (`metadata.closed_by`). The **Grade** column shows **Pass**,
 **Fail** or **Ungraded**, and the grade filter (on a phone, in the View menu) lists the
-ungraded, graded, passed or failed runs (`run.list(grade=...)`).
+ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Wrote** column of
+an active run reads "—": `run.list` holds what a run wrote once its close counts it, and
+the run's replay reads it live.
 
 An address that names an agent opens the page on that agent's runs, with the runs that
 have no memory activity shown. The page does not write its agent filter to the address:

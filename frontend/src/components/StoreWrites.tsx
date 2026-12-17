@@ -31,12 +31,24 @@ export function storeWrites(run: Pick<RunRow, "metadata">): StoreWrites | null {
   if (!raw || typeof raw !== "object") return null;
   const sent = raw as Record<string, unknown>;
   if (sent.client !== "claude-code" && sent.client !== "codex") return null;
-  return { client: sent.client, loom: count(sent.loom), native: count(sent.native), harness: count(sent.harness) };
+  return {
+    client: sent.client,
+    loom: count(sent.loom),
+    native: count(sent.native),
+    harness: count(sent.harness),
+  };
 }
 
 /** The Wrote cell: the memories written under the run, then the agent's saves to native
  *  memory where it made any ("3 · auto memory 1"). */
 export function WroteCell({ run, className }: { run: RunRow; className?: string }) {
+  // run.list's list is the one the run's close stores: an active run's would read 0.
+  if (run.status === "active")
+    return (
+      <span className={className} title="Counted when the run closes">
+        —
+      </span>
+    );
   const native = storeWrites(run);
   return (
     <span className={className}>

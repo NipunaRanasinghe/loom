@@ -32,7 +32,14 @@ const run = (metadata: Record<string, unknown>, memories_written: string[] = [])
 });
 
 const counts = (over: Record<string, unknown> = {}) => ({
-  store_writes: { client: "claude-code", loom: 3, native: 1, harness: 0, owner: "person:0", ...over },
+  store_writes: {
+    client: "claude-code",
+    loom: 3,
+    native: 1,
+    harness: 0,
+    owner: "person:0",
+    ...over,
+  },
 });
 
 afterEach(cleanup);
@@ -63,6 +70,13 @@ describe("WroteCell", () => {
   it("shows the run's figure alone without native saves", () => {
     const { container } = render(<WroteCell run={run(counts({ native: 0 }), ["a"])} />);
     expect(container).toHaveTextContent(/^1$/);
+  });
+
+  // Fails when an active run reads as having written nothing: run.list's list is the one
+  // its close stores.
+  it("shows no figure for an active run, whose close counts what it wrote", () => {
+    render(<WroteCell run={{ ...run(counts(), []), status: "active" }} />);
+    expect(screen.getByText("—")).toHaveAttribute("title", "Counted when the run closes");
   });
 });
 
