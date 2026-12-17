@@ -640,7 +640,9 @@ that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
 `CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
 or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup and
-the status leave it as it is, since emptying it would empty the file it shares. A `CLAUDE.md` with a line of your own stays, and so does the
+the status do not move its block, since emptying it would empty the file it shares. A
+change setup makes through a link lands in the file the link names, and its line names that
+file. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
@@ -856,8 +858,8 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 Check the setup in this order:
 
 1. Where prompts get no code pointers, check that the repository's `CLAUDE.md`, or its
-   `AGENTS.md` where it has no `CLAUDE.md`
-   or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
+   `AGENTS.md` where no `CLAUDE.md` holds text
+   or one imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
    `/clickhouse-loom:loom-setup` prints it, and writes it with `--write`. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.

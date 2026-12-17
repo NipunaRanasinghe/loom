@@ -844,6 +844,31 @@ test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, i
   assert.deepEqual(apply(other, opts), { file: path.join(other, "CLAUDE.md"), action: "unchanged" });
 });
 
+test("a removal through a CLAUDE.md that is a link changes the file the link names, and its line names that file", (t) => {
+  const root = scratch();
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const dotfile = path.join(scratch(), "CLAUDE.md");
+  fs.writeFileSync(dotfile, `${BLOCK}\n`);
+  const claude = path.join(root, "CLAUDE.md");
+  if (!linkFile(dotfile, claude)) return t.skip("the system refuses a file symlink");
+  const opts = { client: "claude-code", remove: true };
+  const step = { file: claude, action: "removed", emptied: true, target: dotfile };
+  assert.deepEqual(applyInstructions(root, opts), [step], "printed");
+  assert.equal(
+    setup(root, ["--remove"], {}, scratch(), { print: true }).stdout,
+    `loom: remove the Loom block, the lines from \`<!-- loom:start\` to \`<!-- loom:end -->\`, from ${claude} ` +
+      `(a link to ${dotfile}), which then holds nothing else\n` +
+      "loom: setup changed no file: make this change yourself, or run setup again with `--remove --write`\n",
+  );
+  assert.equal(fs.readFileSync(dotfile, "utf8"), `${BLOCK}\n`);
+  assert.equal(
+    setup(root, ["--remove"]).stdout,
+    `loom: removed the Loom block from ${claude} (a link to ${dotfile}), which stays, empty\n`,
+  );
+  assert.equal(fs.readFileSync(dotfile, "utf8"), "");
+  assert.ok(fs.lstatSync(claude).isSymbolicLink(), "the link stays a link");
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));

@@ -1,6 +1,6 @@
 // The instruction block Loom's setup prints for a repository's instruction
 // file, and writes there when asked to (`--write`): CLAUDE.md for Claude
-// Code, or the AGENTS.md it reads where it finds no CLAUDE.md, and AGENTS.md
+// Code, or the AGENTS.md it reads where no CLAUDE.md holds text, and AGENTS.md
 // for Codex. Setup deletes no file. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
 // server's instructions alone. The block is one text, kept between two
@@ -201,15 +201,15 @@ function readWhole(file, view) {
 }
 
 const claudeFiles = (root) => [join(root, "CLAUDE.md"), join(root, ".claude", "CLAUDE.md")];
-const agentsFiles = (root, view = DISK) =>
+const agentsFiles = (root, view) =>
   [join(root, "AGENTS.md"), join(root, ".claude", "AGENTS.md")].filter((f) => view.exists(f));
-const holdsBlock = (file, view = DISK) => BLOCK_RE.test(view.read(file));
+const holdsBlock = (file, view) => BLOCK_RE.test(view.read(file));
 /** What `file` holds outside a block: "" for a file setup alone wrote. */
-const ownText = (file, view = DISK) => view.read(file).replace(BLOCK_RE, "").trim();
+const ownText = (file, view) => view.read(file).replace(BLOCK_RE, "").trim();
 /** Whether `file` holds text outside HTML comments. Claude Code reads
  *  AGENTS.md beside a CLAUDE.md that holds none, as it does where there is no
  *  CLAUDE.md. A Loom block is text: its markers are comments, its lines not. */
-const hasText = (file, view = DISK) =>
+const hasText = (file, view) =>
   view
     .read(file)
     .split(/<!--[\s\S]*?-->/)
@@ -220,7 +220,7 @@ const importLine = (claude, agents) => `@${relative(dirname(claude), agents).spl
 /** The AGENTS.md Claude Code reads where it finds no CLAUDE.md: at the root
  *  or under `.claude/`, the one that holds a block first. Undefined where
  *  the repository has neither. */
-function agentsFile(root, view = DISK) {
+function agentsFile(root, view) {
   const files = agentsFiles(root, view);
   return files.find((f) => holdsBlock(f, view)) || files[0];
 }
@@ -256,7 +256,7 @@ function clientFile() {
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
  *  fenced code block is none: Claude Code evaluates no import there. Both
  *  sides are named by `spelling`. */
-function imports(file, target, spelling, view = DISK) {
+function imports(file, target, spelling, view) {
   const want = spelling(target);
   let fence = "";
   return view
@@ -290,7 +290,7 @@ function imports(file, target, spelling, view = DISK) {
  *  are ones above the checkout (checked on Claude Code 2.1.335 on macOS). An
  *  import line is named as `diskCase` names it, or from the root's
  *  CLAUDE.local.md as `localSpelling` does. */
-function agentsUnreadFor(root, agents, view = DISK) {
+function agentsUnreadFor(root, agents, view) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const local = join(root, "CLAUDE.local.md");
   // From the root's CLAUDE.local.md the client follows an import of a path inside the checkout through a
@@ -457,7 +457,8 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  "removed" or "absent"; `emptied` where a removal leaves the file with
  *  nothing else in it; `aboveGenerated` where a block written to the file
  *  goes above the block `loom instructions sync` generated (`withBlock`), not
- *  after its last line. Where a CLAUDE.md held only the block beside the
+ *  after its last line; `target` where a step that changes the file reaches
+ *  it through a symbolic link, the file the change lands in. Where a CLAUDE.md held only the block beside the
  *  repository's AGENTS.md, the block goes in that AGENTS.md and comes out of
  *  that CLAUDE.md (`cleared`), so Claude Code reads the repository's
  *  instructions again. Where a file of the person's own keeps the AGENTS.md
@@ -484,15 +485,17 @@ function stageInstructions(root, client, remove, view) {
   const count = (text.match(blocks) || []).length;
   if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
+  // Written through a symbolic link, the change lands in the file the link names.
+  const linked = throughLink(root, file) ? { target: linksResolved(file) } : {};
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
     if (rest.trim()) {
       view.stage(file, rest);
-      return { file, action: "removed" };
+      return { file, action: "removed", ...linked };
     }
     view.stage(file, "");
-    return { file, action: "removed", emptied: true };
+    return { file, action: "removed", emptied: true, ...linked };
   }
   if (state !== "current") view.stage(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
@@ -502,6 +505,7 @@ function stageInstructions(root, client, remove, view) {
     file,
     action: ACTION[state],
     ...(above ? { aboveGenerated: true } : {}),
+    ...(state === "current" ? {} : linked),
     ...(alone ? { cleared: alone } : {}),
   };
   const missing = missingImport(root, client, view);

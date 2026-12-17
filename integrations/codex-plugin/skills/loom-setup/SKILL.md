@@ -23,7 +23,7 @@ LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/nul
 ```
 
 The file is CLAUDE.md, or AGENTS.md under Codex, where CLAUDE.md imports it
-or none exists.
+or no CLAUDE.md holds text.
 
 Relay its `loom:` lines, and the block in a fenced code block, then:
 

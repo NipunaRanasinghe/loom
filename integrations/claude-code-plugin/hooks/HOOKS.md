@@ -840,7 +840,7 @@ in.
   silent.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
-  where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
+  where CLAUDE.md imports it, or where no CLAUDE.md holds text)
   lacks the block the `loom-setup` skill gives, or holds one from an older
   plugin or with edits, one `Loom:` line says so and names the command, at
   most once a day for each instruction file (a marker among the tmp state
@@ -854,8 +854,9 @@ in.
   its own. Where prompts get no pointers the line names, under the same
   daily limit, a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
-  AGENTS.md only where it finds no CLAUDE.md, so the repository's own
-  instructions reach no session until setup moves the block into AGENTS.md.
+  AGENTS.md only where no CLAUDE.md holds text, so the repository's own
+  instructions reach no session until the block moves into AGENTS.md (setup
+  shows how; `--write` moves it).
   Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
