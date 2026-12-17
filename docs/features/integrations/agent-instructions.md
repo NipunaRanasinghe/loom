@@ -219,7 +219,7 @@ runs and `--check` read it. `--client` replaces the saved clients, and a client 
 loses its block (its Cursor file is deleted).
 
 Text outside the block keeps its bytes, line endings and byte order mark. The block goes
-below Loom's setup block and below lesson lines: setup writes its block above a generated
+below Loom's setup block and below lesson lines: setup puts its block above a generated
 one, and a sync moves its block to the end of the file when Loom's setup block or a lesson
 line comes after it.
 

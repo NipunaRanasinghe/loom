@@ -423,7 +423,9 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
 /** One step of a run, staged in `view` (`viewOf`): the block written or
  *  removed. {file, action}, with action "written", "updated", "unchanged",
  *  "removed" or "absent"; `emptied` where a removal leaves the file with
- *  nothing else in it. Where a CLAUDE.md held only the block beside the
+ *  nothing else in it; `aboveGenerated` where a block written to the file
+ *  goes above the block `loom instructions sync` generated (`withBlock`), not
+ *  after its last line. Where a CLAUDE.md held only the block beside the
  *  repository's AGENTS.md, the block goes in that AGENTS.md and comes out of
  *  that CLAUDE.md (`cleared`), so Claude Code reads the repository's
  *  instructions again. Where a file of the person's own keeps the AGENTS.md
@@ -463,7 +465,13 @@ function stageInstructions(root, client, remove, view) {
   if (state !== "current") view.changes.set(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
   if (alone) view.changes.set(alone, "");
-  const done = { file, action: ACTION[state], ...(alone ? { cleared: alone } : {}) };
+  const above = state === "missing" && generatedAt(text.replace(/^\uFEFF/, "")) >= 0;
+  const done = {
+    file,
+    action: ACTION[state],
+    ...(above ? { aboveGenerated: true } : {}),
+    ...(alone ? { cleared: alone } : {}),
+  };
   const missing = missingImport(root, client, view);
   if (!missing) return done;
   const { importer, ...cause } = missing;
@@ -480,7 +488,8 @@ function stageInstructions(root, client, remove, view) {
  *  the block out as well, and where that leaves a CLAUDE.md with no text,
  *  Claude Code reads the next file (the AGENTS.md beside it, say), whose
  *  block goes in the same run. Throws, with every file as it was, where a
- *  step throws; with `write`, where a file cannot be written. */
+ *  step throws; with `write`, where a file cannot be written, naming the
+ *  files the run wrote before it. */
 export function applyInstructions(root, { client, remove = false, pointers = false, write = false }) {
   const view = viewOf(new Map());
   let done = stageInstructions(root, client, remove || pointers, view);
@@ -489,7 +498,16 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
     done = stageInstructions(root, client, true, view);
     if (done.action === "removed") steps.push(done);
   }
-  if (write) for (const [file, text] of view.changes) writeFileSync(file, text);
+  if (!write) return steps;
+  const written = [];
+  for (const [file, text] of view.changes) {
+    try {
+      writeFileSync(file, text);
+    } catch (e) {
+      throw new Error(written.length ? `${e.message} (setup had written ${written.join(" and ")})` : e.message);
+    }
+    written.push(file);
+  }
   return steps;
 }
 

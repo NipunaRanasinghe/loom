@@ -50,7 +50,7 @@ import { lastLookup } from "../lib/repo-scope.mjs";
 /** What a step did (`write`) or would do, one line each: a block-only
  *  CLAUDE.md it clears, the block's own change, the import line it adds. */
 function linesFor(done, write) {
-  const { file, action, emptied, cleared, imports } = done;
+  const { file, action, emptied, cleared, imports, aboveGenerated } = done;
   const lines = [];
   if (cleared)
     lines.push(
@@ -61,7 +61,10 @@ function linesFor(done, write) {
             "the repository's own instructions",
     );
   const said = {
-    written: write ? `wrote the Loom block to ${file}` : `add the Loom block below to ${file}`,
+    written: write
+      ? `wrote the Loom block to ${file}`
+      : `add the Loom block below to ${file}` +
+        (aboveGenerated ? ", above its `<!-- loom-sync: generated from` line, not at its end" : ""),
     updated: write ? `updated the Loom block in ${file}` : `replace the Loom block in ${file} with the one below`,
     unchanged: `the Loom block is already current in ${file}`,
     removed: write
@@ -126,11 +129,13 @@ if (args.some((a) => a !== "--remove" && a !== "--write")) {
     // lookup the hooks cached: setup asks the server nothing.
     if (lookup?.documentsNotice) lines.push(lookup.documentsNotice);
     if (!write && steps.some(changesFile))
-      lines.push("setup changed no file: make this change yourself, or run setup again with `--write`");
+      lines.push(
+        `setup changed no file: make this change yourself, or run setup again with \`${remove ? "--remove --write" : "--write"}\``,
+      );
     const block = !write && steps.some((d) => d.action === "written" || d.action === "updated");
     process.stdout.write(lines.map((line) => `loom: ${line}\n`).join("") + (block ? `\n${instructionBlock()}\n` : ""));
   } catch (e) {
-    process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);
+    process.stderr.write(`loom: ${write ? "could not change the instruction file" : "setup stopped"}: ${e.message}\n`);
     process.exitCode = 1;
   }
 }

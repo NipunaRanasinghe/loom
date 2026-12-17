@@ -127,9 +127,9 @@ Anywhere else no prompt text is sent to the code index, and
 misses and for a task that names no file or symbol, and names
 `loom_code_edit_context` for reading two or more definitions the agent can
 name in one call. Without that block the agent rarely searches the index.
-The skill writes nothing under `LOOM_MODE=memory` or in a checkout no index
-holds, and where prompts get pointers it removes the block it finds: run it
-again after setting or unsetting the variable. Codex has no install option, so the variable is the setting: unset or
+The skill has no block under `LOOM_MODE=memory` or in a checkout no index
+holds, and where prompts get pointers it says to remove the block it finds,
+and removes it with `--write`: run it again after setting or unsetting the variable. Codex has no install option, so the variable is the setting: unset or
 `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
 skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks

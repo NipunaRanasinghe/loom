@@ -632,7 +632,7 @@ Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) 
 it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
 rule was checked on Claude Code 2.1.333; in a session, `/context` lists the instruction
 files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
-text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
+text, setup therefore puts the block in `AGENTS.md` and creates no `CLAUDE.md`: a
 `CLAUDE.md` holding only the block would replace the repository's own instructions in
 every session. Where prompts get no pointers and a `CLAUDE.md` holds only the block beside
 an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
@@ -646,7 +646,7 @@ telemetry off, as the default of its **Project instructions** setting in `/confi
 older client reads `AGENTS.md` only through a `CLAUDE.md` that imports it, and so does one
 whose setting reads `CLAUDE.md` alone (`claude-md` on Claude Code 2.1.333). Setup and
 `/clickhouse-loom:loom-status` read the repository's files, not the client's version or that setting:
-on such a client they still write the block into `AGENTS.md` and report it as held. There,
+on such a client they still put the block in `AGENTS.md` and report it as held. There,
 add a `CLAUDE.md` at the root holding the line `@AGENTS.md` and commit it: every client
 then reads both files, and the block stays in `AGENTS.md`. Where the setting drops project
 instructions (`managed-only`), Claude Code loads no instruction file of the repository, so
@@ -688,9 +688,9 @@ above the checkout, so commit them together.
 Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
 prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status` say that the block
 is not read and name the file that keeps it unread, and `/clickhouse-loom:loom-setup` prints the line.
-`--remove` takes the block out and leaves the import line. A block in an `AGENTS.md` that
+`--remove --write` takes the block out and leaves the import line. A block in an `AGENTS.md` that
 a later `CLAUDE.md` with text
-does not import is the one Codex reads: setup under Claude Code writes its own into that
+does not import is the one Codex reads: setup under Claude Code puts its own in that
 `CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
 `$loom-setup --remove`.
 
@@ -856,7 +856,7 @@ Check the setup in this order:
 1. Where prompts get no code pointers, check that the repository's `CLAUDE.md`, or its
    `AGENTS.md` where it has no `CLAUDE.md`
    or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
-   `/clickhouse-loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
+   `/clickhouse-loom:loom-setup` prints it, and writes it with `--write`. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
    Where prompts get the index's pointers there is no block, and the agent
@@ -1152,7 +1152,7 @@ The plugin's startup instructions name no tool to call first, and its `loom-code
 skill can load automatically. The agent follows the repository's own instruction file
 more reliably than either: where prompts get no code pointers,
 [the instruction block](#the-instruction-block) is the project's policy on when to
-search the index, and `/clickhouse-loom:loom-setup` writes it.
+search the index, and `/clickhouse-loom:loom-setup` prints it, or writes it with `--write`.
 
 A saved fact and an established code reference are separate outcomes. Check the
 returned metadata before claiming a link or change tracking; a file path in prose

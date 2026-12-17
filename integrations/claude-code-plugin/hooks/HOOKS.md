@@ -657,7 +657,7 @@ in.
   status script reads these from `loom-install-<hash>.json` because its shell
   does not receive the install options. For an invalid endpoint it saves only
   that mark (`invalid`) and the plugin flag: the status script then reports
-  `server` FAIL, setup writes nothing, `loom-brief` stops with the endpoint's
+  `server` FAIL, setup gives no block, `loom-brief` stops with the endpoint's
   message, the session gets no test report, and a job replay stops silently and
   keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
@@ -861,8 +861,8 @@ in.
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
   Where that file, or the path its links resolve to, is Claude Code's own
   CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
-  says so. Where prompts get no pointers setup adds the line that imports
-  AGENTS.md to the root's CLAUDE.md. The block names a code tool, so the line is printed only when
+  says so. Where prompts get no pointers setup prints the line that imports
+  AGENTS.md for the root's CLAUDE.md, and adds it with `--write`. The block names a code tool, so the line is printed only when
   this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
