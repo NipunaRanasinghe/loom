@@ -646,11 +646,12 @@ tombstone heads; save and unsave write saved heads and version rows of the
   their own check (live, and `user_id` nobody's or the saver's); a flag-clearing unsave
   clears the head (`clear_saved`); a removing unsave deletes the rows the claim covered,
   those whose `user_id` is nobody's or the saver's, by lightweight `DELETE`, then
-  releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). A save of a
-  key whose head Postgres cannot store for its saver answers 422, while another user's save
-  of it may claim a head; that saver's unsave of one reads its saved version from the
-  projection and writes the unsaved version there, past the one it supersedes, in a waited
-  insert. Each holds `saved_message_write_lock` and publishes as the tombstones do.
+  releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). Postgres
+  cannot store a head for some keys and savers (see the copy below), so such a save answers
+  422; another user may still save the message. The boot copy may have written such a save
+  to the projection alone. Its saver's unsave reads that saved version and writes the
+  unsaved version to the projection in a waited insert, at a version past the saved one.
+  Each holds `saved_message_write_lock` and publishes as the tombstones do.
   The point reads of one key's saved state (`saved_message_owner`, `message_state`) read its
   head, so a save's replay decides from it. An append that finds its key saved claims the
   head for its own row, which raises the head's `ts`. Compaction reads the heads of the
@@ -697,15 +698,14 @@ tombstone heads; save and unsave write saved heads and version rows of the
   tombstones with a `LEFT JOIN` that spills to disk (`grace_hash`).
   `tests/unit/test_conversation_live_reads.py` pins each reader's ClickHouse-only text and
   renders it under Postgres. It fails on a statement over `conversations` that tests
-  `tombstoned_at`, or reads `is_saved`, `saved_at` or `user_id` from the row, outside the
-  builders (a `*` reads each one its `EXCEPT` and `REPLACE` lists leave to the row, and a
-  name the statement defines reads as its alias outside its own expression), but for the
-  readers it names that keep the row's own columns, and the thread list's selected `user_id`
-  in the statements its outer read takes rows from, which that read replaces. It also fails
-  on a function of a reader's module that tests `tombstoned_at` on `conversations` outside
-  the builders, but for the ClickHouse-only branches and saved-message readers it names. It
-  reads the literal text, so a statement that names the table through a variable is not
-  seen.
+  `tombstoned_at`, or names `is_saved`, `saved_at` or `user_id` other than as an alias,
+  outside the builders (a `*` names each one its `EXCEPT` and `REPLACE` lists leave to the
+  row). The exceptions are the readers it names that keep the row's own columns or read an
+  alias their `SELECT` defines, and the thread list's selected `user_id` in the statements
+  its outer read takes rows from, which that read replaces. It also fails on a function of a
+  reader's module that tests `tombstoned_at` on `conversations` outside the builders, but
+  for the ClickHouse-only branches and saved-message readers it names. It reads the literal
+  text, so a statement that names the table through a variable is not seen.
 - **The SQL view.** Under the Postgres authority `sql_v1_conversations` is the variant in
   `server/core/schema/mode_views.py`: the turns grouped per key and merge-joined to the
   projection's versions per key under the same grants, a key any version tombstones left

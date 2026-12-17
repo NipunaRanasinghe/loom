@@ -3,12 +3,12 @@ head takes them (`pg_conversation_states`) and the writer publishes it before it
 where ClickHouse-only rewrites the message's rows with a waited mutation
 (docs/architecture/storage-layout.md, "Conversation state").
 
-A message whose head Postgres cannot store for its saver (text it cannot store, or a key too
-long for its indexes) has no head, and that saver's save of it is refused before any write.
-Its only saved state is the one the boot copy put in the projection (`saved_boot`), so an
-unsave reads the saver there and writes its next version there, past the version it
-supersedes. The unsave holds the thread's saved-message lock, under which every save claims
-its head, so a save by another user that the rows allow claims after it.
+Postgres cannot store a head for some messages and savers (text it cannot store, or a key
+too long for its indexes), so that saver's save is refused before any write. The only saved
+state such a message can have is the one the boot copy wrote to the projection
+(`saved_boot`). Its unsave reads the saver from there and writes the unsaved version back
+there. The unsave holds the thread's saved-message lock, which every save takes to claim its
+head, so another user's save of the message waits until the unsave is done.
 """
 
 from __future__ import annotations
@@ -62,8 +62,8 @@ async def claim(
 
 
 async def headless_saved(org: str, namespace: str, key: states.Key) -> states.Head | None:
-    """The latest projection version of a message whose head Postgres cannot store, where
-    the boot copy put its save, when that version is saved; None when it is not."""
+    """The latest projection version of a message that has no head, or None when that
+    version is not saved. The boot copy wrote such a message's save there."""
     latest = await states.latest_version(org, namespace, key)
     return latest if latest is not None and latest.is_saved else None
 
@@ -83,10 +83,10 @@ async def unsave(
 
 
 async def unsave_headless(saved: states.Head, *, remove: bool) -> None:
-    """The unsave of `saved`, the saved latest projection version of a message with no
-    head (`headless_saved`), by its saver under the saved-message lock: unsaved, keeping the
-    claim or, removing, naming no user, as a published head of either reads there, in a
-    waited insert past the version it supersedes, as a head's next version is."""
+    """Write the unsaved version of `saved` (from `headless_saved`) into the projection:
+    is_saved off, the saver kept, or '-' when `remove`, and a version past `saved.version`
+    even if the Postgres clock lags. The insert is waited. The caller holds the
+    saved-message lock and has checked that its user is the saver."""
     unsaved = saved._replace(
         user_id="-" if remove else saved.user_id,
         is_saved=False,
