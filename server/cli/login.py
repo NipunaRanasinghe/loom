@@ -16,7 +16,7 @@ from typing import Any
 SDK_COMMANDS = {
     "login": "Sign in to a Loom server on any browser with a one-time code.",
     "logout": "End the stored session on the server and forget it here.",
-    "whoami": "Show who the stored session signs you in as.",
+    "whoami": "Show who the server verifies you as, with the credential a call sends.",
     "call": "Call any operation or API route with the stored session (`loom call --help`).",
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",

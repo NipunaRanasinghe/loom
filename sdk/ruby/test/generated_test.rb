@@ -151,6 +151,18 @@ class GeneratedTest < LoomTest
     refute Loom::Generated::OPS.fetch("memory.get").deduplicated?
   end
 
+  def test_an_every_agent_read_sends_every_agent_unless_the_call_names_one
+    respond_json(200, { results: [] })
+    respond_json(200, { results: [] })
+
+    client.memory.search(query: "q")
+    client.memory.search(query: "q", agent: "reviewer")
+
+    assert_equal(%w[* reviewer], @server.requests.map { |r| JSON.parse(r.body)["agent"] })
+    assert_includes Loom::Generated::EVERY_AGENT_OPS, "memory.ask"
+    refute_includes Loom::Generated::EVERY_AGENT_OPS, "memory.get"
+  end
+
   def test_the_session_content_table_names_served_ops
     names = Loom::Generated::SESSION_CONTENT_OPS
 

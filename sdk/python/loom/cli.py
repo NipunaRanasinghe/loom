@@ -388,19 +388,22 @@ def _take_tokens(
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else LOOM_BASE_URL, else the server `loom login` signed in
-    to. None with --profile: that profile's session names its own server. None for a
-    command that takes no --server: it calls none."""
+    """--server, else `_default_server()`. None with --profile: that profile's session
+    names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
+    return str(args.server or _default_server()).rstrip("/")
+
+
+def _default_server() -> str:
+    """The server a call goes to with neither `--server` nor `--profile` named."""
     return (
-        args.server
-        or os.environ.get("LOOM_BASE_URL")
+        os.environ.get("LOOM_BASE_URL")
         or credentials.signed_in_server()
         or credentials.DEFAULT_SERVER
-    ).rstrip("/")
+    )
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -772,7 +775,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the stored session signs you in as"),
+        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1037,7 +1040,8 @@ def _run(args: argparse.Namespace) -> int:
             confirmed = credentials.logout(args.profile)
             print("Signed out." if confirmed else "Signed out here; the server did not confirm.")
         elif args.cmd == "whoami":
-            print(json.dumps(credentials.whoami(args.profile), indent=2))
+            # With LOOM_API_KEY set, the key is asked at the server `loom call` sends it to.
+            print(json.dumps(credentials.whoami(args.profile, _default_server()), indent=2))
         elif args.cmd == "token":
             print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
         elif args.cmd == "connect":

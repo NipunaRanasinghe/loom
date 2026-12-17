@@ -1505,7 +1505,8 @@ count is 0 and the order is by last write. `used_count` and `harm_count` are the
 own all-time totals.
 
 ```bash
-loom worklist --namespace <ns>                             # each kind's total, reason and settling role
+loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
+loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries

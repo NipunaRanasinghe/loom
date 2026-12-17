@@ -290,6 +290,49 @@ def test_a_decision_without_a_hash_sends_nothing(
     assert (body["org"], body["namespace"]) == ("acme", "team") and "reason" not in body
 
 
+def test_an_accept_on_a_terminal_shows_the_text_and_its_hash_and_asks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an accept that names no hash at a terminal sends without asking, after a
+    no, or with a hash other than the one of the text it printed, when a key that two
+    proposals hold is accepted without naming which, and when one listed is not read."""
+    rows = {"id-of-deploy_window": _read("deploy_window"), "id-2": _read("deploy_window")}
+    server = _wired(monkeypatch, tmp_path, _Server(pending=[_proposal("deploy_window")], rows=rows))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    prompts: list[str] = []
+    answers = iter(["", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or next(answers))
+    code, out, err = _run(capsys, "accept", "deploy_window")
+    assert (code, err) == (1, "loom proposals accept: nothing was sent\n")
+    assert f"  content_sha256  {READ}" in out and "Deploys run on Tuesday mornings" in out
+    assert prompts == [f"Accept deploy_window at content_sha256 {READ}? [y/N] "]
+    assert server.sent("memory.proposal_decide") == []
+    code, out, err = _run(capsys, "accept", "deploy_window")
+    assert (code, err) == (0, "")
+    assert out.endswith("accept: 1 of 1 decided\n  active: deploy_window\n")
+    [body] = server.sent("memory.proposal_decide")
+    assert body["approved_sha256"] == {"deploy_window": READ}
+    # A dry run named, or JSON asked for, is a script's run: nothing is read or asked.
+    for flag in ("--dry-run", "--json"):
+        assert _run(capsys, "accept", "deploy_window", flag)[0] == 2
+    assert len(prompts) == 2 and len(server.calls) == 5
+    # `--apply` names no hash: it asks, as with neither flag.
+    answers = iter(["y"])
+    assert _run(capsys, "accept", "deploy_window", "--apply")[0] == 0
+    assert len(prompts) == 3 and len(server.sent("memory.proposal_decide")) == 2
+    # Two proposals at one key: each is printed and none is asked about.
+    server.pending.append(_proposal("deploy_window", memory_id="id-2"))
+    code, out, err = _run(capsys, "accept", "deploy_window")
+    assert (code, out.count("content_sha256")) == (2, 2) and len(prompts) == 3
+    assert "2 pending proposals hold this key" in err
+    # A proposal listed and not read is not asked about either.
+    server.pending[:] = [_proposal("deploy_window", memory_id="gone")]
+    code, out, err = _run(capsys, "accept", "deploy_window")
+    assert (code, out, len(prompts)) == (1, "", 3)
+    assert "could not be read; list it again" in err
+
+
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)])
 def test_a_decision_without_apply_prints_what_it_would_send_and_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,

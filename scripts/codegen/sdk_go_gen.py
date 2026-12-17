@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
+    every_agent_ops,
     past_time_ops,
     session_content_ops,
 )
@@ -482,18 +483,25 @@ def _client_source(
         )
 
     methods = set()
+    # The reads whose agent defaults to every agent's rows: their methods send "*" there.
+    every_agent = frozenset(every_agent_ops())
     for op, schema in inputs.items():
         group, rest = op.split(".", 1)
         service, method = group_name(group), _name(rest)
         if (service, method) in methods:
             raise ValueError(f"duplicate Go method {service}.{method} for {op}")
         methods.add((service, method))
-        parts.extend(_client_methods(emitter, op, service, method, schema))
+        parts.extend(_client_methods(emitter, op, service, method, schema, op in every_agent))
     return "\n\n".join(parts) + "\n"
 
 
 def _client_methods(
-    emitter: Emitter, op: str, service: str, method: str, schema: dict[str, Any]
+    emitter: Emitter,
+    op: str,
+    service: str,
+    method: str,
+    schema: dict[str, Any],
+    every_agent: bool,
 ) -> list[str]:
     input_type, output_type = f"{_name(op)}Input", f"{_name(op)}Output"
     properties = schema.get("properties", {})
@@ -562,7 +570,10 @@ def _client_methods(
         name = _name(field)
         typ = emitter.render(properties[field])
         default = f"s.client.identity.{name}"
-        if typ == "string":
+        if field == "agent" and every_agent:
+            # The bound agent would narrow a read of every agent's rows to its own.
+            body.append(f'if in.{name} == nil {{ in.{name} = Ptr("*") }}')
+        elif typ == "string":
             if field in required:
                 body.append(f'if in.{name} == "" {{ in.{name} = {default} }}')
             else:

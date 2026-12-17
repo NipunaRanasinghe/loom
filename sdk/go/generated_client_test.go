@@ -66,6 +66,25 @@ func TestMemoryUpdateUsesOnlyAnExplicitAgentFilter(t *testing.T) {
 	}
 }
 
+func TestAnEveryAgentReadSendsEveryAgentUnlessTheCallNamesOne(t *testing.T) {
+	// The bound agent would narrow memory.search to the rows it wrote.
+	for _, agent := range []*string{nil, Ptr("writer")} {
+		srv, rec := fakeServer(t, http.StatusOK, `{"results":[]}`, nil)
+		_, err := newClient(srv).Memory.Search(context.Background(), "deploys",
+			WithInput(MemorySearchInput{Agent: agent}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "*"
+		if agent != nil {
+			want = *agent
+		}
+		if rec.body["agent"] != want {
+			t.Errorf("agent = %v, want %q", rec.body["agent"], want)
+		}
+	}
+}
+
 func TestMemoryClearDoesNotDefaultAgentSelector(t *testing.T) {
 	ctx := context.Background()
 	t.Run("user across agents", func(t *testing.T) {

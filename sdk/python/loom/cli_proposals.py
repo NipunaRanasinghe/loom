@@ -10,6 +10,7 @@ whether the namespace requires independent review.
   loom proposals list --namespace team --mine --count
   loom proposals show deploy_window --namespace team
   loom proposals show deploy_window --namespace team --json
+  loom proposals accept deploy_window --namespace team
   loom proposals accept deploy_window --namespace team --sha256 <content_sha256> --apply
   loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
       --reason "Out of date." --apply
@@ -87,11 +88,18 @@ derives neither, and `accept`, `reject` and `reopen` send only the keys and hash
 
 `accept`, `reject` and `reopen` send `memory.proposal_decide` for one key with `--sha256`,
 or for each line of `--from FILE` (`-` reads standard input): JSON lines, each an object
-with `key` and `sha256`. No key is sent without a hash, and no hash is filled from a read:
-`accept` takes the hash `show` printed, `reject` that hash or the one `list` printed. The
+with `key` and `sha256`. No key is sent without a hash, and no hash is filled from a read
+but the one a person at a terminal is shown and says yes to (below): `accept` takes the
+hash `show` printed, `reject` that hash or the one `list` printed. The
 file is read whole first: a line that is not such an object, or a key named twice, sends
 nothing. A batch is one call, its keys in file order: the server refuses a file with more
 keys than the operation takes, and decides none of them.
+
+At a terminal, `accept KEY` with no `--sha256`, `--json` or `--dry-run` prints the key's
+pending proposal as `show` does, with the hash of that read, and asks `[y/N]`: a yes
+accepts it by that hash, and anything else, or a proposal listed but not read, sends
+nothing and exits 1. A key that more than one pending proposal holds prints each and is
+not asked about: name the one with `--sha256`.
 
 `reopen` puts a rejected proposal back in the queue, where it waits again from that
 moment. It takes the proposal's key and the hash it held when it was rejected, which is
@@ -99,8 +107,9 @@ the hash the rejection sent: the lines of a file a rejection was sent from reope
 rejected. It reads nothing, since no operation lists a rejected proposal. A server a
 release behind cannot reopen: the command says so, changes nothing and exits 1.
 
-Without `--apply` nothing is sent: the command prints each key it would decide and the
-hash it would send, or with `--json` the operation's arguments.
+Off a terminal, or with `--sha256` or `--from`, nothing is sent without `--apply`: the
+command prints each key it would decide and the hash it would send, or with `--json` the
+operation's arguments.
 
 A decision prints one line per key: the status of a key it decided, `proposed` for one it
 reopened, and for a key left as it is its code and the server's reason. The line of an
@@ -134,12 +143,14 @@ with a value the row.
 Exit 0 when every key named was decided or reopened, when a run without `--apply`
 printed its keys or its row, when the rule was printed or set, and when a listing, a
 count or a proposal was printed, also an empty listing. Exit 1 when a key stays as it
-is, when no pending proposal holds the key `show` names, when a server ignored the cursor
-`list` sent, when a server a release behind cannot reopen, when the namespace is not
-registered, when the server did not apply the rule `review-policy` sent, and when the
-server refuses the call. Exit 2 when a key has no hash, the batch file cannot be read as
-such lines, a field is set by a flag and by a token, a count is combined with `--ready`,
-`--cursor` or `--all`, or a token names no field of the operation.
+is, when no pending proposal holds the key `show` or a terminal accept names, when a
+terminal accept gets anything but a yes or cannot read the proposal, when a server
+ignored the cursor `list` sent, when a server a release behind cannot reopen, when the
+namespace is not registered, when the server did not apply the rule `review-policy`
+sent, and when the server refuses the call. Exit 2 when a key has no hash (for a
+terminal accept, when more than one pending proposal holds it), the batch file cannot be
+read as such lines, a field is set by a flag and by a token, a count is combined with
+`--ready`, `--cursor` or `--all`, or a token names no field of the operation.
 
 Agents' drafts of documents are reviewed with `loom docs drafts`.
 """
@@ -156,6 +167,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from loom import cli_docs
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _count, _line, _plural, _session, _session_options, _titled
 from loom.cli_fields import FieldError, with_flags
@@ -279,6 +291,9 @@ def add_parser(sub: Any) -> None:
         if name == "reject":
             decide.add_argument("--reason", metavar="TEXT", help="why, stored with the rejection")
         add_apply_flags(decide, sends=f"{name} the proposals")
+        # None, not True: with neither flag a terminal accept asks; it never asks past a
+        # named --dry-run.
+        decide.set_defaults(dry_run=None)
         decide.add_argument(
             "--json",
             action="store_true",
@@ -781,6 +796,35 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+async def _read_key(
+    args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
+) -> tuple[dict[str, Any], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """The listing `body` asks for, its rows of `args.key`, and a whole read of each."""
+    async with _session(args, base_url) as agent:
+        listed: dict[str, Any] = await agent.call(LIST_OP, body)
+        rows = [r for r in listed.get("proposals") or [] if r.get("memory_key") == args.key]
+        # Each row is read in the org the listing named.
+        org = {"org": body["org"]} if "org" in body else {}
+        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id"), **org}) for r in rows]
+    return listed, rows, reads
+
+
+def _print_found(
+    listed: Mapping[str, Any],
+    found: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    args: argparse.Namespace,
+    org: str | None,
+) -> None:
+    """Each proposal read whole, under the server's `legend` when one carries a label. A
+    printed command reads in `org`, the org the listing named."""
+    shown = [render_show(row, read, session_words(args, org=org)) for row, read in found]
+    legend = listed.get("legend")
+    if legend and any(row.get("label") for row, _ in found):
+        # Once, above the proposals: it explains every label they carry.
+        shown.insert(0, _line(legend))
+    print("\n\n".join(shown))
+
+
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
     """Print each pending proposal under the key from a read of its whole value, under
     the server's `legend` when a printed proposal carries a label; with `--json`, each
@@ -791,25 +835,13 @@ async def _show(args: argparse.Namespace, base_url: str | None) -> int:
     except FieldError as e:
         print(f"loom proposals show: {e}", file=sys.stderr)
         return 2
-    async with _session(args, base_url) as agent:
-        listed = await agent.call(LIST_OP, body)
-        rows = [r for r in listed.get("proposals") or [] if r.get("memory_key") == args.key]
-        # Each row is read in the org the listing named.
-        org = {"org": body["org"]} if "org" in body else {}
-        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id"), **org}) for r in rows]
+    listed, rows, reads = await _read_key(args, base_url, body)
     found = [(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")]
     if found and args.json:
         both = [{"proposal": row, "read": read} for row, read in found]
         print(json.dumps(both, indent=2, default=str))
     elif found:
-        # A printed command reads in the org the listing named.
-        session = session_words(args, org=body.get("org"))
-        shown = [render_show(row, read, session) for row, read in found]
-        legend = listed.get("legend")
-        if legend and any(row.get("label") for row, _ in found):
-            # Once, above the proposals: it explains every label they carry.
-            shown.insert(0, _line(legend))
-        print("\n\n".join(shown))
+        _print_found(listed, found, args, body.get("org"))
     # The array holds each read with what it is missing, and nothing of the listing.
     print_notes(listed, *([] if args.json else reads))
     if not rows:
@@ -880,9 +912,45 @@ def _refuses_the_decision(e: ValidationError) -> bool:
     )
 
 
+async def _asked(args: argparse.Namespace, base_url: str | None) -> tuple[str, int]:
+    """At a terminal, the hash to accept `args.key` by: its one pending proposal printed
+    whole with the hash of that read, then a yes. With no hash, the exit code: 1 after
+    anything but a yes, for a key no proposal holds or for a proposal listed but not read,
+    2 for a key more than one holds, which `--sha256` must choose between; each said on
+    standard error."""
+    body = {**_scope(args), "memory_keys": [args.key]}
+    listed, rows, reads = await _read_key(args, base_url, body)
+    found = [(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")]
+    if found:
+        _print_found(listed, found, args, body.get("org"))
+    print_notes(listed, *reads)
+    if not rows:
+        why, code = "no pending proposal holds this key", 1
+    elif len(found) < len(rows):
+        why, code = "the proposal could not be read; list it again", 1
+    elif len(found) > 1:
+        why, code = f"{len(found)} pending proposals hold this key; name one with --sha256", 2
+    else:
+        sha256 = str(found[0][1].get("content_sha256") or "")
+        prompt = f"Accept {_line(args.key)} at content_sha256 {_line(sha256)}? [y/N] "
+        if sha256 and cli_docs.confirm_on_terminal(prompt):
+            return sha256, 0
+        why, code = "nothing was sent", 1
+    print(f"loom proposals accept: {why}", file=sys.stderr)
+    return "", code
+
+
 def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     """`accept`, `reject` and `reopen`: what would be sent, or with `--apply` the
-    decision."""
+    decision. At a terminal, an accept of a key with no hash asks first (`_asked`), and
+    a yes sends it."""
+    asks = args.action == "accept" and args.key and not (args.sha256 or args.batch)
+    if asks and args.dry_run is not True and not args.json and cli_docs.on_terminal():
+        args.sha256, code = asyncio.run(_asked(args, base_url))
+        if not args.sha256:
+            return code
+        args.dry_run = False
+    args.dry_run = args.dry_run is not False  # neither flag is a dry run
     try:
         named = _named(args)
     except (ValueError, OSError) as e:

@@ -173,9 +173,9 @@ export class Agent {
    * for every op; the ones you pass in `body` win. A read whose `agent` defaults to
    * every agent's rows (`memory.search`, `memory.ask`, `OpSpec.everyAgent`) is sent
    * `"*"` there, not this Agent's name, unless `scope.agentId` or the body names one.
-   * A `scope.runId` also labels the call (`X-Loom-Run-Id`), so an op with no `run_id` field is recorded under
-   * the run; `opts.runId` labels a call without putting the run in its body,
-   * where on a read it would filter to the run's own rows.
+   * A `scope.runId` also labels the call (`X-Loom-Run-Id`), so an op with no
+   * `run_id` field is recorded under the run; `opts.runId` labels a call without
+   * putting the run in its body, where on a read it would filter to the run's own rows.
    */
   async call<K extends OpName>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions): Promise<OpOutput<K>> {
     // Before the mentor brief can start: a refused name sends nothing.

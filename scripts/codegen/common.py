@@ -53,10 +53,8 @@ class OpFacts:
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
     # the op while its caller set none, 0 for their default.
     client_timeout_s: int
-    # A read, not addressed by key, whose `agent` names whose rows it reads and defaults to
-    # every agent's ("*"): a client's generic call does not send its own agent name there,
-    # which would narrow the op to that agent's rows.
-    every_agent: bool = False
+    # A read whose `agent` defaults to "*": a client sends "*" there, not its own agent.
+    every_agent: bool
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
@@ -131,6 +129,14 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
         fields += [name for name in _OTHER_STATE_FIELDS.get(op.name, ()) if name in asked]
         out[op.name] = (tuple(fields), block)
     return out
+
+
+def every_agent_ops() -> list[str]:
+    """The names of the served ops whose `agent` defaults to every agent's rows
+    (`OpFacts.every_agent`), sorted."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if OpFacts.of(op).every_agent)
 
 
 def session_content_ops() -> list[str]:

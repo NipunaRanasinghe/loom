@@ -156,7 +156,9 @@ module ClickHouse
       end
 
       # Posts +input+ (a Hash) over the bound identity to /v1/<op> and returns the decoded
-      # answer. An op the generated table does not know (a newer server) is sent as it is:
+      # answer. A read whose agent defaults to every agent's rows (Generated::EVERY_AGENT_OPS,
+      # such as memory.search) is sent "*" there, not the bound agent, unless +input+ names
+      # one. An op the generated table does not know (a newer server) is sent as it is:
       # no Idempotency-Key unless one is given, and resent only when it provably never ran.
       # A request that asks the op for another time and gets an answer with no coverage
       # block raises PastTimeNotAnswered: that server served today's state.
@@ -181,7 +183,8 @@ module ClickHouse
         op = String.new(op).freeze if op.is_a?(String)
         check_op_name!(op)
         spec = Generated::OPS[op]
-        sent = @identity.merge((input || {}).transform_keys(&:to_s))
+        identity = Generated::EVERY_AGENT_OPS.include?(op) ? @identity.merge("agent" => "*") : @identity
+        sent = identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
         headers = request_headers(spec, idempotency_key)
         answer = send_with_retries(op, spec, request_body(op, sent), headers, policy, automatic_capture)
@@ -215,14 +218,14 @@ module ClickHouse
                    memory_type: out["memory_type"], version: out["version"], tags: Array(out["tags"]))
       end
 
-      # Ranks the memories that answer +query+. With no agent bound, it reads every
-      # agent's rows in the namespace; with one, only that agent's. +top_k+ left nil lets
-      # the server use 5; +tags+ keeps only rows carrying any of them. With no argument at
-      # all it is the search.* group (client.search.query(...)), like every other group.
-      def search(query = nil, top_k: nil, memory_type: nil, tags: nil)
-        return op_group("search") if [query, top_k, memory_type, tags].all?(&:nil?)
+      # Ranks the memories that answer +query+ from every agent's rows in the namespace,
+      # the bound agent's or not (Client#call), or from +agent+'s alone. +top_k+ left nil
+      # lets the server use 5; +tags+ keeps only rows carrying any of them. With no argument
+      # at all it is the search.* group (client.search.query(...)), like every other group.
+      def search(query = nil, top_k: nil, memory_type: nil, tags: nil, agent: nil)
+        return op_group("search") if [query, top_k, memory_type, tags, agent].all?(&:nil?)
 
-        body = { query: query, top_k: top_k, memory_type: memory_type, tags: tags }.compact
+        body = { query: query, top_k: top_k, memory_type: memory_type, tags: tags, agent: agent }.compact
         out = call("memory.search", body)
         hits = Array(out["results"]).map do |h|
           SearchHit.new(memory_key: h["memory_key"], memory_type: h["memory_type"],

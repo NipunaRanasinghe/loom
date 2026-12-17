@@ -16,6 +16,7 @@ where the row is.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 from datetime import UTC, datetime
@@ -265,7 +266,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(items=[_item("deploy/window")]))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     # The call counts every kind and lists none, and sends no limit of its own.
     assert server.calls == [{"org": "acme", "namespace": "team", "kinds": []}]
@@ -286,6 +287,34 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "",
     ]
     assert "deploy/window" not in out
+
+
+def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
+    not named at all, and when a kind `--kind` names is left out for waiting nothing."""
+    _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
+    assert out.split("\n")[-2:] == ["nothing waiting: stale_verification (-v prints each)", ""]
+    _, out, _ = _run(capsys, "--kind", "stale_verification")
+    assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
+    assert "nothing waiting" not in out
+
+
+def test_without_a_namespace_it_reads_the_tokens_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--namespace` is required, or its default is not the token's first
+    namespace, which `loom call` reads, in the call and in the printed commands."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    claims = base64.urlsafe_b64encode(json.dumps({"namespaces": ["team-a", "b"]}).encode())
+    monkeypatch.setenv("LOOM_API_KEY", "e30." + claims.decode().rstrip("=") + ".sig")
+    assert cli.main(["worklist", "--org", "acme"]) == 0
+    assert server.calls == [{"org": "acme", "namespace": "team-a", "kinds": []}]
+    assert "proposals show REF --namespace team-a --org acme" in capsys.readouterr().out
 
 
 def test_a_kind_that_was_not_read_is_named_with_its_cause_and_no_number(
@@ -463,7 +492,7 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     run's."""
     kinds = (*KINDS, LATER, UNSETTLED)
     _wired(monkeypatch, tmp_path, _Server(kinds=kinds))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     headers = _headers(out)
     assert list(headers) == [k.kind for k in kinds]
@@ -499,9 +528,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     assert len(headers["unsettled_kind"]) == 2
 
     # A command is printed as this one was run: the same program, the same session.
-    _, out, _ = _run(capsys, prog="loom")
+    _, out, _ = _run(capsys, "-v", prog="loom")
     assert all(command.startswith("loom ") for command in _commands(out))
-    _, out, _ = _run(capsys, "--server", "http://example.invalid")
+    _, out, _ = _run(capsys, "-v", "--server", "http://example.invalid")
     assert len(_commands(out)) == len(KINDS) + 1
     for command in _commands(out):
         assert command.endswith(" --org acme --server http://example.invalid")
@@ -520,7 +549,7 @@ def test_the_commands_it_prints_parse(
     """Fails when a header names a command, a subcommand or a flag the parser of this
     build refuses."""
     _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     parser = cli.build_parser("loom")
     stand_ins = {"KIND": "memory", "N": "1"}

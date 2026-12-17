@@ -97,11 +97,15 @@ class ClientTest < LoomTest
     out = client.search("deploy window", top_k: 2, memory_type: "semantic", tags: %w[ops])
 
     assert_equal "/v1/memory.search", sent.path
-    assert_equal({ "org" => "dev", "namespace" => "local", "agent" => "assistant", "query" => "deploy window",
+    # Every agent's rows, as the server's default reads them, not the bound agent's.
+    assert_equal({ "org" => "dev", "namespace" => "local", "agent" => "*", "query" => "deploy window",
                    "top_k" => 2, "memory_type" => "semantic", "tags" => %w[ops] }, sent_body)
     assert_equal %w[a b], out.results.map(&:memory_key)
     assert_equal "first", out.results.first.content_excerpt
     assert_in_delta 0.91, out.results.first.similarity
+    respond_json(200, { results: [] })
+    client.search("deploy window", agent: "planner")
+    assert_equal "planner", sent_body["agent"]
   end
 
   def test_search_maps_a_decisions_origin_confirmation_and_check_flags

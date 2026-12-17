@@ -165,7 +165,10 @@ unless the client declares [session protection](#session-protection).
 
 - The fields are keywords. The bound `org`, `namespace` and `agent` are sent with every
   call, and a keyword of the same name overrides one for that call:
-  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`.
+  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`. A read whose
+  `agent` defaults to every agent's rows (`memory.search`, `memory.ask`,
+  `Generated::EVERY_AGENT_OPS`) is sent `"*"` there, not the bound agent, unless the call
+  names one.
 - A keyword the op does not take raises `ArgumentError` before anything is sent, with the
   nearest field name. A `nil` keyword is left out; to send an explicit `null`, pass a Hash
   body first: `client.memory.set({ "ttl_seconds" => nil }, memory_key: "k", value: "v")`.
@@ -223,12 +226,12 @@ A page's rows are its `rows`, else its `results`. Reading stops when a page has 
 
 The typed memory calls of the first version of the gem remain:
 
-| Call                                                     | Answers                                                                                               |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
-| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
-| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
-| `delete(key)`                                            | `found`, `tombstoned`, `version`                                                                      |
+| Call                                                                 | Answers                                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set(key, value, memory_type: nil, tags: nil)`                       | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
+| `get(key)`                                                           | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
+| `search(query, top_k: nil, memory_type: nil, tags: nil, agent: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
+| `delete(key)`                                                        | `found`, `tombstoned`, `version`                                                                      |
 
 `value` is plain text or any Hash, Array or scalar. A missing key is not an error: `get`
 answers with `found` false.

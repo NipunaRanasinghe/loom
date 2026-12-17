@@ -70,12 +70,12 @@ func main() {
 | ------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `Set(ctx, key, value, options)` | [`memory.set`](operations/memory.md#memoryset)       | Memory ID, version, and write status. Accepts JSON objects, arrays, strings, numbers, and booleans. |
 | `Get(ctx, key)`                 | [`memory.get`](operations/memory.md#memoryget)       | `Found` and the current value as `json.RawMessage`. A missing key returns `Found: false`.           |
-| `Search(ctx, query, options)`   | [`memory.search`](operations/memory.md#memorysearch) | Ranked memory excerpts. `SearchOptions` can limit the results by count, memory type, or tags.       |
+| `Search(ctx, query, options)`   | [`memory.search`](operations/memory.md#memorysearch) | Ranked excerpts of every agent's rows. `SearchOptions` limits them by count, type, tags or agent.   |
 | `Delete(ctx, key)`              | [`memory.delete`](operations/memory.md#memorydelete) | `Found` and `Tombstoned` describe whether the operation found and retired a live value.             |
 
 ## Connect to a team server
 
-Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_KEY` from your secret store. Set `Org`, `Namespace`, and `Agent` for your application in `loom.Config`. Access comes from the token's [grants](../guides/tokens-and-grants.md). Use a writer grant on that namespace for the example's `Set` call.
+Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_KEY` from your secret store. Set `Org`, `Namespace`, and `Agent` for your application in `loom.Config`. Access comes from the token's [grants](../guides/tokens-and-grants.md). Use a writer grant on that namespace for the example's `Set` call. A read whose `agent` defaults to every agent's rows (`Search`, `client.Memory.Search`, `client.Memory.Ask`) is sent `"*"` there, not `Agent`, unless the call names one.
 
 | `loom.Config` field         | When empty                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |

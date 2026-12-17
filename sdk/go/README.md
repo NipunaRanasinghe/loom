@@ -56,7 +56,7 @@ func main() {
 ```
 
 `Set`, `Get`, `Search` and `Delete` on the client take the common inputs:
-`SetOptions{MemoryType, Tags}` and `SearchOptions{TopK, MemoryType, Tags}`.
+`SetOptions{MemoryType, Tags}` and `SearchOptions{TopK, MemoryType, Tags, Agent}`.
 `Search` returns the hits and `Degraded`, one note for each fallback the answer
 was served from. Every other input is on the
 [grouped method](#grouped-operations), the past-time inputs (`known_as_of`,
@@ -116,6 +116,8 @@ request is sent. See
 | Several required fields      | `client.Knowledge.Add(ctx, loom.KnowledgeAddInput{SourceURI: uri, Content: text})` |
 
 Set `Org`, `Namespace`, and `Agent` in `loom.Config` to supply caller identity.
+A read whose `agent` defaults to every agent's rows (`Search`, `client.Memory.Search`,
+`client.Memory.Ask`) is sent `"*"` there, not `Agent`, unless the call names one.
 Management methods such as `client.Collection.Delete(ctx, "col-runbooks")`
 require an explicit target namespace. `client.Memory.Update` searches
 across agents in the namespace unless you set `MemoryUpdateInput.Agent`.

@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    every_agent_ops,
     pascal,
     past_time_ops,
     session_content_ops,
@@ -209,6 +210,12 @@ def build_ops() -> str:
         "      # one on its own once the store reads anything but clean.",
         "      SESSION_CONTENT_OPS = [",
         *[f"        {json.dumps(name)}," for name in session_content_ops()],
+        "      ].freeze",
+        "",
+        '      # The reads whose agent defaults to every agent\'s rows: Client#call sends "*"',
+        "      # there, not the bound agent, unless the input names one.",
+        "      EVERY_AGENT_OPS = [",
+        *[f"        {json.dumps(name)}," for name in every_agent_ops()],
         "      ].freeze",
         "",
     ]

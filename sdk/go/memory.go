@@ -80,6 +80,8 @@ type SearchOptions struct {
 	MemoryType string
 	// Tags keeps only rows carrying any of these tags.
 	Tags []string
+	// Agent reads only the rows this agent wrote; blank reads every agent's.
+	Agent string
 }
 
 // SearchHit is one ranked memory. A decision hit holds pointers, so it equals only a
@@ -111,8 +113,8 @@ type SearchResult struct {
 	Degraded []string `json:"degraded"`
 }
 
-// Search ranks the memories that answer query. With no agent bound, it reads every
-// agent's rows in the namespace; with one, only that agent's.
+// Search ranks the memories that answer query from every agent's rows in the namespace,
+// the bound agent's or not; SearchOptions.Agent reads one agent's alone.
 func (c *Client) Search(ctx context.Context, query string, opts *SearchOptions) (*SearchResult, error) {
 	in := struct {
 		identity
@@ -121,8 +123,12 @@ func (c *Client) Search(ctx context.Context, query string, opts *SearchOptions) 
 		MemoryType string   `json:"memory_type,omitempty"`
 		Tags       []string `json:"tags,omitempty"`
 	}{identity: c.identity, Query: query}
+	in.Agent = "*"
 	if opts != nil {
 		in.TopK, in.MemoryType, in.Tags = opts.TopK, opts.MemoryType, opts.Tags
+		if opts.Agent != "" {
+			in.Agent = opts.Agent
+		}
 	}
 	var out SearchResult
 	if err := c.call(ctx, "memory.search", in, &out); err != nil {

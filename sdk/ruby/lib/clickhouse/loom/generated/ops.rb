@@ -632,6 +632,20 @@ module ClickHouse
         "working_memory.set",
       ].freeze
 
+      # The reads whose agent defaults to every agent's rows: Client#call sends "*"
+      # there, not the bound agent, unless the input names one.
+      EVERY_AGENT_OPS = [
+        "conversation.threads",
+        "decision.precedents",
+        "memory.ask",
+        "memory.demonstrate",
+        "memory.extraction_status",
+        "memory.search",
+        "memory.search_trace",
+        "procedure.list",
+        "procedure.match",
+      ].freeze
+
       # The `admin.*` operations.
       class AdminOps < OpGroup
         # `admin.users` (org_admin, Idempotency-Key, experimental).

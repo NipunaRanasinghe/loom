@@ -458,11 +458,15 @@ def test_erase_sends_the_saved_preview_with_the_flags(
 ) -> None:
     path = _saved(tmp_path, _answer(FULL))
     spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    asked: list[str | None] = []
     monkeypatch.setattr(
-        "loom.credentials.whoami", lambda profile=None: {"subject": "dana@acme.com"}
+        "loom.credentials.whoami",
+        lambda profile=None, server=None: asked.append(server) or {"subject": "dana@acme.com"},
     )
     code, out, err = _erase(
         capsys,
+        "--server",
+        "https://loom.example",
         "--preview-file",
         str(path),
         "--keep-title",
@@ -480,10 +484,12 @@ def test_erase_sends_the_saved_preview_with_the_flags(
     assert call["include_naming_decisions"] is True
     assert call["retitle_later"] is False
     assert call["requester"] == "dana@acme.com"
+    # The requester is who the server the erasure goes to verifies the caller as.
+    assert asked == ["https://loom.example"]
     assert call["reference"] == "PRIV-4411"
     assert out.splitlines()[-1] == (
         f"Erasure 3f1c (PRIV-4411) started. Deleted {path}. Follow it with: "
-        "loom erasure status 3f1c"
+        "loom erasure status 3f1c --server https://loom.example"
     )
     assert not path.exists()
 

@@ -1158,6 +1158,13 @@ accept: 1 of 1 decided
   active: deploy_window
 ```
 
+At a terminal, `loom proposals accept <key> --namespace <ns>` with no `--sha256`, `--json`
+or `--dry-run` prints the proposal as `show` does and asks
+`Accept <key> at content_sha256 <hash>? [y/N]`; a yes accepts it by the hash it printed.
+Any other answer, a key no pending proposal holds, or a proposal listed but not read,
+sends nothing and exits 1, and a key that more than one proposal holds prints each and
+exits 2. A script names the hash with `--sha256` and sends it with `--apply`.
+
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
 the listed hash, and takes `--key` (repeatable), `--prefix`, `--tag` (repeatable),

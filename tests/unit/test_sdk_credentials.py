@@ -2051,3 +2051,68 @@ def test_no_text_of_the_library_names_a_sign_in_command_without_its_options() ->
         and _BARE_COMMAND.search(node.value)
     ]
     assert bare == []
+
+
+def test_whoami_asks_with_the_key_a_call_would_send(server, monkeypatch, capsys) -> None:
+    """Fails when `whoami()` or `loom whoami` asks with the stored session, or says no one
+    is signed in, while a non-blank LOOM_API_KEY is what a call sends; and when a profile
+    named, or a blank key, does not ask with the stored session."""
+    asked: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append((str(request.url), request.headers.get("authorization", "")))
+        return httpx.Response(200, json={"authenticated": True, "subject": "ci-bot"})
+
+    server.answer = answer
+    monkeypatch.setenv("LOOM_API_KEY", " sk-ci-key ")
+    monkeypatch.setenv("LOOM_BASE_URL", "https://ci.loom.example")
+    assert credentials.whoami() == {
+        "credential": "LOOM_API_KEY",
+        "server": "https://ci.loom.example",
+        "authenticated": True,
+        "subject": "ci-bot",
+    }
+    assert asked == [("https://ci.loom.example/v1/whoami", "Bearer sk-ci-key")]
+    assert cli.main(["whoami"]) == 0
+    assert json.loads(capsys.readouterr().out)["credential"] == "LOOM_API_KEY"
+    # A profile named is that stored session, as `Agent(profile=...)` takes it.
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    asked.clear()
+    assert credentials.whoami("default")["profile"] == "default"
+    assert asked == [(f"{_SERVER}/v1/whoami", "Bearer a1")]
+    # A blank key counts as not given.
+    monkeypatch.setenv("LOOM_API_KEY", "  ")
+    assert credentials.whoami()["profile"] == "default"
+
+
+def test_whoami_sends_the_key_to_the_server_a_call_sends_it_to(server, monkeypatch) -> None:
+    """Fails when, with no LOOM_BASE_URL, `loom whoami` sends the key elsewhere than
+    `loom call` does (the server `loom login` signed in to), or `loom.whoami()` elsewhere
+    than an `Agent()` does (localhost)."""
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"authenticated": True})
+
+    server.answer = answer
+    monkeypatch.setenv("LOOM_API_KEY", "sk-ci-key")
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    assert cli.main(["whoami"]) == 0
+    assert asked == [f"{_SERVER}/v1/whoami"]
+    # The library asks where an `Agent()` sends the key: never the signed-in server.
+    assert credentials.whoami()["server"] == credentials.DEFAULT_SERVER
+    assert asked[1:] == [f"{credentials.DEFAULT_SERVER}/v1/whoami"]
+
+
+@pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])
+def test_whoami_sends_the_key_to_no_address_a_call_refuses(
+    server, monkeypatch, capsys, address: str
+) -> None:
+    """Fails when `loom whoami` sends LOOM_API_KEY to an address that holds a
+    `user:password@`, or one `loom call` refuses, or exits other than 1."""
+    monkeypatch.setenv("LOOM_API_KEY", "sk-ci-key")
+    monkeypatch.setenv("LOOM_BASE_URL", address)
+    assert cli.main(["whoami"]) == 1
+    assert "base_url must be an http(s) URL" in capsys.readouterr().err
+    assert server.sent == []

@@ -1011,20 +1011,30 @@ def header_token(profile: str, token: str) -> str:
     return _bearer(token, f"the token from login:{profile}").removeprefix("Bearer ")
 
 
-def whoami(profile: str | None = None) -> dict[str, Any]:
-    """Who the profile's token says you are, as the server verifies it. `server` is
-    the address the profile signed in to, without any `user:password@`, query or
-    fragment."""
+def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
+    """Who the server verifies you as. With no `profile` named and a LOOM_API_KEY that is
+    not blank, the key, which a call sends before any stored session, at the server an
+    `Agent` sends it to: `server`, else LOOM_BASE_URL, else localhost, refused as the
+    transport refuses an address it would not send to.
+    Otherwise the profile's token, at the server it signed in to. The answer's `server` is
+    the address asked, without any `user:password@`, query or fragment."""
+    # the transport imports this module
+    from loom.transport import checked_base_url, first_key
+
+    key = None if profile else first_key(os.environ.get("LOOM_API_KEY"))
     profile = profile or default_profile()
-    server = _entry_for(profile, None)["server"]
-    token = access_token(profile, server=server)  # this server's token, or none
-    bearer = _bearer(token, f"the token from login:{profile}")
+    if key:
+        server = checked_base_url(server or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER)
+        bearer, used = _bearer(key, "LOOM_API_KEY"), {"credential": "LOOM_API_KEY"}
+    else:
+        server = _entry_for(profile, None)["server"]
+        token = access_token(profile, server=server)  # this server's token, or none
+        bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code != 200:
         raise _failed(r, "asking the server who you are", profile, server)
-    info = _json(r)
-    return {"profile": profile, "server": server_shown(server), **info}
+    return {**used, "server": server_shown(server), **_json(r)}
 
 
 def stored_login(server: str, profile: str | None = None) -> StoredLogin | None:

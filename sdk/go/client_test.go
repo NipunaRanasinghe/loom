@@ -154,8 +154,9 @@ func TestSearchSendsTheQueryAndReturnsTheHits(t *testing.T) {
 	if rec.path != "/v1/memory.search" {
 		t.Errorf("path = %s", rec.path)
 	}
+	// Every agent's rows, as the server's default reads them, not the bound agent's.
 	assertBody(t, rec, map[string]any{
-		"org": "acme", "namespace": "support", "agent": "assistant",
+		"org": "acme", "namespace": "support", "agent": "*",
 		"query": "when can I deploy?", "top_k": float64(2), "tags": []any{"ops"},
 	})
 	want := []SearchHit{
@@ -221,14 +222,22 @@ func TestSearchReturnsTheDegradedNotes(t *testing.T) {
 	}
 }
 
-func TestSearchWithoutOptionsSendsOnlyTheQuery(t *testing.T) {
+func TestSearchWithoutOptionsReadsEveryAgent(t *testing.T) {
 	srv, rec := fakeServer(t, 200, `{"results":[]}`, nil)
 
 	if _, err := New(Config{BaseURL: srv.URL, Org: "acme", Namespace: "support"}).Search(context.Background(), "deploys", nil); err != nil {
 		t.Fatal(err)
 	}
-	// No agent bound: the server's default reads every agent's rows.
-	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "query": "deploys"})
+	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "agent": "*", "query": "deploys"})
+}
+
+func TestSearchReadsTheAgentTheCallNames(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"results":[]}`, nil)
+
+	if _, err := newClient(srv).Search(context.Background(), "deploys", &SearchOptions{Agent: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "agent": "reviewer", "query": "deploys"})
 }
 
 func TestDeleteTombstonesTheKey(t *testing.T) {

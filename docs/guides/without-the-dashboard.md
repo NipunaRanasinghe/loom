@@ -18,7 +18,8 @@ $ loom logout
 [the server's address alone](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook). It prints the address to open
 with the one-time code and ends with `Signed in to <server-url> as <subject> (<org>).`; a session the profile held is
 ended on its server. `loom whoami` prints the session as JSON: its `profile`, its `server` and who the server says the
-token signs in as. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
+token signs in as. With `LOOM_API_KEY` set and no `--profile`, it asks with that key, as a call sends it, and prints
+`credential: LOOM_API_KEY` in place of the profile. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
 `Signed out here; the server did not confirm.` when the server did not confirm, or the profile held no session. All
 three take `--profile`; the default profile is `LOOM_PROFILE`, else `default`.
 
@@ -888,7 +889,9 @@ loom call namespace.findings_history namespace=<ns> days:=30
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as
 [`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
-each kind's total, the role and the operation that settle it, and why its rows wait. It
+each kind with something waiting, its total, the role and the operation that settle it,
+and why its rows wait. The kinds with nothing waiting are named on one line after them, and `-v`
+prints them as the others. `--namespace` defaults to the token's first namespace. It
 lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
 `--limit` up to 100). A row prints its key, its writer and how often its key was served
 to agents, never its value.
@@ -916,9 +919,6 @@ stale_section: 4 waiting, settled by writer (knowledge.update_metadata)
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
-stale_verification: 0 waiting, settled by writer (memory.verify)
-  The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
-  settle one with `loom call memory.verify --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
@@ -943,6 +943,7 @@ question: 2 waiting, settled by writer (question.answer)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
+nothing waiting: stale_verification (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

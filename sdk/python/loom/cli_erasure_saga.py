@@ -281,12 +281,14 @@ def _refused(e: LoomError) -> int:
     return 1
 
 
-def _requester(args: argparse.Namespace) -> str:
+def _requester(args: argparse.Namespace, base_url: str | None) -> str:
+    """`--requester`, else who the server verifies the caller as (`credentials.whoami`):
+    with LOOM_API_KEY set, the key at the server the erasure goes to."""
     if args.requester:
         return str(args.requester)
     from loom import credentials
 
-    return str(credentials.whoami(args.profile).get("subject") or "")
+    return str(credentials.whoami(args.profile, base_url).get("subject") or "")
 
 
 def _confirmed(args: argparse.Namespace) -> bool | None:
@@ -328,7 +330,7 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
     path = args.preview_file
     try:
         saved = _read_saved(path)
-        requester = _requester(args)
+        requester = _requester(args, base_url)
         # Built once before the prompt, so a usage error refuses before anything is asked.
         speaker_request_from_preview(saved, requester=requester, keep_titles=args.keep_title)
     except (OSError, ValueError) as e:
