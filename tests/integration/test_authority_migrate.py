@@ -713,6 +713,10 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
         await stores.execute(f"SYSTEM STOP MERGES {table}")
     try:
         await _write(org)
+        # Rows of the org in every fingerprinted table: a partition holding no unit, such as
+        # one whose rows another test's deletion took out, has no mover row to record its
+        # part set on, so each pass reads it again.
+        await _write_knowledge(org, (NAMESPACES[0],))
         # A pass that deferred a scope or the org (a replica that lost its Keeper session,
         # a mutation started after its wait) records no part set for that partition, which
         # the next pass then reads again by design.
