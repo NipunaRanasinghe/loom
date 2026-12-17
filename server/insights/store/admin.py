@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import pg_registry
+from server.core import pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.ch_params import none_of
 from server.core.event_source import ALL_EVENTS
@@ -440,12 +440,11 @@ async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
     """The orgs of the namespace directory, for what is served only where every org
     admits the caller (`admin_routes.every_org_admits`). Every row counts, whatever its
     state: an org too many is asked its decision, and no directory org is missed. Under
-    Postgres an org owing the mirror a delivery has its rows from the head."""
+    Postgres they are read from the registry head, which holds an org before its mirror."""
+    if pg.enabled():
+        return await pg_registry.orgs()
     ch = ch or _default_client()
-    params: dict[str, Any] = {}
-    with pg_registry.patching(("org",)) as registry:
-        source = await registry.source(params, "loom.namespaces")
-        rows = await ch.query_all(f"SELECT DISTINCT org FROM {source}", params)
+    rows = await ch.query_all("SELECT DISTINCT org FROM loom.namespaces")
     return [str(r["org"]) for r in rows]
 
 

@@ -1229,9 +1229,11 @@ class _Directory:
     """ClickHouse's loom.namespaces holding acme's rows, for `directory_orgs`."""
 
     def __init__(self) -> None:
-        self.seen: list[tuple[str, dict[str, Any]]] = []
+        self.seen: list[tuple[str, dict[str, Any] | None]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         self.seen.append((sql, params))
         return [{"org": "acme"}]
 
@@ -1245,31 +1247,27 @@ async def test_the_directory_orgs_read_the_table_under_clickhouse_only(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     ch = _Directory()
     assert await admin_store.directory_orgs(ch=ch) == ["acme"]
-    assert ch.seen == [("SELECT DISTINCT org FROM loom.namespaces", {})]
+    assert ch.seen == [("SELECT DISTINCT org FROM loom.namespaces", None)]
 
 
-async def test_the_directory_orgs_take_an_org_the_mirror_does_not_hold_yet(
+async def test_the_directory_orgs_are_the_heads_under_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when, under Postgres, an org whose rows the mirror still owes is not read
-    from the head: a caller would be served what that org was never asked about."""
-    from server.core import pg, pg_mirrors
+    """Fails when, under Postgres, the orgs are read from the mirror, which may not hold an
+    org the head registered yet: a caller would be served what that org was never asked
+    about."""
+    from server.core import pg
     from server.insights.store import admin as admin_store
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "mirror_deliveries" in sql:  # the orgs owing a delivery
-            return [{"org": "fresh"}]
-        assert sql.startswith("SELECT org FROM loom.namespaces") and args[0] == ["fresh"]
-        return [{"org": "fresh"}]
+        assert "FROM loom.namespaces" in sql and not args
+        return [{"org": "acme"}, {"org": "fresh"}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     ch = _Directory()
-    await admin_store.directory_orgs(ch=ch)
-    ((sql, params),) = ch.seen
-    assert "org NOT IN {mirror_behind:Array(String)}" in sql and "arrayJoin(" in sql
-    assert params[pg_mirrors.BEHIND_PARAM] == ["fresh"]
-    assert params[f"{pg_mirrors.PATCH_PARAM}0"] == [("fresh",)]
+    assert await admin_store.directory_orgs(ch=ch) == ["acme", "fresh"]
+    assert ch.seen == []
 
 
 # ---- a suspended org -------------------------------------------------------------

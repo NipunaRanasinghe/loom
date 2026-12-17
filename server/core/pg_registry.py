@@ -256,6 +256,24 @@ async def select(
     return [as_row(r) for r in await pg.fetch(sql, *args)]
 
 
+async def orgs() -> list[str]:
+    """Every org holding a head row, whatever its state, in order: one descent of the
+    primary key per org, however many namespaces each holds."""
+    rows = await pg.fetch(
+        """
+        WITH RECURSIVE o(org) AS (
+            (SELECT org FROM loom.namespaces ORDER BY org LIMIT 1)
+            UNION ALL
+            SELECT n.org FROM o, LATERAL (
+                SELECT t.org FROM loom.namespaces t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+            ) n
+        )
+        SELECT org FROM o
+        """
+    )
+    return [str(r["org"]) for r in rows]
+
+
 async def walk(
     columns: Sequence[str], where: str = "true", *args: Any
 ) -> AsyncIterator[dict[str, Any]]:

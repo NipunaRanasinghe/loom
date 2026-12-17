@@ -2,9 +2,9 @@
 test's own (LOOM_PG_DSN): an explicit write stores the whole row, owes its mirror delivery
 and bumps the org's `namespaces` generation; an autoregistration never replaces an
 explicit row and bumps nothing; two changes of one row under its lock both survive; the
-range CHECKs refuse what the mirror's columns cannot hold; and, with the test ClickHouse
-(LOOM_CH_*), the boot copy takes each ClickHouse row into the head and owes the mirror
-the rows it had to clean, which the sender lands."""
+head's orgs name each org once; the range CHECKs refuse what the mirror's columns cannot
+hold; and, with the test ClickHouse (LOOM_CH_*), the boot copy takes each ClickHouse row
+into the head and owes the mirror the rows it had to clean, which the sender lands."""
 
 from __future__ import annotations
 
@@ -148,6 +148,18 @@ async def test_a_rewrite_changes_the_matching_rows_alone_and_owes_their_deliveri
     owed = await _fetch(dsn, "SELECT row_key FROM loom.mirror_deliveries WHERE org = $1", ORG)
     assert [list(r["row_key"]) for r in owed] == [["mine"]]
     assert await _generation(dsn) > before
+
+
+async def test_the_heads_orgs_name_each_org_once_whatever_its_rows(dsn: str) -> None:
+    await pg_registry.write(
+        [
+            {"org": "b-org", "namespace": "one"},
+            {"org": "b-org", "namespace": "two", "active": False},
+            {"org": "a-org", "namespace": "one", "active": False},
+            {"org": "c-org", "namespace": "one"},
+        ]
+    )
+    assert await pg_registry.orgs() == ["a-org", "b-org", "c-org"]
 
 
 async def test_the_head_refuses_what_its_mirror_columns_cannot_hold(dsn: str) -> None:
