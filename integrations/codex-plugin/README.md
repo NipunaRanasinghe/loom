@@ -177,7 +177,7 @@ end-of-task review), `loom-code` (route-then-read on an indexed repository),
 the rules a person decided into the instruction file, on request), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
 session brief, on request only), `loom-setup` (print the instruction block
-for the repository's `AGENTS.md`, or write it with `--write`, or remove it where prompts get pointers), `loom-status` (why Loom is quiet),
+for the repository's `AGENTS.md`, or the one to remove where prompts get pointers; `--write` makes the change), `loom-status` (why Loom is quiet),
 `loom-switch` (relays a `loom:` switch, on request only), `loom-runs` (lists
 your active runs and the questions waiting for you, read only, on request only) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
