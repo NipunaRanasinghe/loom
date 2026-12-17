@@ -1225,6 +1225,53 @@ def test_the_directory_orgs_are_asked_eight_at_a_time_and_none_after_a_refusal(
     assert len(limits) == (1 if status == 200 else 0)
 
 
+class _Directory:
+    """ClickHouse's loom.namespaces holding acme's rows, for `directory_orgs`."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.seen.append((sql, params))
+        return [{"org": "acme"}]
+
+
+async def test_the_directory_orgs_read_the_table_under_clickhouse_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.insights.store import admin as admin_store
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _Directory()
+    assert await admin_store.directory_orgs(ch=ch) == ["acme"]
+    assert ch.seen == [("SELECT DISTINCT org FROM loom.namespaces", {})]
+
+
+async def test_the_directory_orgs_take_an_org_the_mirror_does_not_hold_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under Postgres, an org whose rows the mirror still owes is not read
+    from the head: a caller would be served what that org was never asked about."""
+    from server.core import pg, pg_mirrors
+    from server.insights.store import admin as admin_store
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "mirror_deliveries" in sql:  # the orgs owing a delivery
+            return [{"org": "fresh"}]
+        assert sql.startswith("SELECT org FROM loom.namespaces") and args[0] == ["fresh"]
+        return [{"org": "fresh"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Directory()
+    await admin_store.directory_orgs(ch=ch)
+    ((sql, params),) = ch.seen
+    assert "org NOT IN {mirror_behind:Array(String)}" in sql and "arrayJoin(" in sql
+    assert params[pg_mirrors.BEHIND_PARAM] == ["fresh"]
+    assert params[f"{pg_mirrors.PATCH_PARAM}0"] == [("fresh",)]
+
+
 # ---- a suspended org -------------------------------------------------------------
 
 

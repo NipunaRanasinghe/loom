@@ -160,6 +160,7 @@ SITES = {
     "server/identity/store/namespaces.py::switch": "orgs: 503",
     "server/identity/store/retention.py::namespace_days": "ch_only: the head's writer or reader under Postgres",
     "server/insights/app/analytics_export.py::export_day": "builder: analytics_export.parquet",
+    "server/insights/store/admin.py::directory_orgs": "patch: 503",
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::domain_snapshot": "patch: the pass runs again",

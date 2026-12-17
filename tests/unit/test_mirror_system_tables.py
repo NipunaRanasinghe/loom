@@ -23,6 +23,7 @@ SITES = {
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
+    "server/insights/store/admin.py::directory_orgs": "patch via pg_registry, in its census",
     "server/insights/store/usage.py::held_ch_bytes": "source",
     # Never a mirror's rows through the guard.
     "server/cli/authority_mover.py::_staging": "a Postgres temporary table",
