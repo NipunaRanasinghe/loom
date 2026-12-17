@@ -852,6 +852,23 @@ test("a CLAUDE.md that links to AGENTS.md is that file: setup writes the block t
   assert.equal(fs.realpathSync(again.file), fs.realpathSync(agents), "the link or its target, one file");
 });
 
+test("a CLAUDE.md that is a hard link of AGENTS.md is that file too: setup writes the block once and imports nothing", (t) => {
+  // AGENTS.md has no text yet, and a CLAUDE.local.md would keep it unread were the CLAUDE.md another file.
+  const root = plant({ "AGENTS.md": "", "CLAUDE.local.md": "Mine.\n" });
+  const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
+  if (!hardLink(agents, claude)) return t.skip("the system refuses a hard link");
+  const opts = { client: "claude-code" };
+  const step = { file: agents, action: "written", hardLinked: true };
+  assert.deepEqual(applyInstructions(root, opts), [step], "printed");
+  assert.equal(fs.readFileSync(agents, "utf8"), "");
+  assert.deepEqual(apply(root, opts), step);
+  assert.deepEqual(
+    [agents, claude].map((f) => fs.readFileSync(f, "utf8")),
+    [`${BLOCK}\n`, `${BLOCK}\n`],
+  );
+  assert.equal(apply(root, opts).action, "unchanged");
+});
+
 /** What to do about a block-only CLAUDE.md a link shares, which setup does not clear. */
 const SHARED_BY_LINK =
   "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md " +

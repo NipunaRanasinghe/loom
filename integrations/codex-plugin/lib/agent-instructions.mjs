@@ -150,19 +150,19 @@ export function blockState(text) {
 }
 
 /** The files a run of setup reads: the disk, with the text the run stages
- *  (`changes`, {file, text} under the path `file`'s symbolic links resolve
- *  to) in place of the disk's. A run that prints its change and one that
- *  writes it stage the same changes, so both decide alike, also where one
- *  change decides the next. Keyed by that path, a change to AGENTS.md is what
- *  a CLAUDE.md that links to it reads. */
+ *  (`changes`, {file, text} under `fileKey`) in place of the disk's. A run
+ *  that prints its change and one that writes it stage the same changes, so
+ *  both decide alike, also where one change decides the next. Keyed by the
+ *  file, a change to AGENTS.md is what a CLAUDE.md that links to it reads,
+ *  through a symbolic link or a hard one. */
 function stagedView() {
   const changes = new Map();
   /** The text the run staged for `file`, undefined where it staged none. */
-  const staged = (file) => changes.get(linksResolved(file))?.text;
+  const staged = (file) => changes.get(fileKey(file))?.text;
   return {
     changes,
     staged,
-    stage: (file, text) => changes.set(linksResolved(file), { file, text }),
+    stage: (file, text) => changes.set(fileKey(file), { file, text }),
     /** The file's text, "" where it cannot be read. */
     read: (file) => {
       const text = staged(file);
@@ -175,6 +175,15 @@ function stagedView() {
     },
     exists: (file) => staged(file) !== undefined || existsSync(file),
   };
+}
+
+/** The key a change to `file` is staged under: its device and inode where
+ *  the file exists, which every name of the file shares, symbolic or hard;
+ *  the path its symbolic links resolve to where it does not, and where the
+ *  file system reports no inode. */
+function fileKey(file) {
+  const id = tried(() => statSync(file, { bigint: true }));
+  return id?.ino ? `${id.dev}:${id.ino}` : linksResolved(file);
 }
 
 /** The files as they are. Nothing stages a change here. */

@@ -8,10 +8,12 @@
 // wording changed replaces the block in place; nothing outside the markers is
 // touched, but for two cases beside an AGENTS.md. A CLAUDE.md that holds only
 // the block keeps Claude Code from reading that AGENTS.md: the block goes
-// into the AGENTS.md and out of the CLAUDE.md, which stays, empty. Where a
-// CLAUDE.local.md, or a CLAUDE.md of the person's own in a folder above the
-// checkout, keeps that AGENTS.md unread, the root's CLAUDE.md gets the line
-// that imports it, which every machine reads. Setup deletes no file.
+// into the AGENTS.md and out of the CLAUDE.md, which stays, empty; one a
+// symbolic or hard link shares stays as it is, and setup says to move the
+// block. Where a CLAUDE.local.md, or a CLAUDE.md of the person's own in a
+// folder above the checkout, keeps that AGENTS.md unread, the root's
+// CLAUDE.md gets the line that imports it, which every machine reads. Setup
+// deletes no file.
 //
 //   node loom-setup.mjs                     print the change: the block to add,
 //                                           update or remove, and where
