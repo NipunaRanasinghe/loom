@@ -123,14 +123,15 @@ leaves out.
 on, new shared facts from the writers it covers are stored as proposals. Shared-memory
 writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own
 pipelines wait for a person. An agent signed in as a person writes as that person and is
-not covered. With `off` or `independent` the command prints the `namespace.register` row
-that sets the rule: the stored owner and tags, which a register replaces, and the rule.
-Every other setting keeps its stored value. `--apply` sends that row once. The server
-takes the change only from a signed-in person who administers the namespace, and turns
-the rule on only where it requires sign-in and every replica enforces the rule: its
-refusal is printed as it answers it. A server that did not apply the rule names it on
-standard error, and the command prints no rule. `--json` prints the read's answer, or
-with a value the row.
+not covered. While it is off, an admin also accepts their own proposals and publishes
+their own skill drafts, recorded as their own. With `off` or `independent` the command
+prints the `namespace.register` row that sets the rule: the stored owner and tags, which
+a register replaces, and the rule. Every other setting keeps its stored value. `--apply`
+sends that row once. The server takes the change only from a signed-in person who
+administers the namespace, and turns the rule on only where it requires sign-in and
+every replica enforces the rule: its refusal is printed as it answers it. A server that
+did not apply the rule names it on standard error, and the command prints no rule.
+`--json` prints the read's answer, or with a value the row.
 
 Exit 0 when every key named was decided or reopened, when a run without `--apply`
 printed its keys or its row, when the rule was printed or set, and when a listing, a
@@ -176,7 +177,8 @@ REVIEW_POLICIES = ("off", "independent")
 REVIEW_COVERS = (
     "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
     "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
-    "person and is not covered."
+    "person and is not covered. While it is off, an admin also accepts their own proposals "
+    "and publishes their own skill drafts, recorded as their own."
 )
 # Which hash `--sha256` names. An accept or a reject sends the hash of a read; no
 # operation reads a rejected proposal, so a reopen sends the hash its rejection sent.

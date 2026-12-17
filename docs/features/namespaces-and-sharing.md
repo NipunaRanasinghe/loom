@@ -39,7 +39,8 @@ that changes it is checked after the admin check:
 - Only a person changes it, in either direction. A service account answers 403 `AUTH_INSUFFICIENT`, and a call with
   no signed-in subject 422 `VALIDATION_FAILED` with `reason: "signed_out"`.
 - It turns on only on a server that requires sign-in (422 `VALIDATION_FAILED`, `reason: "signed_out"`, otherwise):
-  where a call without a token is taken, no write could be told from a person's.
+  where a call without a token is taken, no write could be told from a person's. So on a server without sign-in an
+  administrator's own token always accepts their own proposals and publishes their own drafts.
 - It turns on only once every live replica enforces it. Until then the call answers 503 `OVERLOADED` with
   `retry_after_s: 30`; send it again after the rollout.
 

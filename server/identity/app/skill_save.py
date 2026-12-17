@@ -67,6 +67,7 @@ from server.identity.domain.skill_drafts import (
 from server.identity.domain.skill_format import SKILL_FILE, PackageReport, _utf8, label_fault
 from server.identity.domain.skill_state import DRAFT, SAVE, SkillState, fold
 from server.identity.store import skills as repo
+from server.observability import invocation
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -277,6 +278,7 @@ async def save_files(
             self_publish=hint.self_publish,
             publishers=hint.publishers,
             more=hint.more,
+            agent=invocation.call_transport() == "mcp",
         ),
     )
 

@@ -61,7 +61,9 @@ async def test_count_active_admins_leaves_nobody_out(ch: _Recorder) -> None:
 
 async def test_active_admin_subjects_leaves_out_subjects_lower_cased(ch: _Recorder) -> None:
     """Fails when the subjects left out are compared as stored, so a grant spelled in
-    another case is named, or when the read stops skipping pending and revoked rows."""
+    another case is named, when the read stops skipping pending and revoked rows, or
+    when it names a service account's grant, whose holder publishes nothing that needs a
+    person."""
     from server.identity.store import grants as grants_repo
 
     left_out = ["Alice@Example.com", "sa:Nightly"]
@@ -69,6 +71,7 @@ async def test_active_admin_subjects_leaves_out_subjects_lower_cased(ch: _Record
     (sql,), (params,) = ch.sql, ch.params
     assert "lower(subject) NOT IN {subs:Array(String)}" in sql
     assert "role = 'admin'" in sql and "revoked_at IS NULL AND status = 'active'" in sql
+    assert "NOT startsWith(lower(subject), 'sa:')" in sql
     assert params == {
         "org": "o",
         "ns": "ns",

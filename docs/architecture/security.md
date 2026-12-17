@@ -1926,7 +1926,10 @@ independent of the authors. For the first two an author decides their own work o
 their own call (a person's own token over the HTTP op transport) where the namespace's
 review rule is off; an MCP call, a service account and a token made from another token
 need an independent reviewer under either rule
-([who decides a proposal](#who-decides-a-proposal)). One person cannot be, so for the one user that test is
+([who decides a proposal](#who-decides-a-proposal)). The transport is the only line
+between a person and an agent holding their token: an agent that runs the CLI with the
+person's own token makes the person's own call, so a namespace that must keep agents from
+deciding their own text sets `independent`. One person cannot be, so for the one user that test is
 waived (`Reviewer.independent_of`), with what serves only it: a skill revision's
 contributors, a proposal's proposer and the unknown proposer of a proposal written
 without a token, a correction's opener and the filers of the reports its plan rests on,

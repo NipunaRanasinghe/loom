@@ -331,6 +331,8 @@ publishes only a revision that still holds the files you saw.
 Without --apply nothing is published: the server judges the publish without making it
 (skill.decide with dry_run), and the command prints the revision, its hash and author,
 its state now and after, and the command that publishes it, or the server's refusal.
+During a rolling upgrade a server of an older build makes the publish instead; the
+command then says so and exits 2.
 
 What the server did not apply or could not read is printed on standard error, also
 after a plan printed with --json, which holds neither; with --apply --json it is in the
@@ -353,7 +355,8 @@ new save replaces it as the latest revision.
 
 Without --apply nothing is rejected: the server judges the reject without making it,
 and the command prints the revision, its hash and author, its state now and after, and
-the command that rejects it, or the server's refusal.
+the command that rejects it, or the server's refusal. During a rolling upgrade a server
+of an older build makes the reject instead; the command then says so and exits 2.
 
 What the server did not apply or could not read is printed on standard error, also
 after a plan printed with --json, which holds neither; with --apply --json it is in the
@@ -376,7 +379,9 @@ loom skill delete.
 
 Without --apply nothing is archived: the server judges the archive without making it,
 and the command prints the published revision, its hash and author, the skill's state
-now and after, and the command that archives it, or the server's refusal.
+now and after, and the command that archives it, or the server's refusal. During a
+rolling upgrade a server of an older build makes the archive instead; the command then
+says so and exits 2.
 
 What the server did not apply or could not read is printed on standard error, also
 after a plan printed with --json, which holds neither; with --apply --json it is in the

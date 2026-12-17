@@ -240,9 +240,9 @@ async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
 ) -> None:
     """Fails when a person who administers the namespace saves a draft while its review
     rule is off and is not told they may publish it themselves, is answered a code, or
-    is named among the other publishers; or when a writer who cannot publish, or Ada
-    signed in through another client, whose own publish would be refused, reads that
-    they may."""
+    is named among the other publishers; or when a writer who cannot publish reads that
+    they may. Signed in through another client, whose own publish that call is refused,
+    Ada is still told she may: she publishes it signed in as herself."""
     store.admins = ["ada@example.com", TOM]
     out = await _save(ADA)
     assert (out.no_publisher, out.self_publish, out.publishers) == ("", True, [TOM])
@@ -256,7 +256,27 @@ async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
     got = await _get(BOB, 1)
     assert (got.no_publisher, got.self_publish) == ("", False)
     elsewhere = dataclasses.replace(ADA, session_id="another-client", first_party=False)
-    assert not (await _get(elsewhere, 1)).self_publish
+    assert (await _get(elsewhere, 1)).self_publish
+
+
+async def test_a_sole_administrator_on_another_clients_sign_in_is_told_to_publish_it(
+    store: Skills,
+) -> None:
+    """Fails when the one administrator of a namespace whose rule is off, saving through
+    another client's sign-in, is told to grant a second person; or when the sentence an
+    agent's tool connection reads tells the agent it may publish the draft."""
+    from server.observability import invocation
+
+    store.admins = ["ada@example.com"]
+    elsewhere = dataclasses.replace(ADA, session_id="another-client", first_party=False)
+    with invocation.bind({"transport": "mcp"}):
+        out = await _save(elsewhere)
+    assert (out.no_publisher, out.self_publish, out.publishers) == ("", True, [])
+    assert out.next == (
+        "The draft is not served until it is published. The person whose token saved it "
+        "may publish it themselves, from the dashboard, the CLI or an SDK, after reading "
+        "it: tell them, and do not publish it for them."
+    )
 
 
 async def test_under_the_rule_the_author_is_told_who_else_publishes(store: Skills) -> None:

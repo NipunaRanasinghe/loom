@@ -2021,7 +2021,8 @@ TURN_ON = {
 COVERS = (
     "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
     "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
-    "person and is not covered."
+    "person and is not covered. While it is off, an admin also accepts their own proposals "
+    "and publishes their own skill drafts, recorded as their own."
 )
 
 

@@ -731,6 +731,7 @@ class SkillDecideOutput(BaseModel):
     operations: list[SkillOperation] = Field(default_factory=list)
     # True when a contributor of the revision published it, which the namespace's review
     # rule `off` allows on their own call; the audit row records it as self-published.
+    # False for a repeat of a publish that landed: it writes nothing and judges no one.
     self_published: bool = False
     # True when the call was a dry run: nothing was written, and the fields above are
     # what the decision would leave.

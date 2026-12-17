@@ -72,8 +72,9 @@ skill). The server reads the original's files: the command sends none, and fills
 number from a read. The server refuses the fork when the skill has moved past N.
 
 The fork's text replaces the namespace's. The fork is a draft: no session is served it
-until an administrator of the namespace other than its author, signed in as a person,
-publishes it.
+until an administrator of the namespace, signed in as a person, publishes it: one other
+than its author where the namespace requires independent review. The answer's next
+sentence says who may.
 
 What the server did not apply or could not read is printed on standard error, also
 after a plan printed with --json, which holds neither; with --apply --json it is in the

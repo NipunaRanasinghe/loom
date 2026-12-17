@@ -160,7 +160,10 @@ id, content hash, actor, source class, verdict; never the value). See
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,
-and with it off no write is changed or refused by it.
+and with it off no write is changed or refused by it. The rule also decides who accepts a
+proposal and publishes a skill draft: with it off an administrator accepts their own
+proposal and publishes their own draft on their own call, recorded as self-accepted or
+self-published; with it on, an administrator other than the author does.
 
 - **Who is covered.** The writer of the request: a service account, a pipeline, a
   `loom` command and a call with no identity are not a person. A job a person's request

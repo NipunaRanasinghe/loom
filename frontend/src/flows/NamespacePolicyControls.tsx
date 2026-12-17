@@ -54,7 +54,7 @@ const REVIEW_POLICIES = [
 
 // Which writers the rule covers, as `loom proposals review-policy` says it.
 const REVIEW_COVERS =
-  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered.";
+  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered. While it is off, an admin also accepts their own proposals and publishes their own skill drafts, recorded as their own.";
 const SIGN_IN_OFF = "Sign-in is off on this server, so independent review cannot be turned on.";
 const NOT_A_PERSON = "A service account cannot change this. Sign in as a person.";
 
@@ -137,6 +137,7 @@ function ReviewPolicyControl({
               They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.
             </li>
             <li>A fact is changed through a correction that a person accepts, or by a person.</li>
+            <li>A proposal or a skill draft is accepted or published by an admin other than its author.</li>
           </ul>
           <div className="flex gap-2">
             <Button type="primary" htmlType="button" onClick={() => void send("independent")} disabled={locked}>
@@ -253,7 +254,8 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           </p>
         </div>
         <p className="m-0 text-xs leading-relaxed text-text-muted">
-          Loom never accepts a proposal. An admin of this namespace who did not propose it accepts it.
+          Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while
+          independent review is on.
         </p>
         <ReviewPolicyControl
           stored={namespace.review_policy || "off"}

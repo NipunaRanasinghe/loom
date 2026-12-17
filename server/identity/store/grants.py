@@ -558,10 +558,11 @@ async def active_admin_subjects(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The subjects of at most `limit` live admin grants on (org, namespace), in name
-    order, without those of the subjects in `excluding`, compared whatever their case.
+    order, without those of the subjects in `excluding`, compared whatever their case,
+    and without a service account's (`sa:`), which publishes nothing that needs a person.
     A pending admin request is not an admin."""
     ch = ch or _default_client()
-    live = LIVE_GRANT
+    live = LIVE_GRANT + " AND NOT startsWith(lower(subject), 'sa:')"
     params: dict[str, Any] = {"org": org, "ns": namespace, "n": limit}
     if excluding:
         live += " AND lower(subject) NOT IN {subs:Array(String)}"

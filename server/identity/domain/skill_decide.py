@@ -187,14 +187,23 @@ def draft_next(
     self_publish: bool,
     publishers: Sequence[str],
     more: bool,
+    agent: bool = False,
 ) -> str:
     """What happens to a draft a call stored, in two sentences: it is not served, and who
-    may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`)."""
+    may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`). Over an
+    agent's tool connection (`agent`) a self-publish is left to the person, as the
+    server cannot tell their CLI or SDK call from one an agent sends with their token."""
     saved = "The draft is not served until it is published."
     if code == SIGN_IN_OFF:
         return (
             "The draft is not served, and nobody can publish it: the server runs without "
             "sign-in, so no caller is a person."
+        )
+    if self_publish and agent:
+        return (
+            f"{saved} The person whose token saved it may publish it themselves, from the "
+            "dashboard, the CLI or an SDK, after reading it: tell them, and do not publish "
+            "it for them."
         )
     if self_publish:
         return f"{saved} You may publish it yourself {_WHERE}."
