@@ -431,11 +431,9 @@ _STATE_COLUMN = re.compile(rf"(?<![.\w])(?:\w+\.)?\b(?:{'|'.join(_STATE)})\b")
 _SELECT = re.compile(r"\bSELECT\b")
 _LIST_TOKENS = re.compile(r"[(),]|\bFROM\b")
 _DEFINES = re.compile(r"(?s).*\bAS (?P<name>\w+)\s*")
-# An item that ends in a `*` or `alias.*` and its EXCEPT, REPLACE or APPLY lists, matched
-# by its end: the DISTINCT, ALL or TOP a list opens with is its `lead`.
-_STAR = re.compile(
-    r"(?s)(?P<lead>(?:.*\s)?)(?:\w+\.)?\*(?P<rest>(?:\s*(?:EXCEPT|REPLACE|APPLY)\b.*)?)\s*"
-)
+# An item that ends in a `*` and its EXCEPT, REPLACE or APPLY lists, matched by its end:
+# whatever comes before the `*`, such as a DISTINCT, a TOP or a table name, is its `lead`.
+_STAR = re.compile(r"(?s)(?P<lead>(?:.*\W)?)\*(?P<rest>(?:\s*(?:EXCEPT|REPLACE|APPLY)\b.*)?)\s*")
 _TRANSFORM = re.compile(r"\s*(?P<kind>EXCEPT|REPLACE)\s*\(")
 
 
@@ -585,10 +583,12 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     column = f"SELECT {_OPEN}if(s.u != '', s.u, user_id){_CLOSE} AS user_id FROM loom.conversations"
     assert not state_tests(column)
     # A `*` takes each state column its EXCEPT and REPLACE lists leave to the row, after
-    # whatever opens the list, which is read too, and a REPLACE item reads the column, a
+    # whatever comes before it, which is read too, and a REPLACE item reads the column, a
     # sibling's name included.
-    stars = ("*", "c.*", "* EXCEPT (is_saved)", "* REPLACE (s.u AS user_id)", "* APPLY (f)")
-    leads = ("DISTINCT *", "DISTINCT ON (lower(k)) *", "ALL *", "TOP 5 *", "DISTINCT TOP 5 c.*")
+    stars = ("*", "c.*", "`c`.*", '"c".*', "loom.conversations.*", "* EXCEPT (is_saved)")
+    stars += ("* REPLACE (s.u AS user_id)", "* APPLY (f)")
+    leads = ("DISTINCT *", "DISTINCT ON (lower(k)) *", "DISTINCT ON (k)*", "ALL *", "TOP 5 *")
+    leads += ("TOP(5)*", "DISTINCT TOP 5 c.*")
     for star in (*stars, *leads):
         assert state_tests(f"SELECT {star} FROM loom.conversations AS c")
     every = "* EXCEPT (is_saved, saved_at, user_id)"
