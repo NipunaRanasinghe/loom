@@ -3,6 +3,8 @@ negation one source carried is refused; a merge that keeps them all passes."""
 
 from __future__ import annotations
 
+import pytest
+
 from server.memory.domain.merge_guard import distinguishing_values, merge_preserves
 
 
@@ -60,3 +62,24 @@ def test_later_entry_wins_is_still_a_loss_the_guard_reports() -> None:
 def test_counts_name_the_kinds_lost_and_never_the_values() -> None:
     v = merge_preserves(["We met on 3 March 2023."], "We met.")
     assert v.counts() == "source[0] dates: 1" and "march" not in v.counts()
+
+
+@pytest.mark.parametrize(
+    "negated",
+    [
+        "The bot hasn\u2019t merged it.",
+        "The bot shouldn't merge it.",
+        "The bot doesnt merge it.",
+        "The bot merges nothing.",
+        "The bot merges neither branch.",
+    ],
+)
+def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
+    assert not merge_preserves([negated], "The bot merges it.").ok
+
+
+@pytest.mark.parametrize("plain", ["The client wants it.", "The bot can merge it.", "It is noted."])
+def test_words_that_only_look_negative_are_no_negation(plain: str) -> None:
+    from server.memory.domain.merge_guard import negates
+
+    assert not negates(plain)

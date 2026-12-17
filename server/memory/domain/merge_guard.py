@@ -52,14 +52,19 @@ _COMMON_STARTERS = frozenset(
     "she he they it we you i this that these those her his their its our your my "
     "there here then now yes no not later earlier last first next also however".split()
 )
+# "cant" and "wont" are words of their own, so an apostrophe-less contraction is listed.
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|cannot|without|stopped|quit|no|\w+n['\u2019]t)\b", re.I
+    r"\b(?:not|never|no longer|no|none|nobody|nothing|nowhere|neither|nor|cannot|without|"
+    r"stopped|quit|\w+n['\u2019]t|(?:do|does|did|is|was|are|were|has|have|had|would|"
+    r"should|could)nt)\b",
+    re.I,
 )
 
 
 def negates(text: str) -> bool:
-    """Whether `text` states a negation: "not", "never", "no", "no longer", "cannot",
-    "without", "stopped", "quit" or any "n't" contraction, with either apostrophe."""
+    """Whether `text` states a negation: "not", "never", "no", "no longer", "none",
+    "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without", "stopped",
+    "quit" or a "n't" contraction, with either apostrophe or none ("doesnt")."""
     return _NEGATION_RE.search(text) is not None
 
 
