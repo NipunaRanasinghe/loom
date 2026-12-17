@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -152,6 +152,14 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
 
     # Lower-cased, as MISS_ASKER compares them; spellings includes the user id.
     return sorted({s.lower() for s in await spellings(org, user_id)})
+
+
+async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a reminder or question task names one of the users under a spelling the
+    directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
+    no directory read and no task matches."""
+    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
+    return pg_steps.names_the_user(spellings)
 
 
 async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:

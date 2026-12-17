@@ -17,20 +17,27 @@ Authorization has three sides and every handler names which one it takes:
 
 Every transition writes one ``task_events`` row and one new ``tasks``
 version row carrying every column (the ReplacingMergeTree rule), then wakes
-the long polls that may care.
+the long polls that may care. Under the Postgres authority a transition is one
+UPDATE of the task's row, guarded on what its handler read, committed with its
+event's row in ``loom.task_outbox``; a guard that finds the task moved writes
+nothing, and the handler runs again from a new read (`task_write`).
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Final, cast, overload
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
+from server.core.errors import PreconditionFailedError
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.operations.base import Role
@@ -43,6 +50,7 @@ from server.tasks.api.models_task import (
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
+from server.tasks.store import pg_task_outbox, pg_tasks
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import TASK_FIELDS, InboxRow, PolicyRow, TaskEventRow, TaskRow
 
@@ -80,6 +88,37 @@ def _invalid(message: str, **extra: Any) -> HTTPException:
 
 def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     return _err(409, code, message, **extra)
+
+
+class TaskMoved(Exception):
+    """Under the Postgres authority, a write whose guard found the task changed since its
+    handler read it: nothing was written, and the handler runs again (`task_write`)."""
+
+
+# How many times a write handler runs before a task that moved under each run answers
+# 409. Not a setting: each run reads the task again, so only another write landing
+# between every read and its write keeps one from passing.
+MOVED_RUNS = 3
+
+
+def task_write[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
+    """A `task.*` write handler. Under the Postgres authority a write whose guard found
+    the task moved (`TaskMoved`) runs the handler again: the new run reads the task again
+    and answers as a call made after the other write, a refusal of its checks included.
+    ClickHouse-only runs the handler as it is."""
+
+    @functools.wraps(handler)
+    async def run(input: I) -> O:
+        if not pg.enabled():
+            return await handler(input)
+        for _ in range(MOVED_RUNS):
+            try:
+                return await handler(input)
+            except TaskMoved:
+                continue
+        raise PreconditionFailedError("the task changed under each try of this write; retry")
+
+    return run
 
 
 def _triage_next(inbox: InboxRow | None) -> str:
@@ -391,11 +430,54 @@ async def _record(
     note: str = "",
     patch: dict[str, Any] | None = None,
     source_class: str = "",
+    owned: tuple[str, int] | None = None,
     **changes: Any,
 ) -> tuple[TaskRow, int]:
     """Apply ``changes`` as a new version row and log the transition. Returns
     the new row and the event's ``seq``. Wakes the inbox's pulls and the
-    poster's updates cursor."""
+    poster's updates cursor.
+
+    Under the Postgres authority the UPDATE is guarded on the version ``task`` was read
+    at or, for an owner's write, ``owned`` (the caller's agent and fence) on the lease
+    as `_load_owned` checks it, and commits with the event's outbox row; a guard that
+    finds the task moved raises `TaskMoved`."""
+    if pg.enabled():
+        changes = _with_reason(task, reason, changes)
+        async with pg_tasks.writing() as w:
+            if owned is None:
+                new = await pg_tasks.transition(w, task, changes, actor=actor)
+            else:
+                new = await pg_tasks.owner_write(
+                    w,
+                    task["org"],
+                    str(task["task_id"]),
+                    agent=owned[0],
+                    fence=owned[1],
+                    actor=actor,
+                    changes=changes,
+                )
+            if new is None:
+                raise TaskMoved
+            seq = int(new["version"])
+            await pg_task_outbox.insert(
+                w.conn,
+                [
+                    _event_row(
+                        new,
+                        seq,
+                        from_status=str(task.get("status") or ""),
+                        event=event,
+                        actor=actor,
+                        agent=agent,
+                        reason=reason,
+                        note=note,
+                        patch=patch,
+                        source_class=source_class,
+                    )
+                ],
+            )
+        _wake(new)
+        return new, seq
     row, seq = await _next_row(task, actor=actor, reason=reason, **changes)
     await repo.insert_task_version(row)
     await _log_transition(
@@ -413,22 +495,22 @@ async def _record(
     return row, seq
 
 
+def _with_reason(task: TaskRow, reason: str, changes: dict[str, Any]) -> dict[str, Any]:
+    """`changes` with the reason the row takes: the write's own, else on a status change
+    the event's (empty on a move back to the happy path: resume, unblock, accept), so the
+    board can filter by it; a note or heartbeat leaves the row's reason alone."""
+    if "reason" in changes or changes.get("status", task.get("status")) == task.get("status"):
+        return changes
+    return {**changes, "reason": reason}
+
+
 async def _next_row(
     task: TaskRow, *, actor: str, reason: str = "", **changes: Any
 ) -> tuple[TaskRow, int]:
     """The new version row for ``changes`` and its ``seq``, not yet inserted."""
-    from_status = str(task.get("status") or "")
     # The server's clock, so every replica stamps one event order (the cursor).
     seq = await repo.server_version(int(task.get("version") or 0))
-    row = _new_version(task, seq, **changes, last_actor=actor)
-    to_status = str(row["status"])
-    if "reason" in changes:
-        row["reason"] = changes["reason"]
-    elif to_status != from_status:
-        # A status change carries the event's reason on the row (empty on a
-        # move back to the happy path: resume, unblock, accept), so the board
-        # can filter by it; a note or heartbeat leaves the row's reason alone.
-        row["reason"] = reason
+    row = _new_version(task, seq, **_with_reason(task, reason, changes), last_actor=actor)
     return row, seq
 
 
@@ -448,6 +530,37 @@ async def _log_transition(
     """The event for the move from ``task`` to the inserted ``row``, and the wakeups.
     ``source_class`` is set by a write Loom itself makes; a caller's transition leaves
     the column at its default."""
+    await repo.insert_event(
+        _event_row(
+            row,
+            seq,
+            from_status=str(task.get("status") or ""),
+            event=event,
+            actor=actor,
+            agent=agent,
+            reason=reason,
+            note=note,
+            patch=patch,
+            source_class=source_class,
+        )
+    )
+    _wake(row)
+
+
+def _event_row(
+    row: TaskRow,
+    seq: int,
+    *,
+    from_status: str,
+    event: str,
+    actor: str,
+    agent: str,
+    reason: str = "",
+    note: str = "",
+    patch: dict[str, Any] | None = None,
+    source_class: str = "",
+) -> TaskEventRow:
+    """The event of a move from `from_status` to the written ``row``."""
     event_row: TaskEventRow = {
         "org": row["org"],
         "inbox": row["inbox"],
@@ -455,7 +568,7 @@ async def _log_transition(
         "task_id": row["task_id"],
         "seq": seq,
         "event": event,
-        "from_status": str(task.get("status") or ""),
+        "from_status": from_status,
         "to_status": str(row["status"]),
         "actor": actor,
         "agent": agent,
@@ -469,7 +582,34 @@ async def _log_transition(
     }
     if source_class:
         event_row["source_class"] = source_class
-    await repo.insert_event(event_row)
+    return event_row
+
+
+async def _create_pg(
+    task: TaskRow, *, actor: str, agent: str, patch: dict[str, Any], source_class: str = ""
+) -> TaskRow | None:
+    """Under the Postgres authority, `task` and its created event's outbox row in one
+    commit; None when a create of the same key stored its task first, whose own commit holds
+    its event."""
+    async with pg_tasks.writing() as w:
+        row = await pg_tasks.create(w, {**task, "last_actor": actor})
+        if row is not None:
+            created = _event_row(
+                row,
+                int(row["version"]),
+                from_status="",
+                event="created",
+                actor=actor,
+                agent=agent,
+                patch=patch,
+                source_class=source_class,
+            )
+            await pg_task_outbox.insert(w.conn, [created])
+    return row
+
+
+def _wake(row: TaskRow) -> None:
+    """The long polls of the row's inbox and of its poster."""
     task_wakeups.notify(
         task_wakeups.inbox_key(row["org"], row["inbox"]),
         task_wakeups.poster_key(row["org"], row.get("from_subject") or ""),
@@ -477,18 +617,27 @@ async def _log_transition(
     )
 
 
-async def _load_inbox(org: str, inbox: str) -> InboxRow:
-    row = await repo.fetch_inbox_row(org, inbox)
+async def _inbox_row(org: str, inbox: str, *, cached: bool) -> InboxRow | None:
+    if cached and pg.enabled():
+        return await repo.fetch_inbox_row_cached(org, inbox)
+    return await repo.fetch_inbox_row(org, inbox)
+
+
+async def _load_inbox(org: str, inbox: str, *, cached: bool = False) -> InboxRow:
+    """The inbox; `cached`: from this process's copy under the Postgres authority, for
+    the ops that read only its owner namespace, lease length, claimant and defer cap
+    (`repo.fetch_inbox_row_cached`)."""
+    row = await _inbox_row(org, inbox, cached=cached)
     if row is None:
         raise _err(404, "RESOURCE_NOT_FOUND", f"inbox {inbox!r} is not registered")
     return row
 
 
-async def _load_readable_inbox(org: str, inbox: str) -> InboxRow:
+async def _load_readable_inbox(org: str, inbox: str, *, cached: bool = False) -> InboxRow:
     """The inbox, for a read addressed by its name. A caller who may not read
     the owner namespace gets the unregistered-name 404, not a 403: the name is
     guessable, and a distinct refusal would confirm which inboxes exist."""
-    row = await repo.fetch_inbox_row(org, inbox)
+    row = await _inbox_row(org, inbox, cached=cached)
     if row is None or not await _in_scope(org, row["owner_namespace"], write=False):
         raise _err(404, "RESOURCE_NOT_FOUND", f"inbox {inbox!r} is not registered")
     return row
@@ -565,6 +714,8 @@ async def _load_owned(org: str, task_id: str, *, agent: str, fence: int) -> Task
 
 
 async def _release_lease(task: TaskRow, *, status: str) -> None:
+    if pg.enabled():
+        return  # the lease is the task row's own columns, which the transition sets
     backend = await repo.lease_backend()
     await backend.set_owner(
         str(task["task_id"]),
@@ -576,6 +727,8 @@ async def _release_lease(task: TaskRow, *, status: str) -> None:
 
 
 async def _drop_lease(task: TaskRow) -> None:
+    if pg.enabled():
+        return  # the lease is the task row's own columns, which the transition sets
     backend = await repo.lease_backend()
     await backend.delete(str(task["task_id"]))
 

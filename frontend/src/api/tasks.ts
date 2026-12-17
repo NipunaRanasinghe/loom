@@ -157,8 +157,8 @@ export interface InboxCount {
   status: TaskStatus | string;
   /** On blocked rows: sender | human | external; "" otherwise. */
   blocked_on: string;
-  /** False on the rows of questions for another person: one group can be two rows, so a
-   *  reader sums `n`. A server a release behind sends none. */
+  /** False on the rows of open questions for another person: one group can be two rows,
+   *  so a reader sums `n`. A server a release behind sends none. */
   for_me?: boolean;
   n: number;
   oldest: string | null;

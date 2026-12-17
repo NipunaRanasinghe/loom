@@ -123,6 +123,7 @@ class FakeRepo:
 
     resolve_policy = staticmethod(repo.resolve_policy)
     create_key_digest = staticmethod(repo.create_key_digest)
+    forget_inbox_row = staticmethod(repo.forget_inbox_row)
 
     def __init__(self) -> None:
         self.inboxes: dict[tuple[str, str], dict[str, Any]] = {}
@@ -295,7 +296,7 @@ class FakeRepo:
                 continue
             if namespace and r["namespace"] != namespace:
                 continue
-            for_me = int(_addressed_to(r) in ("", *me))
+            for_me = int(r["status"] != "blocked" or _addressed_to(r) in ("", *me))
             key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me)
             out[key] = out.get(key, 0) + 1
         return [

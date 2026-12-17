@@ -925,7 +925,19 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    sign-in answers 401. If the first boot fails or stalls, never start the old build to take
    the new one out, as step 3 of the upgrade procedure does on a rolling upgrade: the old
    build would serve on a partly migrated schema. Stop the new build as rollback step 2
-   does, then start it again once the cause is fixed, or roll back (below).
+   does, then start it again once the cause is fixed, or roll back (below). Under the
+   Postgres authority the first boot also copies the live tasks into Postgres before any
+   process serves (the one-time step `tasks_copied`): the processes booting together share
+   the copy, an inbox at a time and an inbox of more than a million row versions in 16
+   parts. In a local test one process copied about 15,000 tasks a second and four together
+   about 35,000. Count the tasks while the old build serves:
+
+   ```sql
+   SELECT count() FROM loom.tasks FINAL WHERE is_deleted = 0
+   ```
+
+   Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
+   so the startup budget covers the copy at the rate of one process.
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under

@@ -6537,10 +6537,11 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fifteen steps:
+     the start runs them first. N names sixteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
+     (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
+     (rule 424), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
@@ -8278,6 +8279,30 @@ those tables in ClickHouse as before.
      by N-1. `tests/unit/test_projection_repair_jobs.py` and
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
+
+424. **Tasks live in Postgres** (`loom.tasks`, `loom.task_counts` and `loom.task_outbox`,
+     Postgres migrations `075_tasks.sql`, `076_task_outbox.sql` and
+     `089_task_questions.sql`; the one-time step `tasks_copied`): under the Postgres
+     authority, a task is one Postgres row that carries its own lease. A claim, a pull, a
+     heartbeat and every transition is one guarded `UPDATE`, a create one
+     `INSERT … ON CONFLICT`, and each commits its events' rows in `loom.task_outbox`, which
+     the `task_event_send` worker sends to `loom.task_events`; no task op sends a KeeperMap
+     statement or reads `loom.tasks`. A question is a Postgres task row too, whose reads
+     filter on the run, inbox and addressee columns its create writes from the brief. Before
+     a process of N serves under the Postgres authority, its boot copies the live tasks of
+     `loom.tasks` in chunks every booting process takes, then empties the KeeperMap
+     `loom.task_leases` with `TRUNCATE TABLE IF EXISTS` and moves `loom.task_seq` above
+     every version and event seq ClickHouse holds before it records the step
+     (`server/tasks/app/tasks_boot.py`). N-1 claims in the KeeperMap and writes
+     `loom.tasks`, so the two builds would each hand out one task: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it. Under the
+     ClickHouse authority N writes tasks and leases as N-1 does and runs no step. A rollback
+     is the full stop's restore; N-1 ignores the Postgres tables.
+     `tests/unit/test_tasks_pg_mode.py`, `tests/unit/test_questions_pg.py` and
+     `tests/unit/test_tasks_boot.py` check the handlers and the copy, and
+     `tests/integration/test_tasks_pg.py` and `tests/integration/test_task_handlers_pg.py`
+     the statements, the handlers and the copy on a live Postgres; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

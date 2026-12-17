@@ -1768,6 +1768,43 @@ async def wait_out(leases_left_s: list[float]) -> None:
         await asyncio.sleep(wait)
 
 
+# Waits for rows a send pass holds before `delete_unsent` fails, to be run again: a pass
+# that takes them again after each wait is one whose sends ClickHouse does not answer.
+UNSENT_WAITS = 3  # not a setting: the caller's next run is the next try
+
+
+async def delete_unsent(
+    delete: str,
+    left: str,
+    args: Sequence[Any],
+    *,
+    on_empty: Callable[[Any], Awaitable[None]] | None = None,
+) -> int:
+    """Delete an outbox's rows no send can still land, then wait out the sends of the rows
+    left and delete again, until none is left. `delete` takes `args` and the insert bound
+    and returns the rows it deleted; `left` takes `args` and returns `n`, the rows left,
+    and `left_s`, the seconds until the latest send of them can start. Nothing is kept
+    between statements, so a delete cut off runs again and still waits for each send.
+    `on_empty(conn)` runs in the transaction that finds no row left. The rows deleted;
+    RuntimeError when a pass still holds rows after UNSENT_WAITS waits."""
+    removed = 0
+    for waits in range(UNSENT_WAITS + 1):
+        async with transaction() as conn:
+            await bound_lock_waits(conn)
+            removed += int(await conn.fetchval(delete, *args, insert_bound_s()))
+            rows_left = await conn.fetchrow(left, *args)
+            if not rows_left["n"] and on_empty is not None:
+                await on_empty(conn)
+        if not rows_left["n"]:
+            return removed
+        if waits < UNSENT_WAITS:
+            # A row left with no send time committed after the delete's snapshot, and the
+            # next delete takes it.
+            left_s = rows_left["left_s"]
+            await wait_out([] if left_s is None else [float(left_s)])
+    raise RuntimeError("the send pass still holds rows this delete must remove; retry")
+
+
 async def retry_lock_waits[T](
     what: str, attempt: Callable[[], Awaitable[T]], *, busy: tuple[type[Exception], ...] = ()
 ) -> T:

@@ -18,9 +18,9 @@ slow standby acknowledgement) is logged and counted, as an event a cursor may ha
 Lists and counts read bounded index ranges whatever the inbox's history: a list walks one
 range per status (or per counted (status, blocked_on) group, newest first), each stopping
 at its limit, and task.counts sums `loom.task_counts` with one probe per group for its
-oldest task. Text Postgres cannot store answers 422 before any statement
-(`pg.refuse_unstorable`); a read or a write guard that holds such text matches nothing,
-and sends no statement.
+oldest task. Text Postgres cannot store answers 422 naming its column, before the write's
+statement (`pg.refuse_unstorable`); a read or a write guard that holds such text matches
+nothing, and its statement is not sent.
 """
 
 from __future__ import annotations
@@ -37,8 +37,18 @@ from uuid import UUID
 from server.core import org_registry, pg
 from server.observability import metrics
 from server.tasks.domain.cursors import LAG_SECONDS
+from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.domain.states import TERMINAL, TaskStatus
-from server.tasks.store.rows import TASK_FIELDS, InboxCountRow, TaskRow, is_uuid
+from server.tasks.store.rows import (
+    TASK_FIELDS,
+    InboxCountRow,
+    OpenCountRow,
+    OpenQuestionRow,
+    QuestionCountRow,
+    TaskRow,
+    TaskWaitRow,
+    is_uuid,
+)
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +71,8 @@ DEADLOCK_RETRIES = 3  # not a setting: the caller's resend after the 503 is the 
 
 _COLS = ", ".join(COLUMNS)
 _T_COLS = ", ".join(f"t.{c}" for c in COLUMNS)
+# A list reads the question columns too, which a caller may name in `fields`.
+_LISTED = ", ".join([*COLUMNS, *QUESTION_COLUMNS])
 # Each written row with how far its stamp is behind the database clock, in microseconds.
 _RETURNING = (
     f"RETURNING {_T_COLS}, "
@@ -89,12 +101,22 @@ def _bind(column: str, value: Any) -> Any:
     return value
 
 
-def _task(record: Mapping[str, Any]) -> TaskRow:
-    """A row as ClickHouse-only reads it: naive UTC times, UUID ids, and is_deleted."""
-    row = {c: record[c] for c in COLUMNS if c in record}
+def _naive(value: datetime) -> datetime:
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _stored(values: Sequence[str]) -> list[str]:
+    """`values` without the text Postgres cannot store, which no stored row holds."""
+    return [v for v in values if not pg.unstorable(v)]
+
+
+def _task(record: Mapping[str, Any], questions: Sequence[str] = ()) -> TaskRow:
+    """A row as ClickHouse-only reads it: naive UTC times, UUID ids, and is_deleted, with
+    the question columns named in `questions`."""
+    row = {c: record[c] for c in [*COLUMNS, *questions] if c in record}
     for c in _TIMES:
         if row.get(c) is not None:
-            row[c] = row[c].astimezone(UTC).replace(tzinfo=None)
+            row[c] = _naive(row[c])
     for c in ("task_id", "parent_task_id"):
         if row.get(c) is not None:
             row[c] = UUID(str(row[c]))
@@ -201,13 +223,16 @@ async def retry_deadlocks[T](attempt: Callable[[], Awaitable[T]]) -> T:
 # ------------------------------------------------------------------ reads
 
 
-async def fetch_task(org: str, task_id: str) -> TaskRow | None:
+async def fetch_task(org: str, task_id: str, *, inbox: str = "") -> TaskRow | None:
+    """By the primary key; with `inbox`, a task of another inbox is not found."""
     if not is_uuid(task_id) or pg.unstorable(org):
         return None
     row = await pg.fetchrow(
         f"SELECT {_COLS} FROM loom.tasks WHERE org = $1 AND task_id = $2", org, str(task_id)
     )
-    return None if row is None else _task(row)
+    if row is None or (inbox and row["inbox"] != inbox):
+        return None
+    return _task(row)
 
 
 async def fetch_task_by_key(org: str, inbox: str, subject: str, key: str) -> TaskRow | None:
@@ -236,12 +261,14 @@ class _Args:
         return f"${len(self.values)}"
 
 
-def _project(rows: list[TaskRow], fields: list[str] | None) -> list[TaskRow]:
-    """The columns a caller asked for, the identity columns always among them."""
+def _project(records: Sequence[Mapping[str, Any]], fields: list[str] | None) -> list[TaskRow]:
+    """The listed rows with the columns a caller asked for, the identity columns always
+    among them; a question column only when asked for, as ClickHouse-only lists them."""
     if not fields:
-        return rows
-    keep = {f for f in fields if f in COLUMNS} | {"org", "inbox", "task_id", "status", "version"}
-    return [cast(TaskRow, {k: v for k, v in r.items() if k in keep}) for r in rows]
+        return [_task(r) for r in records]
+    asked = [c for c in QUESTION_COLUMNS if c in fields]
+    keep = {*fields, "org", "inbox", "task_id", "status", "version"}
+    return [cast(TaskRow, {k: v for k, v in _task(r, asked).items() if k in keep}) for r in records]
 
 
 def _per_status(statuses: str, where: str, order: str, outer: str, lim: str) -> str:
@@ -249,10 +276,37 @@ def _per_status(statuses: str, where: str, order: str, outer: str, lim: str) -> 
     at `lim`, merged in the list's order."""
     return (
         f"SELECT t.* FROM unnest({statuses}::text[]) AS s(status) "
-        f"CROSS JOIN LATERAL (SELECT {_COLS} FROM loom.tasks WHERE {where} "
+        f"CROSS JOIN LATERAL (SELECT {_LISTED} FROM loom.tasks WHERE {where} "
         f"AND status = s.status ORDER BY {order} LIMIT {lim}) t "
         f"ORDER BY {outer} LIMIT {lim}"
     )
+
+
+def _walk_filters(
+    args: _Args,
+    namespace: str | None,
+    kinds: list[str],
+    exclude_kinds: list[str],
+    owner: str | None,
+    for_me: Sequence[str] | None,
+) -> list[str]:
+    """The list's filters applied in the walk; `for_me` keeps the questions addressed to
+    no one or to one of its spellings."""
+    walk = []
+    if namespace:
+        walk.append(f"namespace = {args.add(namespace)}")
+    if kinds:
+        walk.append(f"kind = ANY({args.add(kinds)}::text[])")
+    if exclude_kinds:
+        walk.append(f"kind <> ALL({args.add(exclude_kinds)}::text[])")
+    if owner:
+        walk.append(f"owner = {args.add(owner)}")
+    if for_me is not None:
+        mine = args.add(_stored(for_me))
+        walk.append(
+            f"(kind <> 'question' OR q_addressed_to = '' OR q_addressed_to = ANY({mine}::text[]))"
+        )
+    return walk
 
 
 async def list_tasks(
@@ -269,6 +323,7 @@ async def list_tasks(
     limit: int = 100,
     fields: list[str] | None = None,
     newest_first: bool = False,
+    for_me: Sequence[str] | None = None,
 ) -> list[TaskRow]:
     """`repo.list_tasks` under the Postgres authority, over an inbox or a poster.
 
@@ -278,25 +333,17 @@ async def list_tasks(
     tasks_inbox_agent, one arm each, and `from_subject` with an inbox the first alone:
     those cost the poster's tasks in the inbox at most. Without an inbox, `from_subject`
     walks tasks_poster per status; newest first it sorts the poster's tasks of the
-    listed statuses. The other filters (namespace, kinds, owner) are applied in the
-    walk."""
+    listed statuses. The other filters (namespace, kinds, owner, `for_me`) are applied in
+    the walk."""
     wanted = list(statuses) if statuses else list(STATUSES)
-    kept = [k for k in kinds or [] if not pg.unstorable(k)]
-    exclude = [k for k in exclude_kinds or [] if not pg.unstorable(k)]
+    kept = _stored(kinds or [])
+    exclude = _stored(exclude_kinds or [])
     if (kinds and not kept) or pg.unstorable(
         (org, inbox, namespace, posted_by, from_subject, owner)
     ):
         return []  # no stored task holds such text
     args = _Args(org)
-    walk = []
-    if namespace:
-        walk.append(f"namespace = {args.add(namespace)}")
-    if kept:
-        walk.append(f"kind = ANY({args.add(kept)}::text[])")
-    if exclude:
-        walk.append(f"kind <> ALL({args.add(exclude)}::text[])")
-    if owner:
-        walk.append(f"owner = {args.add(owner)}")
+    walk = _walk_filters(args, namespace, kept, exclude, owner, for_me)
     lim = args.add(int(limit))
     order = "created_at DESC, task_id" if newest_first else "priority, created_at, task_id"
     outer = (
@@ -313,7 +360,7 @@ async def list_tasks(
             by = args.add(poster)
             arms = [f"from_subject = {by}"] + ([f"from_agent = {by}"] if posted_by else [])
             sql = " UNION ".join(
-                f"(SELECT {_COLS} FROM loom.tasks WHERE {' AND '.join([base, arm, *walk])} "
+                f"(SELECT {_LISTED} FROM loom.tasks WHERE {' AND '.join([base, arm, *walk])} "
                 f"ORDER BY {order} LIMIT {lim})"
                 for arm in arms
             )
@@ -324,7 +371,7 @@ async def list_tasks(
                 "WITH g AS (SELECT status, blocked_on FROM loom.task_counts "
                 f"WHERE {base} AND status = ANY({args.add(wanted)}::text[]) "
                 "GROUP BY status, blocked_on HAVING sum(n) > 0) "
-                f"SELECT t.* FROM g CROSS JOIN LATERAL (SELECT {_COLS} FROM loom.tasks "
+                f"SELECT t.* FROM g CROSS JOIN LATERAL (SELECT {_LISTED} FROM loom.tasks "
                 f"WHERE {group} ORDER BY {order} LIMIT {lim}) t ORDER BY {outer} LIMIT {lim}"
             )
         else:
@@ -339,22 +386,28 @@ async def list_tasks(
         if newest_first:
             walk.append(f"status = ANY({args.add(wanted)}::text[])")
             where = " AND ".join([base, *walk])
-            sql = f"SELECT {_COLS} FROM loom.tasks WHERE {where} ORDER BY {order} LIMIT {lim}"
+            sql = f"SELECT {_LISTED} FROM loom.tasks WHERE {where} ORDER BY {order} LIMIT {lim}"
         else:
             sql = _per_status(args.add(wanted), " AND ".join([base, *walk]), order, outer, lim)
     else:
         raise ValueError("a task list names an inbox or a poster subject")
-    rows = [_task(r) for r in await pg.fetch(sql, *args.values)]
-    return _project(rows, fields)
+    return _project(await pg.fetch(sql, *args.values), fields)
 
 
 async def inbox_counts(
-    org: str, *, namespace: str | None = None, inbox: str | None = None
+    org: str,
+    *,
+    namespace: str | None = None,
+    inbox: str | None = None,
+    me: Sequence[str] = (),
 ) -> list[InboxCountRow]:
-    """Tasks per (inbox, status, blocked_on) and each group's oldest: task_counts summed,
-    the groups above 0 alone, as ClickHouse-only's GROUP BY returns none empty, with one
-    backward probe of tasks_age per group. Every group is `for_me`: these counts do not
-    split off the questions addressed to another person."""
+    """Tasks per (inbox, status, blocked_on, for_me) and each group's oldest, as
+    ClickHouse-only's GROUP BY returns them: task_counts summed, the groups above 0 alone,
+    less the open questions addressed to a person not among `me`, which get a row of their
+    own (`for_me` 0) read through tasks_addressed_inbox or tasks_addressed_namespace. Each
+    group's oldest is one backward probe of tasks_age that steps over the open questions
+    split off, and none is sent for a group they fill. One statement, so the two counts are
+    of one snapshot."""
     if pg.unstorable((org, namespace, inbox)):
         return []
     args = _Args(org)
@@ -366,6 +419,7 @@ async def inbox_counts(
         "t.inbox = g.inbox",
         "t.status = g.status",
         "t.blocked_on = g.blocked_on",
+        "g.n > coalesce(o.n, 0)",
     ]
     if inbox:
         where.append(f"inbox = {args.add(inbox)}")
@@ -373,25 +427,45 @@ async def inbox_counts(
         name = args.add(namespace)
         where.append(f"namespace = {name}")
         probe.append(f"t.namespace = {name}")
+    mine = args.add(_stored(me))
+    probe.append(
+        f"(t.kind <> 'question' OR t.status <> 'blocked' OR t.q_addressed_to = '' "
+        f"OR t.q_addressed_to = ANY({mine}))"
+    )
+    filters = " AND ".join(where)
     rows = await pg.fetch(
-        "SELECT g.inbox, g.status, g.blocked_on, g.n, o.created_at AS oldest FROM ("
-        "SELECT inbox, status, blocked_on, sum(n)::bigint AS n FROM loom.task_counts "
-        f"WHERE {' AND '.join(where)} GROUP BY inbox, status, blocked_on HAVING sum(n) > 0) g "
-        f"CROSS JOIN LATERAL (SELECT t.created_at FROM loom.tasks t WHERE {' AND '.join(probe)} "
-        "ORDER BY t.created_at LIMIT 1) o ORDER BY g.inbox, g.status, g.blocked_on",
+        "WITH g AS (SELECT inbox, status, blocked_on, sum(n)::bigint AS n FROM loom.task_counts "
+        f"WHERE {filters} GROUP BY inbox, status, blocked_on HAVING sum(n) > 0), "
+        "o AS (SELECT inbox, status, blocked_on, count(*) AS n, min(created_at) AS oldest "
+        f"FROM loom.tasks WHERE {filters} AND kind = 'question' AND status = 'blocked' "
+        f"AND q_addressed_to <> '' AND q_addressed_to <> ALL({mine}::text[]) "
+        "GROUP BY inbox, status, blocked_on) "
+        "SELECT g.inbox, g.status, g.blocked_on, g.n - coalesce(o.n, 0) AS n, "
+        "m.created_at AS oldest, o.n AS others, o.oldest AS others_oldest "
+        "FROM g LEFT JOIN o USING (inbox, status, blocked_on) "
+        f"LEFT JOIN LATERAL (SELECT t.created_at FROM loom.tasks t WHERE {' AND '.join(probe)} "
+        "ORDER BY t.created_at LIMIT 1) m ON true ORDER BY g.inbox, g.status, g.blocked_on",
         *args.values,
     )
-    return [
-        InboxCountRow(
-            inbox=str(r["inbox"]),
-            status=str(r["status"]),
-            blocked_on=str(r["blocked_on"]),
-            for_me=1,
-            n=int(r["n"]),
-            oldest=r["oldest"].astimezone(UTC).replace(tzinfo=None),
-        )
-        for r in rows
-    ]
+    counts = []
+    for r in rows:
+        # A group with no task of `me` has no oldest and no row of its own.
+        if r["n"] > 0 and r["oldest"] is not None:
+            counts.append(_inbox_count(r, 1, r["n"], r["oldest"]))
+        if r["others"]:
+            counts.append(_inbox_count(r, 0, r["others"], r["others_oldest"]))
+    return counts
+
+
+def _inbox_count(group: Mapping[str, Any], for_me: int, n: int, oldest: datetime) -> InboxCountRow:
+    return InboxCountRow(
+        inbox=str(group["inbox"]),
+        status=str(group["status"]),
+        blocked_on=str(group["blocked_on"]),
+        for_me=for_me,
+        n=int(n),
+        oldest=_naive(oldest),
+    )
 
 
 async def triage_waiting(org: str, inbox: str) -> int:
@@ -409,7 +483,9 @@ async def triage_waiting(org: str, inbox: str) -> int:
 
 # ------------------------------------------------------------------ writes
 
-_INSERTED = [c for c in COLUMNS if c not in ("version", "updated_at")]
+# A new row's columns, a question's `q_` columns among them (Postgres migration
+# 089_task_questions.sql): written from its brief, never changed after.
+_INSERTED = [*(c for c in COLUMNS if c not in ("version", "updated_at")), *QUESTION_COLUMNS]
 _CREATE = (
     f"INSERT INTO loom.tasks AS t ({', '.join(_INSERTED)}, version, updated_at, ended_at) "
     f"VALUES ({', '.join(f'${n}' for n in range(1, len(_INSERTED) + 1))}, "
@@ -459,6 +535,7 @@ _HEARTBEAT = (
 async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     """Insert a new task; None when the poster's idempotency key already holds one (the
     caller reads it, `fetch_task_by_key`). A task with no key is a plain insert."""
+    row = {**row, **question_columns(str(row.get("kind") or ""), str(row.get("brief") or "{}"))}
     pg.refuse_unstorable({c: row.get(c) for c in _INSERTED})
     rows = await w.rows(_CREATE, *(_bind(c, row.get(c)) for c in _INSERTED))
     return rows[0] if rows else None
@@ -577,10 +654,16 @@ async def transition(
 
 
 async def reassign(
-    task: Mapping[str, Any], *, cancel: Mapping[str, Any], child: Mapping[str, Any], actor: str
+    task: Mapping[str, Any],
+    *,
+    cancel: Mapping[str, Any],
+    child: Mapping[str, Any],
+    actor: str,
+    on_written: Callable[[Write, TaskRow, TaskRow], Awaitable[None]] | None = None,
 ) -> tuple[TaskRow, TaskRow] | None:
     """Cancel the task at the version its handler read and insert its replacement in
-    another inbox, both or neither; None when a write landed since. Its two statements
+    another inbox, both or neither; None when a write landed since. `on_written` runs
+    in the transaction with the two rows (their events' outbox rows). Its two statements
     take the counter rows of two inboxes, so a reassign the other way can deadlock with
     it: the transaction runs again then."""
 
@@ -592,6 +675,8 @@ async def reassign(
             new = await create(w, child)
             if new is None:
                 raise ValueError("a replacement task carries no idempotency key")
+            if on_written is not None:
+                await on_written(w, old, new)
             return old, new
 
     return await retry_deadlocks(attempt)
@@ -812,3 +897,217 @@ async def ended_age(after: datetime | None = None, *, days: int) -> float:
     0 for none."""
     age = await pg.fetchval(_ENDED_AGE, after, int(days))
     return float(age or 0)
+
+
+# ------------------------------------------------------------------ the first boot's copy
+
+# The columns the copy writes: a task row's, with when it was escalated and when it ended,
+# and a question's `q_` columns, which the copy computes from its brief.
+_ENDS = ("escalated_at", "ended_at")
+_COPIED = (*COLUMNS, *_ENDS, *QUESTION_COLUMNS)
+# The copy's staging table, on the boot's migration session: its rows go at each commit.
+_STAGE = "CREATE TEMPORARY TABLE IF NOT EXISTS tasks_copy (LIKE loom.tasks) ON COMMIT DELETE ROWS"
+_INSERT_COPIED = (
+    f"INSERT INTO loom.tasks ({', '.join(_COPIED)}) SELECT {', '.join(_COPIED)} "
+    "FROM tasks_copy ON CONFLICT (org, task_id) DO NOTHING"
+)
+# Never back: above the floor, above the database clock in microseconds, and above
+# whatever the sequence already gave.
+_RAISE_SEQ = (
+    "SELECT setval('loom.task_seq', greatest((SELECT last_value FROM loom.task_seq), "
+    "$1::bigint, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint))"
+)
+
+
+async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """Insert a page of the first boot's copy (`server/tasks/app/tasks_boot.py`), on the
+    migration session `conn` in the transaction that advances the copy's cursor: a COPY
+    into the staging table, then one insert that skips a task already copied, so a page
+    copied again adds nothing. The tasks inserted."""
+    if not rows:
+        return 0
+    await conn.execute(_STAGE)
+    records = [
+        tuple(_second(r.get(c)) if c in _ENDS else _bind(c, r.get(c)) for c in _COPIED)
+        for r in rows
+    ]
+    await conn.copy_records_to_table("tasks_copy", records=records, columns=_COPIED)
+    status = await conn.execute(_INSERT_COPIED)
+    return int(status.split()[-1])
+
+
+async def raise_seq(floor: int) -> None:
+    """Move task_seq above `floor` (the highest version and event seq ClickHouse holds)
+    and the database clock, never back: the copy's finish, so every stamp after it is
+    above every row it copied and every event ClickHouse holds."""
+    await pg.fetchval(_RAISE_SEQ, int(floor))
+
+
+async def namespace_counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
+    """The tasks of `orgs` per (org, namespace), and with `keys` ('org/namespace') of those
+    namespaces alone: what an instance export leaves behind."""
+    orgs = [o for o in orgs if not pg.unstorable(o)]
+    if not orgs:
+        return []
+    rows = await pg.fetch(
+        "SELECT org, namespace, count(*) AS n FROM loom.tasks WHERE org = ANY($1::text[]) "
+        "AND ($2::text[] IS NULL OR org || '/' || namespace = ANY($2::text[])) "
+        "GROUP BY org, namespace",
+        orgs,
+        None if keys is None else [k for k in keys if not pg.unstorable(k)],
+    )
+    return [dict(r) for r in rows]
+
+
+# ------------------------------------------------------------------ questions
+#
+# The question reads of `server/tasks/store/questions.py` and `repo.task_waits`. A
+# question's `q_` columns hold its asking run and the person it is for (Postgres migration
+# 089_task_questions.sql): a run's questions read tasks_question_runs, a namespace's open
+# ones tasks_open_questions. Times come back naive UTC, as ClickHouse-only's do.
+
+_QUESTION = "org = $1 AND kind = 'question'"
+_OF_RUN = f"{_QUESTION} AND q_run_id = $3 AND q_run_namespace = $2"
+# A question waits for its person in `blocked`, until it is answered or dismissed.
+_OPEN = "status = 'blocked'"
+# Whether the question is for anyone, or for one of the caller's principal spellings ($3).
+_FOR_ME = "(q_addressed_to = '' OR q_addressed_to = ANY($3::text[]))"
+
+
+async def run_open_questions(
+    org: str, run_ns: str, run_id: str, *, limit: int
+) -> list[dict[str, Any]]:
+    """The open questions a run asked, oldest first: `task_id` and `title`."""
+    if pg.unstorable((org, run_ns, run_id)):
+        return []
+    rows = await pg.fetch(
+        f"SELECT task_id, title FROM loom.tasks WHERE {_OF_RUN} AND {_OPEN} "
+        "ORDER BY created_at, task_id LIMIT $4",
+        org,
+        run_ns,
+        run_id,
+        int(limit),
+    )
+    return [dict(r) for r in rows]
+
+
+async def run_questions(org: str, run_ns: str, run_id: str, *, limit: int) -> list[TaskRow]:
+    """Every question a run asked, newest first, with the person it is for."""
+    if pg.unstorable((org, run_ns, run_id)):
+        return []
+    rows = await pg.fetch(
+        f"SELECT {_COLS}, q_addressed_to FROM loom.tasks WHERE {_OF_RUN} "
+        "ORDER BY created_at DESC, task_id LIMIT $4",
+        org,
+        run_ns,
+        run_id,
+        int(limit),
+    )
+    return [_task(r, ["q_addressed_to"]) for r in rows]
+
+
+async def open_questions_by_run(org: str, run_ids: Sequence[str]) -> list[OpenCountRow]:
+    """`questions.open_counts_by_run` in one statement: one row per asking run and namespace
+    the open questions wait in, with the oldest one's id and inbox, ties broken by id."""
+    ids = _stored(sorted(set(run_ids)))
+    if pg.unstorable(org) or not ids:
+        return []
+    rows = await pg.fetch(
+        "SELECT q_run_namespace, q_run_id, namespace, count(*) AS n, min(created_at) AS oldest, "
+        "(array_agg(task_id::text ORDER BY created_at, task_id))[1] AS oldest_id, "
+        "(array_agg(inbox ORDER BY created_at, task_id))[1] AS oldest_inbox "
+        f"FROM loom.tasks WHERE {_QUESTION} AND q_run_id = ANY($2::text[]) AND {_OPEN} "
+        "GROUP BY q_run_namespace, q_run_id, namespace",
+        org,
+        ids,
+    )
+    return [
+        OpenCountRow(
+            run_ns=r["q_run_namespace"],
+            rid=r["q_run_id"],
+            namespace=r["namespace"],
+            n=int(r["n"]),
+            oldest=_naive(r["oldest"]),
+            oldest_q=(r["oldest_id"], r["oldest_inbox"]),
+        )
+        for r in rows
+    ]
+
+
+async def namespace_open_questions(
+    org: str, ns: str, me: Sequence[str], *, limit: int
+) -> list[OpenQuestionRow]:
+    """The open questions of a namespace for `me` or for anyone, oldest first, at most
+    `limit`; no title and no brief."""
+    if pg.unstorable((org, ns)):
+        return []
+    rows = await pg.fetch(
+        "SELECT task_id, inbox, from_agent, q_addressed_to, created_at FROM loom.tasks "
+        f"WHERE {_QUESTION} AND namespace = $2 AND {_OPEN} AND {_FOR_ME} "
+        "ORDER BY created_at, task_id LIMIT $4",
+        org,
+        ns,
+        _stored(me),
+        int(limit),
+    )
+    return [
+        OpenQuestionRow(
+            task_id=r["task_id"],
+            inbox=r["inbox"],
+            from_agent=r["from_agent"],
+            addressed=r["q_addressed_to"],
+            created_at=_naive(r["created_at"]),
+        )
+        for r in rows
+    ]
+
+
+async def question_counts(
+    org: str, nss: Sequence[str], me: Sequence[str], *, limit: int
+) -> list[QuestionCountRow]:
+    """Open questions per namespace, inbox and whether they are for `me` or anyone."""
+    names = _stored(nss)
+    if pg.unstorable(org) or not names:
+        return []
+    rows = await pg.fetch(
+        f"SELECT namespace, inbox, {_FOR_ME} AS for_me, count(*) AS n, "
+        "min(created_at) AS oldest FROM loom.tasks "
+        f"WHERE {_QUESTION} AND namespace = ANY($2::text[]) AND {_OPEN} "
+        "GROUP BY namespace, inbox, for_me ORDER BY namespace, inbox, for_me LIMIT $4",
+        org,
+        names,
+        _stored(me),
+        int(limit),
+    )
+    return [
+        QuestionCountRow(
+            namespace=r["namespace"],
+            inbox=r["inbox"],
+            for_me=int(r["for_me"]),
+            n=int(r["n"]),
+            oldest=_naive(r["oldest"]),
+        )
+        for r in rows
+    ]
+
+
+async def task_waits(org: str, pairs: Sequence[tuple[str, str]]) -> list[TaskWaitRow]:
+    """`repo.task_waits` in one statement over the primary key: the tasks of the
+    `(inbox, task_id)` pairs, ids canonical, that are blocked on a person; a task of
+    another inbox than its pair names is not found."""
+    kept = [(inbox, tid) for inbox, tid in pairs if not pg.unstorable(inbox)]
+    if pg.unstorable(org) or not kept:
+        return []
+    rows = await pg.fetch(
+        "SELECT inbox, task_id::text AS tid, updated_at FROM loom.tasks "
+        "WHERE org = $1 AND (inbox, task_id) IN "
+        "(SELECT * FROM unnest($2::text[], $3::uuid[])) "
+        "AND status = 'blocked' AND blocked_on = 'human'",
+        org,
+        [inbox for inbox, _ in kept],
+        [tid for _, tid in kept],
+    )
+    return [
+        TaskWaitRow(inbox=r["inbox"], tid=r["tid"], updated_at=_naive(r["updated_at"]))
+        for r in rows
+    ]

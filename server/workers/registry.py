@@ -398,6 +398,14 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
+    _Worker(
+        "tasks_pg_retention_sweep",
+        "server.tasks.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
     # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
     # ahead, and the drop of those past its horizon. Every 10 s, which is how soon a
     # partition whose lock was refused is tried again.
@@ -1244,6 +1252,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
     "code_pg_retention_sweep": "deletes rows past their retention, by age",
+    "tasks_pg_retention_sweep": "deletes tasks ended before their retention, by age",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
         "or a marker still needs"
@@ -1459,7 +1468,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_test_daily": _picks("server.tracker.workers.test_daily._run"),
     "code_summary": _picks("server.code.workers.summary._run"),
     "task_lease_sweep": _picks(
-        ("server.tasks.store.repo.sweep_candidates", "server.tasks.store.repo.lease_strays"),
+        (
+            "server.tasks.store.repo.sweep_candidates",
+            "server.tasks.store.repo.lease_strays",
+            "server.tasks.store.pg_tasks.due_leases",
+            "server.tasks.store.pg_tasks.stale_triage",
+        ),
         ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
     ),
     "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),

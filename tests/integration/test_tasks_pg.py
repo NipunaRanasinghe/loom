@@ -458,6 +458,30 @@ async def _plans(monkeypatch: pytest.MonkeyPatch, call: Any) -> list[dict[str, A
     return plans
 
 
+async def test_a_question_inbox_count_reads_its_open_questions_alone(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answered questions for another person stay in their status's row, so a count
+    reads none of them: the open questions, for the split and the open group's probe, and
+    one task of the answered group."""
+    question = {"kind": f"'{QUESTION_KIND}'", "inbox": "'questions-team'"}
+    blocked = {**question, "status": "'blocked'", "blocked_on": "'human'"}
+    maya = "'human:maya@loom.test'"
+    await _bulk(3000, **question, status="'done'", q_addressed_to=maya, ended_at="now()")
+    await _bulk(3, **blocked, q_addressed_to=maya)
+    await _bulk(2, **blocked)
+    await pg.execute("ANALYZE loom.tasks")
+    await pg.execute("ANALYZE loom.task_counts")
+
+    def count() -> Any:
+        return pg_tasks.inbox_counts(ORG, inbox="questions-team", me=["human:sam@loom.test"])
+
+    groups = [(c["status"], c["for_me"], c["n"]) for c in await count()]
+    assert groups == [("blocked", 1, 2), ("blocked", 0, 3), ("done", 1, 3000)]
+    [plan] = await _plans(monkeypatch, count)
+    assert _rows_read(plan) <= 2 * 5 + 1
+
+
 async def test_reads_stay_in_their_index_ranges_over_a_long_history(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

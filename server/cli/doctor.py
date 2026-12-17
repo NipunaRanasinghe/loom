@@ -428,14 +428,15 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
-# idempotency key, the single coverage ready event, the bucket walk and user erasure of
-# document originals, and a knowledge delete's read after a restore (under the Postgres
-# authority also the read that drops a head ClickHouse no longer holds, an erasure's read of
-# the document ids it refuses afterwards and the originals sweep's ClickHouse read after its
-# read of the unpublished commits), a skill save's compare-and-set and per-namespace bounds,
-# the archive gate of a skill fetch (an archive another replica acknowledged stops the fetch
-# serving), and the order of a namespace's vector index resets and the state read of a write
-# an erasure overtook. Under the Postgres authority that state is Postgres's: the one
+# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
+# the single coverage ready event, the bucket walk and user erasure of document originals,
+# and a knowledge delete's read after a restore (under the Postgres authority also the read
+# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# refuses afterwards and the originals sweep's ClickHouse read after its read of the
+# unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
+# gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
+# and the order of a namespace's vector index resets and the state read of a write an
+# erasure overtook. Under the Postgres authority that state is Postgres's: the one
 # sequential read of its ClickHouse table left is the boot's copy, before any process
 # serves, which waits for the replica it reads.
 _SEQUENTIAL_TABLES = (
@@ -450,7 +451,7 @@ _SEQUENTIAL_TABLES = (
     "chunk_vector_state",
     "audit_log",
 )
-_POSTGRES_HELD = ("auth_attempts", "signing_keys", "chunk_vector_state")
+_POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
 # Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
 # its first pass's read of the queue's tail, and its read of its cursors, rescan entries
 # and first-pass marker, each of which must see every row acknowledged before it.
@@ -472,8 +473,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     write unlinked until it is rewritten. SharedMergeTree and one server are exact."""
     from server.core import pg
 
-    # Under Postgres the sign-in limits, the keyring and the vector index state live in
-    # Postgres.
+    # Under Postgres the sign-in limits, the keyring, the tasks and the vector index state
+    # live in Postgres.
     ch_authority = not pg.enabled()
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
@@ -493,7 +494,7 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     tables = ", ".join(f"loom.{r['table']} ({r['total_replicas']} replicas)" for r in rows)
     limits, vector, worker = "", "", ""
     if ch_authority:
-        limits = "a sign-in limit, a signing-key retire, "
+        limits = "a sign-in limit, a signing-key retire, a task.create retry, "
         vector = ", a vector index reset, the state read of a write an erasure overtook"
     else:
         worker = (
@@ -503,12 +504,12 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     return (
         "replica_consistency",
         WARN,
-        f"{tables}: {limits}a task.create retry, a coverage ready event, the document "
-        "bucket's walk or user erasure, a knowledge delete's read after a restore, a "
-        "knowledge head's check, an erasure's evidence read, the originals sweep's read, a "
-        "skill save's compare-and-set and per-namespace bounds, a skill fetch's archive "
-        f"gate{vector} or an audit verifier pass on one replica can miss another's "
-        f"write{worker}. Send every Loom process to one replica.",
+        f"{tables}: {limits}a coverage ready event, the document bucket's walk or user "
+        "erasure, a knowledge delete's read after a restore, a knowledge head's check, an "
+        "erasure's evidence read, the originals sweep's read, a skill save's compare-and-set "
+        f"and per-namespace bounds, a skill fetch's archive gate{vector} or an audit "
+        f"verifier pass on one replica can miss another's write{worker}. Send every Loom "
+        "process to one replica.",
     )
 
 

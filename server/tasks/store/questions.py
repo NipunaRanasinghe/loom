@@ -5,7 +5,8 @@ statement reads question inboxes only; a read by namespace reads only the questi
 inboxes the namespace owns. A question's `kind`, `inbox`, `namespace` and the `q_`
 columns computed from its brief are the same in every version of the row
 (`server.tasks.domain.questions`): they sit in PREWHERE under FINAL, and `status` and
-`is_deleted`, which change, are filtered after it.
+`is_deleted`, which change, are filtered after it. Under the Postgres authority each read
+is `pg_tasks`' over Postgres's `loom.tasks`.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, cast
 
+from server.core import pg
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.tasks.store import pg_tasks
 from server.tasks.store.rows import (
     TASK_COLS,
     OpenCountRow,
@@ -56,6 +59,8 @@ async def open_for_run(
     org: str, run_ns: str, run_id: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The open questions a run asked, oldest first: `task_id` and `title`."""
+    if pg.enabled():
+        return await pg_tasks.run_open_questions(org, run_ns, run_id, limit=limit)
     ch = ch or _default_client()
     return await ch.query_all(
         "SELECT task_id, title FROM loom.tasks FINAL "
@@ -71,6 +76,8 @@ async def for_run(
     org: str, run_ns: str, run_id: str, *, limit: int = 50, ch: _CHClient | None = None
 ) -> list[TaskRow]:
     """Every question a run asked, newest first, with the person it is for."""
+    if pg.enabled():
+        return await pg_tasks.run_questions(org, run_ns, run_id, limit=limit)
     ch = ch or _default_client()
     return cast(
         "list[TaskRow]",
@@ -94,6 +101,8 @@ async def open_counts_by_run(
     ties broken by id. A run of the same id in another namespace answers rows too, so a
     caller matches each row by `(run_ns, rid)`. The ids are bound a slice at a time, and
     the grouping holds the run id, so a slice never splits a run's count."""
+    if pg.enabled():
+        return await pg_tasks.open_questions_by_run(org, run_ids)
     return cast(
         "list[OpenCountRow]",
         await query_all_sliced(
@@ -121,6 +130,8 @@ async def open_for_namespace(
     """The open questions of a namespace for `me` (the caller's principal spellings) or
     for anyone, oldest first, at most `limit`; no title and no brief. A caller that
     counts them reads one row past its cap: the length is the count, a floor past it."""
+    if pg.enabled():
+        return await pg_tasks.namespace_open_questions(org, ns, me, limit=limit)
     ch = ch or _default_client()
     return cast(
         "list[OpenQuestionRow]",
@@ -143,6 +154,8 @@ async def question_counts(
     """Open questions per namespace, inbox and whether they are for `me` or anyone."""
     if not nss:
         return []
+    if pg.enabled():
+        return await pg_tasks.question_counts(org, nss, me, limit=COUNT_ROWS)
     ch = ch or _default_client()
     return cast(
         "list[QuestionCountRow]",

@@ -391,7 +391,8 @@ class TaskPullOutput(BaseModel):
     tasks: list[TaskPayload]
     # Milliseconds the call spent, long-poll wait included.
     waited_ms: int
-    # The lease arbiter that took the claims: `keeper` or `log`.
+    # The lease arbiter that took the claims: `keeper`, or `postgres` under the Postgres
+    # authority.
     backend: str
     # An empty todo pull says how many wait in triage.
     note: str = ""
@@ -610,8 +611,8 @@ class InboxCount(BaseModel):
     # Set on blocked rows: sender | human | external — the bell counts the
     # human ones.
     blocked_on: str = ""
-    # False on the rows of questions addressed to another person; a client that sums `n`
-    # per inbox is unchanged.
+    # False on the rows of open questions addressed to another person; a client that sums
+    # `n` per inbox is unchanged.
     for_me: bool = True
     n: int
     oldest: datetime | None = None

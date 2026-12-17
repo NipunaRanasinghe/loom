@@ -44,7 +44,7 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, write_deadline
+from server.core import grant_cache, leases, pg, write_deadline
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -410,12 +410,33 @@ _LIVE_ORG_ADMIN = """
         LIMIT 1
 """
 
+# A task the name posted, under ClickHouse-only: the task row, which no retention deletes,
+# so it outlives every event a poster cursor serves.
+_CH_TASK_POSTED = """        UNION ALL
+        SELECT 1 AS held
+        FROM loom.tasks
+        WHERE org = {org:String} AND lower(from_subject) = {name:String}
+        LIMIT 1
+        """
+# Under the Postgres authority, an event of a task the name posted: the retention of ended
+# tasks deletes the Postgres row, and its events stay in ClickHouse, where a poster cursor
+# serves them to whoever holds the subject.
+_CH_TASK_EVENT_POSTED = """        UNION ALL
+        SELECT 1 AS held
+        FROM loom.task_events
+        WHERE org = {org:String} AND lower(from_subject) = {name:String}
+        LIMIT 1
+        """
+# Under the Postgres authority, a task the name posted, found through tasks_poster's prefix:
+# its created event may not have reached ClickHouse yet.
+_PG_TASK_POSTED = "SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2 LIMIT 1"
+
 
 async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
-    rule or a task it posted in the org, read case-folded as grants are;
-    docs/architecture/security.md has why."""
+    rule or a task it posted in the org (under the Postgres authority, or an event of
+    one), read case-folded as grants are; docs/architecture/security.md has why."""
     from server.core import org_admins
 
     trusted = {s.lower() for s in settings.trusted_callers_set}
@@ -454,17 +475,19 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         FROM loom.task_poster_policies FINAL
         WHERE org = {org:String} AND is_deleted = 0 AND lower(poster) = {name:String}
         LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.tasks
-        WHERE org = {org:String} AND lower(from_subject) = {name:String}
-        LIMIT 1
-        """
+"""
+        + (_CH_TASK_EVENT_POSTED if pg.enabled() else _CH_TASK_POSTED)
         + admins,
         params={"org": org, "name": name},
     )
-    if reserved is not None:
+    if reserved is not None or (pg.enabled() and await _pg_task_posted(org, name)):
         raise _name_claimed(name)
+
+
+async def _pg_task_posted(org: str, name: str) -> bool:
+    if pg.unstorable([org, name]):
+        return False  # no task can hold the name
+    return await pg.fetchval(_PG_TASK_POSTED, org, name) is not None
 
 
 # ============================================================

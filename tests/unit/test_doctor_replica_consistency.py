@@ -127,28 +127,29 @@ def test_the_audit_log_is_checked_and_the_verifier_named(monkeypatch: pytest.Mon
 def test_under_postgres_the_tables_postgres_holds_are_not_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The sign-in limits, the keyring and the vector index state live in Postgres there: a
-    replicated ClickHouse table cannot loosen them, and the warning does not name them."""
+    """The sign-in limits, the keyring, the tasks and the vector index state live in
+    Postgres there: a replicated ClickHouse table cannot loosen them, and the warning does
+    not name them. The task events still go to ClickHouse."""
     from server.core import pg
 
     asked: list[dict[str, list[str]]] = []
 
     def query(_s: object, _sql: str, params: dict[str, list[str]]) -> list[dict[str, object]]:
         asked.append(params)
-        return [{"table": "tasks", "total_replicas": 2}]
+        return [{"table": "task_events", "total_replicas": 2}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
     _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
-    held = {"auth_attempts", "signing_keys", "chunk_vector_state"}
-    assert not held & set(asked[0]["tables"]) and "tasks" in asked[0]["tables"]
+    held = {"auth_attempts", "signing_keys", "tasks", "chunk_vector_state"}
+    assert not held & set(asked[0]["tables"]) and "task_events" in asked[0]["tables"]
     assert grade == doctor.WARN and "sign-in limit" not in detail
-    assert "signing-key retire" not in detail
+    assert "signing-key retire" not in detail and "task.create retry" not in detail
     assert "vector index reset" not in detail and "archive gate or an audit" in detail
     monkeypatch.setattr(pg, "enabled", lambda: False)
     _, _, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
     assert held <= set(asked[1]["tables"])
-    assert "a sign-in limit, a signing-key retire, " in detail
+    assert "a sign-in limit, a signing-key retire, a task.create retry, a coverage" in detail
     assert "archive gate, a vector index reset, the state read" in detail
 
 

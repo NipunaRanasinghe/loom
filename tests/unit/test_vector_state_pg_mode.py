@@ -503,9 +503,10 @@ def test_the_doctor_leaves_the_state_table_out_under_postgres_alone(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     doctor._doctor_replica_consistency_check(settings)
     assert "chunk_vector_state" in doctor._SEQUENTIAL_TABLES
+    held = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
     assert asked == [
         list(doctor._SEQUENTIAL_TABLES),
-        [t for t in doctor._SEQUENTIAL_TABLES if t not in ("auth_attempts", "chunk_vector_state")]
+        [t for t in doctor._SEQUENTIAL_TABLES if t not in held]
         + list(doctor._SEQUENTIAL_TABLES_PG),
     ]
 

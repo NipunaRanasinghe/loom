@@ -3,7 +3,8 @@ them, as real SQL on clickhouse-local: the columns compute from a question's bri
 '' on a task of another kind, a version insert of `TASK_FIELDS` still lands while one that
 names a computed column is refused, and the question reads (a run's open questions, a
 run's questions, a namespace's open questions for a person, the counts, and `task.list` /
-`task.counts` with `for_me`) answer the rows they should."""
+`task.counts` with `for_me`) answer the rows they should. The Postgres authority's store
+computes the same values from a brief (`question_columns`)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.store import questions as store
 from server.tasks.store import repo
 from server.tasks.store.rows import TASK_FIELDS
@@ -102,6 +104,28 @@ async def test_the_columns_compute_from_a_question_brief_alone(
     assert {"name": "q_run_id_bloom_idx", "type": "bloom_filter"} in indexes
 
 
+async def test_the_postgres_store_computes_the_columns_as_clickhouse_does(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    briefs = [
+        json.dumps({"run_id": "run-1", "run_namespace": "team", "addressed_to": MAYA}),
+        json.dumps({"run_id": 7, "run_namespace": ["team", 1], "addressed_to": None}),
+        json.dumps({"run_id": True, "run_namespace": {"a": "b", "c": [1]}}),
+        json.dumps({"run_id": "é \u0001 \\"}),
+        json.dumps(["run-1"]),
+        "{}",
+        "not json",
+    ]
+    rows = [_row(brief=b) for b in briefs] + [_row(kind="chore", brief=briefs[0])]
+    await ch.insert("loom.tasks", rows)
+    found = await ch.query_all(
+        f"SELECT toString(task_id) AS id, {', '.join(QUESTION_COLUMNS)} FROM loom.tasks FINAL"
+    )
+    computed = {r.pop("id"): r for r in found}
+    for row in rows:
+        assert computed[row["task_id"]] == question_columns(row["kind"], row["brief"]), row
+
+
 async def test_a_version_insert_of_task_fields_lands_and_a_computed_column_is_refused(
     ch: clickhouse_local.KeptCH,
 ) -> None:
@@ -114,7 +138,7 @@ async def test_a_version_insert_of_task_fields_lands_and_a_computed_column_is_re
 async def test_the_question_reads_answer_their_rows(ch: clickhouse_local.KeptCH) -> None:
     mayas = _question(addressed_to=MAYA, created_at="2026-06-01 12:00:01")
     anyones = _question(created_at="2026-06-01 12:00:02")
-    answered = _question(status="done", created_at="2026-06-01 12:00:03")
+    answered = _question(addressed_to=MAYA, status="done", created_at="2026-06-01 12:00:03")
     other_run = _question(run_id="run-2", created_at="2026-06-01 12:00:04")
     elsewhere = _question(namespace="ops", inbox="questions-ops", created_at="2026-06-01 12:00:05")
     chore = _row(kind="chore", inbox="team-work")
@@ -169,15 +193,13 @@ async def test_the_question_reads_answer_their_rows(ch: clickhouse_local.KeptCH)
     listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[SAM], ch=ch)
     assert mayas["task_id"] not in {r["task_id"] for r in listed}
     listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[], ch=ch)
-    assert {r["task_id"] for r in listed} == {
-        anyones["task_id"],
-        answered["task_id"],
-        other_run["task_id"],
-    }
+    assert {r["task_id"] for r in listed} == {anyones["task_id"], other_run["task_id"]}
     projected = await repo.list_tasks(
         ORG, inbox="questions-team", fields=["q_addressed_to", "title"], ch=ch
     )
     assert {r["q_addressed_to"] for r in projected} == {MAYA, ""}
+    # Maya's answered question stays in the done row for Sam: only an open question for
+    # another person is split off, as under the Postgres authority.
     by_inbox = await repo.inbox_counts(ORG, namespace="team", me=[SAM], ch=ch)
     assert sorted((r["inbox"], r["status"], r["for_me"], r["n"]) for r in by_inbox) == [
         ("questions-team", "blocked", 0, 1),

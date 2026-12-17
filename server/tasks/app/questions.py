@@ -22,7 +22,7 @@ from typing import Any, Final, cast
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.call_identity import own_actor_spellings
-from server.core import leases
+from server.core import leases, pg
 from server.core.ch import get_client
 from server.core.datetimes import iso_utc_ms, parse_iso_dt, utc_now
 from server.core.errors import (
@@ -73,8 +73,10 @@ from server.tasks.api.models_question import (
 )
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
+    TaskMoved,
     _actor,
     _caller_subject,
+    _create_pg,
     _drop_lease,
     _err,
     _hidden_by_scope,
@@ -87,6 +89,7 @@ from server.tasks.app.common import (
     _next_row,
     _readable,
     _record,
+    _wake,
 )
 from server.tasks.app.run_resolve import ResolvedRun, resolve_run, run_person
 from server.tasks.app.transitions import _one_create_per_key
@@ -565,6 +568,10 @@ def _question_row(
     }
 
 
+# The created event's patch: the kind, and nothing of the question's text.
+_CREATED = {"kind": QUESTION_KIND, "blocked_on": "human"}
+
+
 @dataclass(frozen=True, slots=True)
 class _Inserted:
     """A question's insert. `replayed`: a racing create of the same key won, `row` is its
@@ -577,7 +584,8 @@ class _Inserted:
     actor: str
 
     async def log_created(self, agent: str) -> None:
-        # The event names the kind and nothing of the question's text.
+        if pg.enabled():
+            return  # the row's own commit holds its created event
         await _log_transition(
             self.start,
             self.row,
@@ -585,25 +593,48 @@ class _Inserted:
             event="created",
             actor=self.actor,
             agent=agent,
-            patch={"kind": QUESTION_KIND, "blocked_on": "human"},
+            patch=_CREATED,
         )
 
 
 async def _insert(task: TaskRow, agent: str) -> _Inserted:
     start = cast(TaskRow, {**task, "status": ""})
     actor = _actor(f"process:{agent}")
+    if pg.enabled():
+        return await _insert_pg(task, agent, start, actor)
     row, seq = await _next_row(start, actor=actor, status="blocked")
     stored = await repo.insert_created_task(row)
     replayed = str(stored["task_id"]) != str(row["task_id"])
     return _Inserted(stored if replayed else row, replayed, start, seq, actor)
 
 
+async def _insert_pg(task: TaskRow, agent: str, start: TaskRow, actor: str) -> _Inserted:
+    """The insert under the Postgres authority: the row and its created event's outbox row
+    in one commit, or the question a create of the same key stored first."""
+    row = await _create_pg(task, actor=actor, agent=agent, patch=_CREATED)
+    if row is not None:
+        _wake(row)
+        return _Inserted(row, False, start, int(row["version"]), actor)
+    org, inbox = str(task["org"]), str(task["inbox"])
+    stored = await repo.fetch_task_by_idempotency_key(
+        org, inbox, str(task["from_subject"]), str(task["idempotency_key"])
+    )
+    if stored is None:
+        # The question under the key went between the insert and the read.
+        raise PreconditionFailedError("the question under this key changed; ask again")
+    return _Inserted(stored, True, start, 0, actor)
+
+
 async def _post_open(task: TaskRow, agent: str) -> TaskRow:
     new = await _insert(task, agent)
     if new.replayed:
         return new.row
-    backend = await repo.lease_backend()
-    await backend.ensure_row(str(new.row["task_id"]), str(new.row["org"]), str(new.row["inbox"]), 0)
+    if not pg.enabled():
+        # Under the Postgres authority the lease is the row's own columns.
+        backend = await repo.lease_backend()
+        await backend.ensure_row(
+            str(new.row["task_id"]), str(new.row["org"]), str(new.row["inbox"]), 0
+        )
     await new.log_created(agent)
     return new.row
 
@@ -624,17 +655,29 @@ async def _post_settled(task: TaskRow, agent: str, settled: PrecedentFacts) -> T
         "similarity": settled.similarity,
         "answered_via": settled.answered_via,
     }
-    done, _ = await _record(
-        new.row,
-        event="done",
-        actor=new.actor,
-        agent=agent,
-        patch={"settled_by_precedent": True, "outcome_keys": list(SETTLED_OUTCOME_KEYS)},
-        status="done",
-        blocked_on="",
-        outcome=json.dumps(outcome, sort_keys=True),
-    )
+    try:
+        done, _ = await _record(
+            new.row,
+            event="done",
+            actor=new.actor,
+            agent=agent,
+            patch={"settled_by_precedent": True, "outcome_keys": list(SETTLED_OUTCOME_KEYS)},
+            status="done",
+            blocked_on="",
+            outcome=json.dumps(outcome, sort_keys=True),
+        )
+    except TaskMoved:
+        return await _moved(new.row)
     return done
+
+
+async def _moved(task: TaskRow) -> TaskRow:
+    """The question as the write that landed before this one's guarded write left it, under
+    the Postgres authority (`TaskMoved`): a cancel, or an erasure that deleted it."""
+    moved = await repo.fetch_task(str(task["org"]), str(task["task_id"]))
+    if moved is None:
+        raise NotFoundError(NO_QUESTION)
+    return moved
 
 
 async def _poll(input: QuestionAskInput) -> QuestionAskOutput:
@@ -895,18 +938,26 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
             "noted": bool(note),
         }
         await _drop_lease(task)
-        await _record(
-            task,
-            event="done",
-            actor=ANSWER_ACTOR,
-            agent=input.agent,
-            patch={"outcome_keys": list(ANSWER_OUTCOME_KEYS)},
-            status="done",
-            blocked_on="",
-            owner="",
-            lease_until=None,
-            outcome=json.dumps(stored, sort_keys=True, default=str),
-        )
+        try:
+            await _record(
+                task,
+                event="done",
+                actor=ANSWER_ACTOR,
+                agent=input.agent,
+                patch={"outcome_keys": list(ANSWER_OUTCOME_KEYS)},
+                status="done",
+                blocked_on="",
+                owner="",
+                lease_until=None,
+                outcome=json.dumps(stored, sort_keys=True, default=str),
+            )
+        except TaskMoved:
+            # The decision stays, as when the two race under ClickHouse-only, and the
+            # question answers as the other write left it.
+            _refuse_closed(await _moved(task))
+            raise PreconditionFailedError(
+                "the question changed while the answer was recorded; read it again"
+            ) from None
     record_question_event("answered", via)
     return QuestionAnswerOutput(
         question_id=task_id,

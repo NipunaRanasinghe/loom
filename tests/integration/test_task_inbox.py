@@ -29,6 +29,12 @@ async def _call(c: httpx.AsyncClient, tok: str, op: str, body: dict, *, expect: 
     return r.json()
 
 
+async def _arbiter(c: httpx.AsyncClient) -> str:
+    """The claim arbiter `task.pull` names, by the server's storage authority."""
+    health = (await c.get("/v1/health")).json()
+    return "postgres" if health["storage_authority"] == "postgres" else "keeper"
+
+
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_public_bot_hands_a_finding_to_the_private_bot(
@@ -215,7 +221,7 @@ async def test_public_bot_hands_a_finding_to_the_private_bot(
         assert len(winners) == 1 and winners[0]["status"] == "in_progress"
         owned = winners[0]
         assert owned["fence"] == 1
-        assert a["backend"] in ("keeper", "log")
+        assert a["backend"] == await _arbiter(c)
 
         # owner writes need the fence; a stale one is refused
         await _call(
@@ -398,7 +404,7 @@ async def test_long_poll_wakes_on_a_create(control_plane_url: str, mint_test_tok
         assert len(out["tasks"]) == 1 and out["tasks"][0]["status"] == "in_progress"
         # woken well before the 15 s ceiling (an in-process wake-up or the 2 s re-read)
         assert out["waited_ms"] < 8000, out["waited_ms"]
-        assert out["backend"] == "keeper"
+        assert out["backend"] == await _arbiter(c)
 
 
 @pytest.mark.slow

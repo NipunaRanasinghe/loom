@@ -619,9 +619,11 @@ async def _left_behind(
     )
     from server.core import pg
     from server.memory.store import pg_working_memory
+    from server.tasks.store import pg_tasks
 
-    # Under the Postgres authority the working-memory blocks are Postgres's.
-    moved = {"working_memory"} if pg.enabled() else set()
+    # Under the Postgres authority the working-memory blocks and the tasks are Postgres
+    # rows, counted there.
+    moved = {"working_memory", "tasks"} if pg.enabled() else set()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
@@ -630,8 +632,11 @@ async def _left_behind(
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
     if moved:
-        blocks = await pg_working_memory.counts(orgs, None if only is None else keys)
+        named = None if only is None else keys
+        blocks = await pg_working_memory.counts(orgs, named)
         rows += [{"kind": "working_memory", **r} for r in blocks]
+        counted = await pg_tasks.namespace_counts(orgs, named)
+        rows += [{"kind": "tasks", **r} for r in counted]
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 

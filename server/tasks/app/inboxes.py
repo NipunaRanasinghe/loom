@@ -117,6 +117,7 @@ async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutpu
         "is_deleted": 0,
     }
     await repo.insert_inbox_version(row)
+    repo.forget_inbox_row(input.org, input.inbox)
     return InboxRegisterOutput(inbox=_inbox_payload(row), created=existing is None)
 
 

@@ -281,7 +281,9 @@ Each op declares `required_role`.
   holds back are bounded by the op rate limit on its grant and inbox writes (an inbox
   lists up to 200 posters), not by the sign-up rate; each row names its `granted_by`, and
   revoking the grant frees the name, as removing an inbox poster or a poster rule does; a
-  task's poster stays reserved while the task row exists, a deleted one included. Any
+  task's poster stays reserved while the task row exists, a deleted one included, and
+  under the Postgres authority, whose retention of ended tasks deletes rows, while any
+  event of the task is left, since a poster cursor serves those to the subject. Any
   other row that names a subject reserves nothing, so name an email subject in it. The
   reservation covers the rows that exist when the sign-up reads them; one written to a
   name while its sign-up runs lands on the new account.

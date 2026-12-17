@@ -26,13 +26,14 @@ from server.core import pg
 from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
 from server.tasks.domain.cursors import LAG_SECONDS
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks
 from server.tasks.store.rows import TASK_FIELDS
 from tests.unit import test_task_claims_model, test_task_stamp_model
 
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/075_tasks.sql"
+QUESTIONS = MIGRATION.with_name("089_task_questions.sql")
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -271,7 +272,7 @@ async def test_a_change_to_a_column_no_transition_sets_is_refused(store: _Store)
 
 def _index_columns() -> set[str]:
     """Every identifier in loom.tasks' index keys and partial-index predicates."""
-    sql = MIGRATION.read_text()
+    sql = MIGRATION.read_text() + QUESTIONS.read_text()
     found: set[str] = set()
     for m in re.finditer(r"CREATE (?:UNIQUE )?INDEX[^;]* ON loom\.tasks ([^;]*);", sql):
         found |= set(re.findall(r"[a-z_]+", m.group(1)))
@@ -284,7 +285,19 @@ def test_no_column_a_heartbeat_sets_is_indexed() -> None:
     assert columns == {"lease_until", "last_actor", "version", "updated_at"}
     indexed = _index_columns()
     assert {"org", "status", "created_at", "ended_at", "escalated_at"} <= indexed
+    assert {"q_run_id", "q_addressed_to"} <= indexed
     assert not columns & indexed
+
+
+def test_the_question_columns_are_added_as_the_store_writes_them() -> None:
+    added = re.findall(
+        r"^ALTER TABLE loom\.tasks ADD COLUMN IF NOT EXISTS (\w+) text COLLATE \"C\" "
+        r"NOT NULL DEFAULT '';$",
+        QUESTIONS.read_text(),
+        re.M,
+    )
+    assert added == list(QUESTION_COLUMNS)
+    assert pg_tasks._INSERTED[-3:] == added
 
 
 def test_the_counter_shard_is_the_task_ids_low_four_bits() -> None:
@@ -512,8 +525,8 @@ async def test_a_namespaces_count_finds_the_oldest_task_of_the_namespace(
     await pg_tasks.inbox_counts(ORG, namespace="team")
     await pg_tasks.inbox_counts(ORG, inbox="work")
     (team, team_args), (inbox, _) = sent
-    assert "t.namespace = $2" in team.split("CROSS JOIN LATERAL", 1)[1]
-    assert team_args == (ORG, "team")
+    assert "t.namespace = $2" in team.split("LEFT JOIN LATERAL", 1)[1]
+    assert team_args == (ORG, "team", [])
     assert "namespace" not in inbox
 
 
@@ -523,7 +536,15 @@ async def test_a_count_sums_the_counter_rows_above_zero(monkeypatch: pytest.Monk
     async def fetch(sql: str, *args: Any) -> list[Any]:
         sent.append(sql)
         return [
-            {"inbox": "work", "status": "todo", "blocked_on": "", "n": 3, "oldest": NOW},
+            {
+                "inbox": "work",
+                "status": "todo",
+                "blocked_on": "",
+                "n": 3,
+                "oldest": NOW,
+                "others": None,
+                "others_oldest": None,
+            },
         ]
 
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -538,7 +559,7 @@ async def test_a_count_sums_the_counter_rows_above_zero(monkeypatch: pytest.Monk
     }
     [sql] = sent
     assert "FROM loom.task_counts" in sql and "HAVING sum(n) > 0" in sql
-    assert "CROSS JOIN LATERAL" in sql and "ORDER BY t.created_at LIMIT 1" in sql
+    assert "LEFT JOIN LATERAL" in sql and "ORDER BY t.created_at LIMIT 1) m ON true" in sql
 
 
 async def test_the_sweeps_move_a_batch_a_transaction_until_one_comes_back_short(

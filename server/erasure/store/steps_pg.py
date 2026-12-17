@@ -63,7 +63,7 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -102,6 +102,7 @@ from server.memory.domain.pg_followers import (
     lock_markers_sql,
 )
 from server.settings import settings
+from server.tasks.domain import outbox
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -1900,24 +1901,32 @@ def _brief_value(brief: str, key: str) -> Any:
         return None
 
 
-def _names_the_user(row: Any, spellings: frozenset[str], actors: frozenset[str]) -> bool:
-    if row["kind"] == REMINDER_KIND:
-        accounts = _brief_value(row["brief"], "accounts")
-        return isinstance(accounts, list) and any(
-            a in spellings for a in accounts if isinstance(a, str)
-        )
-    if row["from_subject"].lower() in spellings:
-        return True
-    addressed = _brief_value(row["brief"], "addressed_to")
-    return isinstance(addressed, str) and addressed in actors
+def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a reminder or question task (its `kind`, `brief` and `from_subject`) names
+    the user under one of their lower-cased `spellings`: a reminder whose brief names one of
+    their accounts, a question addressed to them or posted by their token."""
+    wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
+
+    def names(row: Mapping[str, Any]) -> bool:
+        if row["kind"] == REMINDER_KIND:
+            accounts = _brief_value(row["brief"], "accounts")
+            return isinstance(accounts, list) and any(
+                a in wanted for a in accounts if isinstance(a, str)
+            )
+        if row["from_subject"].lower() in wanted:
+            return True
+        addressed = _brief_value(row["brief"], "addressed_to")
+        return isinstance(addressed, str) and addressed in actors
+
+    return names
 
 
 async def _person_tasks(conn: Any, org: str, spellings: Sequence[str]) -> list[UUID]:
     """The ids of the org's tasks that name one of the user's `spellings`."""
-    wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
+    names = names_the_user(spellings)
     found: list[UUID] = []
     async for page in _task_pages(conn, _PERSON_PAGE, _PERSON_NEXT_PAGE, org):
-        found += [r["task_id"] for r in page if _names_the_user(r, wanted, actors)]
+        found += [r["task_id"] for r in page if names(r)]
     return found
 
 
@@ -1975,49 +1984,24 @@ async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
 
 
 # The task events the send pass has not sent (server/tasks/store/pg_task_outbox.py), a
-# namespace's found through outbox_inbox's org prefix. A send of a row starts before its
-# lease's end, or before the fence parking kept (`_SENDS_UNTIL`, NULL for a row never
-# claimed), and lands within the insert bound. A row goes once that is past; the step
-# waits out the latest time left and deletes again, so it keeps nothing between its
-# statements, and one cut off runs again and still waits for each send.
-_SENDS_UNTIL = "GREATEST(NULLIF(lease_until, 'infinity'), fenced_until)"
-_DELETE_UNSENT = (
-    "WITH gone AS (DELETE FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[]) "
-    f"AND COALESCE({_SENDS_UNTIL}, '-infinity') <= now() - make_interval(secs => $3) "
-    "RETURNING 1) SELECT count(*) FROM gone"
-)
-_LEFT = (
-    f"SELECT count(*) AS n, extract(epoch FROM max({_SENDS_UNTIL}) - now()) AS left_s "
-    "FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[])"
-)
-# Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
-# takes them again after each wait is one whose sends ClickHouse does not answer.
-_OUTBOX_WAITS = 3  # not a setting: the saga's next run of the step is the next try
+# namespace's, deleted once no send of them can land (`server.tasks.domain.outbox`).
+_DELETE_UNSENT = outbox.delete_unsent(outbox.NAMESPACES)
+_LEFT = outbox.left(outbox.NAMESPACES)
 
 
 async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' task events not yet sent, each once no send of it can land, before
     the ClickHouse step deletes the events that landed. `pg_tasks.delete` ran first, so no
-    transition of their tasks commits another."""
+    transition of their tasks commits another. The step marks itself once no row is left,
+    and fails for the saga to run it again while a send pass keeps rows."""
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    removed = 0
-    for waits in range(_OUTBOX_WAITS + 1):
-        async with pg.transaction() as conn:
-            await pg.bound_lock_waits(conn)
-            removed += int(await conn.fetchval(_DELETE_UNSENT, org, names, pg.insert_bound_s()))
-            left = await conn.fetchrow(_LEFT, org, names)
-            if not left["n"]:
-                await _mark_step(conn, org)
-        if not left["n"]:
-            return removed
-        if waits == _OUTBOX_WAITS:
-            break
-        # A send of a row left starts before that time and lands within the bound. A row
-        # left with no send committed after the delete's snapshot; the next delete takes it.
-        await pg.wait_out([] if left["left_s"] is None else [float(left["left_s"])])
-    raise RuntimeError("the task event send pass still holds this namespace's events; retry")
+
+    async def mark(conn: Any) -> None:
+        await _mark_step(conn, org)
+
+    return await pg.delete_unsent(_DELETE_UNSENT, _LEFT, (org, names), on_empty=mark)
 
 
 # A session erasure's fence: the session's extraction jobs (whose requests hold its raw

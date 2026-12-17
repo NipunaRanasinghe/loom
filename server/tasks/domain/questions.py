@@ -11,6 +11,7 @@ task by it (`server.erasure.store.predicates.QUESTION_PEOPLE`).
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -80,6 +81,37 @@ _DISMISSED = frozenset({"cancelled", "wont_do", "failed"})
 def is_question(task: Mapping[str, Any]) -> bool:
     """Whether the task row is a question."""
     return task.get("kind") == QUESTION_KIND
+
+
+# The `q_` columns of a task row and the brief keys they hold.
+QUESTION_COLUMNS: Final = {
+    "q_run_namespace": "run_namespace",
+    "q_run_id": "run_id",
+    "q_addressed_to": "addressed_to",
+}
+
+
+def question_columns(kind: str, brief: str) -> dict[str, str]:
+    """The `q_` columns of a task with `kind` and the JSON `brief`, as ClickHouse's
+    JSONExtractString computes them: each key's string, another value as compact JSON, ''
+    for a key the brief lacks or holds as null, and '' for every one on a task of another
+    kind or a brief that is no JSON object."""
+    values = dict.fromkeys(QUESTION_COLUMNS, "")
+    if kind != QUESTION_KIND:
+        return values
+    try:
+        parsed = json.loads(brief)
+    except ValueError:
+        return values
+    if not isinstance(parsed, dict):
+        return values
+    for column, key in QUESTION_COLUMNS.items():
+        value = parsed.get(key)
+        if isinstance(value, str):
+            values[column] = value
+        elif value is not None:
+            values[column] = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return values
 
 
 def default_inbox(namespace: str) -> str:

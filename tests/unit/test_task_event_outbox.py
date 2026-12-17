@@ -704,7 +704,7 @@ async def test_the_erasure_step_fails_for_the_saga_to_retry_while_a_pass_keeps_i
 ) -> None:
     result, order = await _erase(monkeypatch, _ErasureConn(0, [5.0]))
     assert isinstance(result, RuntimeError)
-    assert order.count("wait [5.0]") == steps_pg._OUTBOX_WAITS and "mark" not in order
+    assert order.count("wait [5.0]") == pg.UNSENT_WAITS and "mark" not in order
 
 
 async def test_the_erasure_step_sends_nothing_for_a_scope_postgres_cannot_store(
