@@ -597,7 +597,7 @@ another repository's), and in one whose index is still being built or stopped
 on an error, where a prompt may get none: run `/clickhouse-loom:loom-setup` in a session
 there. It prints a short block for the repository's `CLAUDE.md` (`AGENTS.md`
 where `CLAUDE.md` imports it, and where the repository has no `CLAUDE.md`:
-there setup also gives the `CLAUDE.md` that imports `AGENTS.md` if a `CLAUDE.md` of your own
+there setup also prints the line `@AGENTS.md` for the root `CLAUDE.md` if a `CLAUDE.md` of your own
 keeps Claude Code from reading it), and changes no file: paste it, or run
 `/clickhouse-loom:loom-setup --write` to have setup write it. Setup deletes no file. The block says `loom_code_search` is for
 code the agent's own search misses and for a task that names no file or

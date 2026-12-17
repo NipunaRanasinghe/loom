@@ -100,6 +100,11 @@ function generatedAt(text) {
   return header && text.includes(SYNC_END, header.index + header[0].length) ? header.index : -1;
 }
 
+/** Where `withBlock` puts a block into `text` that holds none: the index of
+ *  the header of the block `loom instructions sync` generated, read after a
+ *  byte order mark, or -1 for after its last line. */
+const insertAt = (text) => generatedAt(text.startsWith(BOM) ? text.slice(1) : text);
+
 /** `text` holding `block`: in place of the block it has, else directly above
  *  a block `loom instructions sync` generated, so setup writes nothing below
  *  it, else after its last line. The block takes the line ending the file
@@ -109,7 +114,7 @@ export function withBlock(text, block) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
-  const at = generatedAt(text);
+  const at = insertAt(text);
   if (at >= 0) {
     const before = text.slice(0, at);
     const gap = !before || before.endsWith(eol + eol) ? "" : eol;
@@ -492,7 +497,7 @@ function stageInstructions(root, client, remove, view) {
   if (state !== "current") view.stage(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
   if (alone) view.stage(alone, "");
-  const above = state === "missing" && generatedAt(text.startsWith(BOM) ? text.slice(1) : text) >= 0;
+  const above = state === "missing" && insertAt(text) >= 0;
   const done = {
     file,
     action: ACTION[state],

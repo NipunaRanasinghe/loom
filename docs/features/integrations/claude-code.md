@@ -638,7 +638,9 @@ every session. Where prompts get no pointers and a `CLAUDE.md` holds only the bl
 an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
 that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the block out of that
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
-`CLAUDE.md` empty, for you to delete. A `CLAUDE.md` with a line of your own stays, and so does the
+`CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
+or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup and
+the status leave it as it is, since emptying it would empty the file it shares. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
