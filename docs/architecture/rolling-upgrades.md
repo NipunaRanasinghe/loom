@@ -8283,7 +8283,7 @@ those tables in ClickHouse as before.
 
 424. **The document-source registry, its push setup and the mirrors live in Postgres under
      the Postgres authority** (`loom.knowledge_sources`, `loom.knowledge_source_push` and
-     `loom.knowledge_mirrors`, Postgres migration `088_knowledge_sources.sql`): N keeps one
+     `loom.knowledge_mirrors`, Postgres migration `089_knowledge_sources.sql`): N keeps one
      Postgres row per source name, per source's push setup and per mirror, rewritten in
      place, and reads them there; an `add` that would replace an active source with another
      answers `SOURCE_EXISTS` from its upsert. A namespace erasure retires the Postgres rows
