@@ -105,8 +105,8 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either. A redaction whose scrub fails is not done, and answers an
-error.
+it that still holds either, unless the live row still holds the same text. A redaction
+whose scrub fails is not done, and answers an error.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's

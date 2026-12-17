@@ -21,10 +21,11 @@ reviewer read and both ends at the revisions the suggestion was made from, then 
 as the caller, one write per group: every kind, then the structural links, then the
 evidence links, then the status of each hypothesis they touch. An edge already live is
 accepted as it stands, never written again, since writing a live watched edge again
-settles its note. Every decided version blanks the reason and the quote. A held row's
-suggestions follow it: dropped when it is rejected in review, listed to every member once
-it is kept. A redaction drops the suggestions bound to the redacted text and deletes every
-older version that still holds it.
+settles its note. A link is accepted only by a token that reads the whole namespace,
+since an edge has no user axis. Every decided version blanks the reason and the quote.
+A held row's suggestions follow it: dropped when it is rejected in review, listed to
+every member once it is kept. A redaction drops the suggestions bound to the redacted
+text and deletes every older version that still holds it.
 """
 
 from __future__ import annotations
@@ -105,15 +106,29 @@ def _me() -> str | None:
     return session_owner() if settings.auth_actually_required() else None
 
 
+def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
+    """`row`, unless it is held for a review the caller does not see
+    (`capture_review.visible_to`: None sees every held row)."""
+    if row is None or (
+        row.status == PROPOSED_STATUS and held_seen is not None and row.actor != held_seen
+    ):
+        return None
+    return row
+
+
+def _bound(row: MemoryRow, sha: str) -> bool:
+    """Whether an end still holds the revision its suggestion was made from, served or
+    held for review."""
+    return row.content_sha256 == sha and (
+        row.status in SERVED_STATUSES or row.status == PROPOSED_STATUS
+    )
+
+
 def _live(row: MemoryRow | None, sha: str, held_seen: str | None) -> bool:
     """Whether a suggestion's end may be shown: read, at the revision the suggestion was
-    made from, and served, or held for review where the caller sees the held row
-    (`capture_review.visible_to`: None sees every held row)."""
-    if row is None or row.content_sha256 != sha:
-        return False
-    if row.status in SERVED_STATUSES:
-        return True
-    return row.status == PROPOSED_STATUS and (held_seen is None or row.actor == held_seen)
+    made from, and served, or held for review where the caller sees the held row."""
+    seen = _seen(row, held_seen)
+    return seen is not None and _bound(seen, sha)
 
 
 def _end_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -358,27 +373,9 @@ def _counted(versions: Iterable[Mapping[str, Any]]) -> None:
         metrics.record_link_suggestions(event, type=type_, relation=relation, n=n)
 
 
-def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
-    """`row`, unless it is held for a review the caller does not see
-    (`capture_review.visible_to`)."""
-    if row is None or (
-        row.status == PROPOSED_STATUS and held_seen is not None and row.actor != held_seen
-    ):
-        return None
-    return row
-
-
-def _bound(row: MemoryRow, sha: str) -> bool:
-    """Whether an end still holds the revision its suggestion was made from, served or
-    held for review."""
-    return row.content_sha256 == sha and (
-        row.status in SERVED_STATUSES or row.status == PROPOSED_STATUS
-    )
-
-
 def _required_kinds(edge: tuple[str, str, str]) -> list[tuple[str, str]]:
     """The kind each end of an evidence edge must hold, by key: the hypothesis it settles,
-    and the experiment of `tests`. None for a structural edge."""
+    and the experiment of `tests`. Empty for a structural edge."""
     from_key, to_key, relation = edge
     from_kind, to_kind = domain.EVIDENCE_KINDS.get(relation, ("", ""))
     return [(key, kind) for key, kind in ((from_key, from_kind), (to_key, to_kind)) if kind]
@@ -396,7 +393,7 @@ class _Call:
     out: dict[str, SuggestionDecided] = field(default_factory=dict)
     versions: list[dict[str, Any]] = field(default_factory=list)
 
-    def left(self, r: Mapping[str, Any], code: str) -> None:
+    def undecided(self, r: Mapping[str, Any], code: str) -> None:
         """Answer that `r` is left as it is, for `code`; `row_changed` writes it stale."""
         state = str(r["state"])
         if code == "row_changed":
@@ -472,6 +469,9 @@ def _code(
         return "row_changed"
     if PROPOSED_STATUS in (memory.status, target.status if target else ""):
         return "row_held"
+    # An edge has no user axis: it reaches every identity's rows at its keys.
+    if r["type"] == "link" and scope.narrowed:
+        return "not_permitted"
     if r["type"] == "kind" and not kind_records.may_write(
         memory.user_id, scope=scope, declared_user=input.user_id
     ):
@@ -510,7 +510,7 @@ async def decide(
         elif code:
             if code == "expired":
                 metrics.record_link_suggestions("expired", type=r["type"], relation=r["relation"])
-            call.left(r, code)
+            call.undecided(r, code)
         elif input.decision == "reject":
             call.decided(r, "rejected", SuggestionDecided(id=sid, decided=True, state="rejected"))
             refusals.append(store.rejection_row(r, now=now))
@@ -596,12 +596,12 @@ async def _adopt(
             "suggested kinds not adopted in %s/%s: %s", call.org, call.namespace, error_summary(e)
         )
         for r, _ in kinds:
-            call.left(r, "write_failed")
+            call.undecided(r, "write_failed")
         return
     for r, m in kinds:
         adopted = got.get(str(m.memory_id))
         if adopted is None or adopted.kind != r["suggested_kind"]:
-            call.left(r, "row_changed")
+            call.undecided(r, "row_changed")
             continue
         acc.kind_at[m.memory_key] = adopted.kind
         acc.done[r["id"]] = SuggestionDecided(
@@ -628,10 +628,11 @@ async def _link(
     batch: list[Mapping[str, Any]] = []
     for r in group:
         edge = edges[r["id"]]
+        from_key, _, relation = edge
         if any(acc.kind_at.get(key) != kind for key, kind in _required_kinds(edge)):
-            call.left(r, "needs_kind")
-        elif edge[2] in record_kinds.OUTCOME_RELATIONS and edge[0] in planned:
-            call.left(r, "planned_has_outcome")
+            call.undecided(r, "needs_kind")
+        elif relation in record_kinds.OUTCOME_RELATIONS and from_key in planned:
+            call.undecided(r, "planned_has_outcome")
         else:
             batch.append(r)
     if new := [r for r in batch if edges[r["id"]] not in live]:
@@ -651,8 +652,9 @@ async def _link(
                 error_summary(e),
             )
             for r in new:
-                call.left(r, "write_failed")
-            batch = [r for r in batch if r not in new]
+                call.undecided(r, "write_failed")
+            failed = {r["id"] for r in new}
+            batch = [r for r in batch if r["id"] not in failed]
     for r in batch:
         from_key, to_key, relation = edges[r["id"]]
         acc.done[r["id"]] = SuggestionDecided(
@@ -683,7 +685,7 @@ async def _recompute(
             )
             for sid in chain.from_iterable(acc.recheck[key] for key in part):
                 acc.done.pop(sid, None)
-                call.left(rows[sid], "write_failed")
+                call.undecided(rows[sid], "write_failed")
 
 
 def _edge(r: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -733,7 +735,7 @@ async def _not_planned_over_outcomes(
     refused = {r["id"] for r, m in plans if m.memory_key in outcomes}
     for r, _ in plans:
         if r["id"] in refused:
-            call.left(r, "planned_has_outcome")
+            call.undecided(r, "planned_has_outcome")
     return [(r, m) for r, m in kinds if r["id"] not in refused]
 
 
@@ -762,7 +764,10 @@ async def drop_for_rows(org: str, namespace: str, memory_ids: Sequence[str], *, 
     """Drop the pending suggestions whose new-row end is one of `memory_ids`, for `code`:
     a held row rejected in review, whose suggestions nobody may accept."""
     try:
-        rows = await store.pending_for_rows(org, namespace, memory_ids)
+        # Read sequentially, as every read that decides a write: a version written over a
+        # decision this replica has not seen yet would undo it.
+        with own_write_reads():
+            rows = await store.pending_for_rows(org, namespace, memory_ids)
         now = naive_utc_now()
         dropped = [
             store.suggestion_version(r, state="dropped", now=now, decision_code=code) for r in rows
@@ -784,7 +789,11 @@ async def release_held(org: str, namespace: str, memory_ids: Sequence[str]) -> N
     """Clear `held` on the pending suggestions whose new-row end is one of `memory_ids`: a
     held row kept in review, whose suggestions every member of the namespace now lists."""
     try:
-        rows = [r for r in await store.pending_for_rows(org, namespace, memory_ids) if r["held"]]
+        # Read sequentially, as `drop_for_rows`: a stale read would undo a reject.
+        with own_write_reads():
+            rows = [
+                r for r in await store.pending_for_rows(org, namespace, memory_ids) if r["held"]
+            ]
         now = naive_utc_now()
         await store.put_suggestions(
             [store.suggestion_version(r, state="pending", now=now, held=0) for r in rows]
@@ -801,7 +810,9 @@ async def scrub_redacted(org: str, namespace: str, memory_key: str, sha256: str)
     at either end, with their reason and quote blanked, then delete every older version
     that still holds them, a retry's included; the count dropped. Raises: a redaction that
     left the text in place is not done."""
-    rows = await store.pending_naming(org, namespace, memory_key, sha256)
+    # Read sequentially, as `drop_for_rows`: a stale read would drop a decided suggestion.
+    with own_write_reads():
+        rows = await store.pending_naming(org, namespace, memory_key, sha256)
     now = naive_utc_now()
     dropped = [
         store.suggestion_version(r, state="dropped", now=now, decision_code="redacted")

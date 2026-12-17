@@ -175,10 +175,11 @@ class SuggestionDecided(BaseModel):
     # Why the id was left as it is, "" when decided: `not_found`, `not_pending`,
     # `expired`, `changed` (the hash is not the suggestion's, or missing on an accept),
     # `row_changed` (a row it names changed), `row_held` (a row it names waits for its
-    # review), `not_permitted` (a kind on another person's row), `needs_kind` (its
-    # hypothesis or experiment kind is not accepted yet), `planned_has_outcome` (a planned
-    # experiment cannot support or refute) or `write_failed` (retry). A client shows a
-    # code it does not know as one to reload for.
+    # review), `not_permitted` (a kind on another person's row, or a link accepted by a
+    # token narrowed to one user or session, since an edge has no user axis), `needs_kind`
+    # (its hypothesis or experiment kind is not accepted yet), `planned_has_outcome` (a
+    # planned experiment cannot support or refute) or `write_failed` (retry). A client
+    # shows a code it does not know as one to reload for.
     code: str = ""
     # The edge an accepted link names, already there or written by this call.
     edge: SuggestionEdge | None = None

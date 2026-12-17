@@ -517,6 +517,24 @@ async def test_kind_on_others_scoped_row_not_permitted(world: World) -> None:
     assert world.writes() == []
 
 
+async def test_link_under_a_narrowed_token_not_permitted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An edge has no user axis: a token narrowed to ana accepts no link, even between two
+    # of her own rows, while it still sets a kind on her row and rejects.
+    mine = head("m-1", "auth/login", user_id="ana")
+    world.add(mine, head("m-2", "auth/tokens", user_id="ana"))
+    link, on_mine = stored(mine, world.heads["m-2"]), kind(mine, "requirement")
+    world.rows = [link, on_mine]
+    scoped(monkeypatch, own_user("ana"))
+    assert codes(await decide([link, on_mine])) == [
+        (False, "pending", "not_permitted"),
+        (True, "accepted", ""),
+    ]
+    assert world.linked == [] and world.live == set()
+    assert codes(await decide([link], "reject")) == [(True, "rejected", "")]
+
+
 async def test_needs_kind_unless_accepted_together(world: World) -> None:
     e, h = head("m-1", "bench/run"), head("m-2", "cache/warm")
     world.add(e, h)
@@ -760,26 +778,19 @@ async def test_planned_kind_accepted_in_the_call_refuses_its_outcome_link(world:
     assert world.sequential["kind_heads"] is True
 
 
-async def test_planned_check_counts_readable_rows_only(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_planned_check_counts_every_row_at_the_key(world: World) -> None:
     h = head("m-9", "cache/warm", memory_type="hypothesis", user_id="ana")
     planned = head(
         "m-1", "bench/run", memory_type="experiment", tags=[f"{STATUS}planned"], user_id="ana"
     )
-    done = head("m-2", "bench/run", memory_type="experiment", tags=[f"{STATUS}done"], user_id="ana")
+    done = head("m-2", "bench/run", memory_type="experiment", tags=[f"{STATUS}done"], user_id="bo")
     world.add(h, planned, done)
     s = stored(planned, h, relation="supports")
     world.rows = [s]
-    # A readable done row beside the planned one lets the link through.
+    # A done row beside the planned one lets the link through: another user's too, since
+    # only a token that reads the whole namespace accepts a link.
     assert codes(await decide([s])) == [(True, "accepted", "")]
-    # A done row of another user does not.
-    world.live.clear()
-    world.add(done.model_copy(update={"user_id": "bo"}))
-    s2 = stored(planned, h, relation="refutes")
-    world.rows.append(s2)
-    scoped(monkeypatch, own_user("ana"))
-    assert codes(await decide([s2])) == [(False, "pending", "planned_has_outcome")]
+    assert ("kind_heads", ["bench/run"]) in world.calls
     # A key with no experiment row passes.
     plain = head("m-3", "notes/run", user_id="ana")
     world.add(plain)
@@ -845,3 +856,25 @@ async def test_recompute_is_cut_at_edge_keys(world: World, monkeypatch: pytest.M
         (False, "pending", "write_failed"),
         (True, "accepted", ""),
     ]
+
+
+async def test_redaction_scrub_reads_states_sequentially(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
+    s = stored(a, b)
+    sequential: list[bool] = []
+
+    async def pending_naming(org: str, namespace: str, key: str, sha: str) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        return [s]
+
+    async def purged(*_a: Any, **_k: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(store, "pending_naming", pending_naming)
+    monkeypatch.setattr(store, "purge_redacted_text", purged)
+    assert await link_suggestions.scrub_redacted(ORG, NS, "auth/login", a.content_sha256) == 1
+    # A stale read would write `dropped` over a decision another replica just wrote.
+    assert sequential == [True]
+    assert [(v["state"], v["decision_code"]) for v in world.versions] == [("dropped", "redacted")]

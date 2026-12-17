@@ -8306,8 +8306,8 @@ those tables in ClickHouse as before.
      pending suggestions bound to the redacted version and deletes every stored version
      of them that holds a reason or a quote. N-1 does neither: a suggestion of a row
      N-1 rejected is still hidden by the list's live-end test, since its end is no
-     longer served, one of a row N-1 kept stays held until the next N decision on its
-     row or until it expires, and a redaction N-1 makes leaves the suggestions' text
+     longer served, one of a row N-1 kept stays held, listed only to whoever sees every
+     held row, until it expires, and a redaction N-1 makes leaves the suggestions' text
      until it expires or a redaction of the version on N runs the scrub again. A
      rollback leaves the edges and kinds a person accepted, as ordinary data.
      `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version

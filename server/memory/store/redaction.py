@@ -56,7 +56,7 @@ the text of a version, and what this module scrubs:
     end: its `reason` and `quote` copy or paraphrase that text. A pending one gets a
     `dropped` version with both blanked, and every older version that still holds
     either, a decided suggestion's earlier pending ones included, is deleted
-    (`link_suggestions.scrub_redacted`).
+    (`link_suggestions.scrub_redacted`), unless the live head holds the text too.
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.identity.app.reviewers import Reviewer
 from server.memory.app import proposals as p
@@ -61,6 +62,7 @@ class _World:
         self.asked: list[list[str]] = []
         self.versions: list[dict[str, Any]] = []
         self.unreadable = False
+        self.sequential: list[bool] = []  # whether each state read was sequential
 
 
 @pytest.fixture
@@ -92,6 +94,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if w.unreadable:
             raise ConnectionError("ClickHouse is unreachable")
         w.asked.append(sorted(memory_ids))
+        w.sequential.append(sequential_reads_active())
         return [s for s in w.suggestions if s["memory_id"] in memory_ids]
 
     async def put_suggestions(rows: list[dict[str, Any]]) -> None:
@@ -144,8 +147,9 @@ async def test_reject_drops_suggestions(world: _World) -> None:
     with degradations.scoped():
         await decide("reject")
         assert degradations.current() == []
-    # Only the row the decision wrote.
-    assert world.asked == [["m-1"]]
+    # Only the row the decision wrote, read sequentially, so a decision another replica
+    # just wrote is not undone.
+    assert world.asked == [["m-1"]] and world.sequential == [True]
     (dropped,) = world.versions
     assert _changed(dropped, one) == {
         "state": "dropped",
@@ -162,7 +166,7 @@ async def test_accept_releases_held(world: _World) -> None:
     with degradations.scoped():
         await decide("accept")
         assert degradations.current() == []
-    assert world.asked == [["m-1", "m-2"]]
+    assert world.asked == [["m-1", "m-2"]] and world.sequential == [True]
     # A pending version with `held` cleared, the reason and quote kept for its reviewer.
     (released,) = world.versions
     assert _changed(released, held) == {"held": 0}

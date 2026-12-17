@@ -388,6 +388,41 @@ async def test_redact_scrubs_pending_suggestions(control_plane_url, mint_test_to
 
 
 @pytest.mark.asyncio
+async def test_redact_keeps_suggestions_while_the_head_holds_the_text(
+    control_plane_url, mint_test_token
+) -> None:
+    """A touch copies the text into the live head; redacting the version it copied leaves
+    that text served, so a suggestion bound to its hash stays pending with its reason."""
+    from loom import Agent
+
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.store import link_suggestions as store
+    from tests.integration._suggestions import pending, read_back
+
+    ns = f"redact-suggest-head-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        first = await a.memory.set("k", _SECRET, memory_type="semantic")
+        old = (await read_back(ORG, ns, ["k"]))["k"]
+        await a.memory.touch("k", ttl_seconds=86400)
+
+        async def touched() -> Any:
+            head = (await read_back(ORG, ns, ["k"]))["k"]
+            return head if head.version != old.version else None
+
+        head = await eventually(touched, description="the touch is the live head")
+        assert head.content_sha256 == old.content_sha256
+        s = pending(head, at=naive_utc_now_ms(), kind="requirement")
+        await store.put_suggestions([s])
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True
+    kept = await _newest(ORG, ns, s)
+    assert (kept["state"], kept["reason"]) == ("pending", s["reason"])
+
+
+@pytest.mark.asyncio
 async def test_scrub_failure_fails_the_redaction(
     control_plane_url, mint_test_token, monkeypatch
 ) -> None:
