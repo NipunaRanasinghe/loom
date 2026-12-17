@@ -728,9 +728,10 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   the checkout's own repository, whether the token reads that index, the
   index's stage, and the risk one test search read.
 - After a change of the option, or once a repository is indexed, run
-  `/clickhouse-loom:loom-setup` in the repository: it gives the instruction block for
-  prompts that get no pointers and removes it for prompts that do (with `--write`; without it, it prints the change), and
-  `prompt_context` does not change it.
+  `/clickhouse-loom:loom-setup` in the repository: it prints the change, the
+  instruction block to add for prompts that get no pointers or to remove for
+  prompts that do, and makes it with `--write`. `prompt_context` does not
+  change it.
 - **A session whose prompt already carries Loom's answer** sets
   `LOOM_PROMPT_CONTEXT=off`: a pipeline that calls Loom through the SDK, puts
   the pointers or the records into the task prompt and then starts the agent

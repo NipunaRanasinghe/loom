@@ -27,7 +27,14 @@
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely
 // acts on alone.
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -196,7 +203,9 @@ function readWhole(file, view) {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    throw new Error(`${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`);
+    throw new Error(
+      `${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`,
+    );
   }
 }
 
@@ -269,7 +278,9 @@ function imports(file, target, spelling, view) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
+      return (
+        Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want
+      );
     });
 }
 
@@ -304,7 +315,9 @@ function agentsUnreadFor(root, agents, view) {
     files.push(...names.map((name) => join(dir, name)));
   }
   const user = clientFile();
-  const own = files.filter((file) => hasText(file, view) && file !== user && linksResolved(file) !== user);
+  const own = files.filter(
+    (file) => hasText(file, view) && file !== user && linksResolved(file) !== user,
+  );
   return own.some((file) => imports(file, agents, file === local ? localSpelling : diskCase, view))
     ? undefined
     : own[0];
@@ -332,24 +345,39 @@ export function instructionFile(root, client, view = DISK) {
   // The repository's own import by its letter case as written, so a file system
   // that folds case picks no other file, and through a symbolic link inside it,
   // which Claude Code 2.1.335 follows on macOS.
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved, view));
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) =>
+    imports(own, f, linksResolved, view),
+  );
   return [...files, ...(shared ? [shared] : [])].find((f) => holdsBlock(f, view)) || shared || own;
 }
 
 /** The CLAUDE.md that holds the Loom block and nothing else beside an
  *  AGENTS.md with text of the repository's own, "" where there is none.
  *  Only setup writes such a file, and with it Claude Code reads the block in
- *  place of the repository's instructions. Setup writes no symbolic link: a
- *  CLAUDE.md reached through one (the file or its `.claude` folder), or one
- *  an AGENTS.md links to, is the person's layout, and emptying it would empty
- *  a file the layout shares, an AGENTS.md or one outside the repository. */
+ *  place of the repository's instructions. */
 function blockOnlyClaude(root, client, view = DISK) {
   const present = claudeFiles(root).filter((f) => hasText(f, view));
-  if (client === "codex" || present.length !== 1 || !agentsFiles(root, view).some((f) => ownText(f, view))) return "";
+  if (
+    client === "codex" ||
+    present.length !== 1 ||
+    !agentsFiles(root, view).some((f) => ownText(f, view))
+  )
+    return "";
   const [claude] = present;
-  if (!holdsBlock(claude, view) || ownText(claude, view) || throughLink(root, claude)) return "";
+  return holdsBlock(claude, view) && !ownText(claude, view) ? claude : "";
+}
+
+/** The AGENTS.md with the repository's own text that a block-only `claude`
+ *  (`blockOnlyClaude`) keeps unread, where setup leaves that CLAUDE.md as it
+ *  is; "" where setup clears it. Setup writes no symbolic link: a CLAUDE.md
+ *  reached through one (the file or its `.claude` folder), or one an
+ *  AGENTS.md links to, is the person's layout, and emptying it would empty a
+ *  file the layout shares, an AGENTS.md or one outside the repository. */
+function sharedByLink(root, claude, view = DISK) {
   const real = linksResolved(claude);
-  return agentsFiles(root, view).some((f) => linksResolved(f) === real) ? "" : claude;
+  const agents = agentsFiles(root, view);
+  if (!throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
+  return agents.find((f) => ownText(f, view));
 }
 
 /** What `read()` returns, undefined where it throws. */
@@ -445,9 +473,11 @@ export function noBlockReason(dir, mode, asked = {}) {
 }
 
 /** Where the repository's block stands for `client`: {file, state, client},
- *  and `because` and `spelled` for "unread" (`missingImport`). The state is
- *  the block's (`blockState`), "alone" for a CLAUDE.md that holds only the
- *  block beside the repository's AGENTS.md (`blockOnlyClaude`), or "unread"
+ *  `because` and `spelled` for "unread" (`missingImport`), and `shadows` for
+ *  "linked". The state is the block's (`blockState`), "alone" for a
+ *  CLAUDE.md that holds only the block beside the repository's AGENTS.md
+ *  (`blockOnlyClaude`), "linked" for such a file that setup leaves as it is
+ *  and the AGENTS.md it keeps unread (`sharedByLink`), or "unread"
  *  for a current block in an AGENTS.md that Claude Code reads on this
  *  machine only through a CLAUDE.md that imports it. Where prompts get the
  *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
@@ -458,12 +488,18 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  clone of a fork of it, whose prompts get no pointers). */
 export function instructionStatus(root, client, pointers = false, shared = false) {
   const file = instructionFile(root, client);
-  const alone = Boolean(blockOnlyClaude(root, client));
+  const alone = blockOnlyClaude(root, client);
   const state = blockState(DISK.read(file));
   if (pointers) {
     if (state === "missing") return { file, state: "none", client };
-    return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
+    return {
+      file,
+      state: shared && state === "current" && !alone ? "current" : "unneeded",
+      client,
+    };
   }
+  const shadows = alone && sharedByLink(root, alone);
+  if (shadows) return { file, state: "linked", client, shadows };
   if (alone) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
   if (!unread) return { file, state, client };
@@ -483,7 +519,9 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  it through a symbolic link, the file the change lands in (`landsIn`).
  *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md,
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
- *  (`cleared`), so Claude Code reads the repository's instructions again.
+ *  (`cleared`), so Claude Code reads the repository's instructions again;
+ *  where a symbolic link shares that CLAUDE.md, the step changes neither and
+ *  `shadows` names the AGENTS.md it keeps unread (`sharedByLink`).
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
@@ -495,7 +533,9 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  the block ends, and which one stays, is the person's to say. Throws when
  *  the file cannot be read as UTF-8 text. */
 function stageInstructions(root, client, remove, view) {
-  const alone = remove ? "" : blockOnlyClaude(root, client, view);
+  const only = remove ? "" : blockOnlyClaude(root, client, view);
+  const shadows = only && sharedByLink(root, only, view);
+  const alone = shadows ? "" : only;
   const file = alone ? agentsFile(root, view) : instructionFile(root, client, view);
   const text = readWhole(file, view);
   const blocks = new RegExp(BLOCK_RE, "g");
@@ -506,7 +546,8 @@ function stageInstructions(root, client, remove, view) {
     );
   }
   const count = (text.match(blocks) || []).length;
-  if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
+  if (count > 1)
+    throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
   // Written through a symbolic link, the change lands in the file the link names.
   const target = landsIn(root, file);
@@ -531,6 +572,7 @@ function stageInstructions(root, client, remove, view) {
     ...(above ? { aboveGenerated: true } : {}),
     ...(state === "current" ? {} : linked),
     ...(alone ? { cleared: alone } : {}),
+    ...(shadows ? { shadows } : {}),
   };
   const missing = missingImport(root, client, view);
   if (!missing) return done;
@@ -539,7 +581,10 @@ function stageInstructions(root, client, remove, view) {
   const line = importLine(importer, file);
   view.stage(importer, `${kept}${kept && "\n"}${line}\n`);
   const through = landsIn(root, importer);
-  return { ...done, imports: { importer, line, ...cause, ...(through ? { target: through } : {}) } };
+  return {
+    ...done,
+    imports: { importer, line, ...cause, ...(through ? { target: through } : {}) },
+  };
 }
 
 /** Setup's run: the steps it takes (`stageInstructions`), each staged before
@@ -551,7 +596,10 @@ function stageInstructions(root, client, remove, view) {
  *  block goes in the same run. Throws, with every file as it was, where a
  *  step throws; with `write`, where a file cannot be written, naming the
  *  files the run wrote before it. */
-export function applyInstructions(root, { client, remove = false, pointers = false, write = false }) {
+export function applyInstructions(
+  root,
+  { client, remove = false, pointers = false, write = false },
+) {
   const view = stagedView();
   let done = stageInstructions(root, client, remove || pointers, view);
   const steps = [done];
@@ -588,6 +636,10 @@ export function unreadCause({ because, spelled }) {
     : `${because} holds text`;
 }
 
+/** What to do about a block-only CLAUDE.md that setup leaves (`sharedByLink`). */
+export const SHARED_BY_LINK =
+  "setup changes no file a symbolic link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
+
 /** What a check says about a repository whose block is not as setup leaves
  *  it (`instructionStatus`), with the command the person types: the skill
  *  runs only when invoked, and without `--write` it prints the change and
@@ -599,6 +651,8 @@ export function missingBlockMessage(status) {
     return `${file} holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`${run}\` shows how to remove it`;
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` shows how to move the block into AGENTS.md`;
+  if (state === "linked")
+    return `${file} holds only the Loom instruction block, so Claude Code reads it and not ${status.shadows}; ${SHARED_BY_LINK}`;
   if (state === "unread")
     return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(status)}; \`${run}\` shows the line that imports it, for the root's CLAUDE.md`;
   return state === "outdated"

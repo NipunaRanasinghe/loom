@@ -98,7 +98,7 @@ Without that block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 The plugin adds recalled memory to the first prompt of a session and, where the Loom
 you connect to indexes the checkout's own repository, the code index's pointers to each
-prompt. The pointers of a search answer say when to search, so setup gives no block
+prompt. The pointers of a search answer say when to search, so setup prints no block
 there once its index is ready. In any other
 checkout the plugin sends no prompt text to the code index.
 `--config prompt_pack=off` stops the pointers, `/clickhouse-loom:loom-status` says why they do or

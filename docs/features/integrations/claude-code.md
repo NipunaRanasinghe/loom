@@ -599,7 +599,7 @@ An agent follows its project's instruction file. It rarely calls a tool because 
 listing, a skill's description or a server's startup instructions suggest it. In a
 repository whose `CLAUDE.md` says nothing about Loom, the code index is connected and the
 agent rarely searches it.
-Setup gives you the missing lines where prompts get no code pointers, and none
+Setup prints the lines to add where prompts get no code pointers, and none
 [where they do](#where-prompts-get-pointers). In a session in the repository, run:
 
 ```text
@@ -639,8 +639,9 @@ an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loo
 that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the block out of that
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
 `CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
-or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup and
-the status do not move its block, since emptying it would empty the file it shares. A
+or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup
+leaves it as it is, since emptying it would empty the file it shares, and the session-start
+line, the status and setup say that `AGENTS.md` is not read and that you move the block. A
 change setup makes through a link lands in the file the link names, and its line names that
 file. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
@@ -684,8 +685,9 @@ folder, whether or not you approved imports from outside the checkout. From the 
 link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
 Setup counts no other import through a symbolic link. Where prompts get no pointers and no
 file of yours imports `AGENTS.md`, setup prints the line `@AGENTS.md` for the `CLAUDE.md` at
-the root, and with `--write` adds it: it creates the file where there is none, and a
-`CLAUDE.md` that held only the block becomes that one line. Your sessions then read the repository's `AGENTS.md`, which
+the root, and with `--write` adds it: it creates the file where there is none, and a root
+`CLAUDE.md` that held only the block becomes that one line (a `.claude/CLAUDE.md` that did
+stays, empty). Your sessions then read the repository's `AGENTS.md`, which
 they did not before. Every machine reads the two files, with or without a file of its own
 above the checkout, so commit them together.
 
@@ -797,7 +799,7 @@ without text, Claude Code reads the `AGENTS.md` beside it, so a block in that fi
 in the same run. A line that imports `AGENTS.md` stays: it may be your own. Neither setting covers an index that is
 still being built or that stopped on an error: searches of it are incomplete, so a
 prompt there may get no pointers. The `pointers` line of `/clickhouse-loom:loom-status` warns of
-such an index, and setup gives the block there until a lookup finds the index ready.
+such an index, and setup prints the block there until a lookup finds the index ready.
 The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
 ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of

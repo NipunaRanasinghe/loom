@@ -602,7 +602,7 @@ in.
   answer opens with a line of its own. `loom-setup` adds none there and
   removes the one the file holds, and then the one in the AGENTS.md Claude
   Code reads once a CLAUDE.md that held only the block has no text. Where
-  prompts get no pointers it gives the block, and none in memory mode,
+  prompts get no pointers it adds the block, and none in memory mode,
   in a checkout a lookup found in no index, or with an invalid endpoint.
   Without `--write` it changes no file and prints the change; it deletes no file.
   SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`) for the
@@ -657,7 +657,7 @@ in.
   status script reads these from `loom-install-<hash>.json` because its shell
   does not receive the install options. For an invalid endpoint it saves only
   that mark (`invalid`) and the plugin flag: the status script then reports
-  `server` FAIL, setup gives no block, `loom-brief` stops with the endpoint's
+  `server` FAIL, setup has no block, `loom-brief` stops with the endpoint's
   message, the session gets no test report, and a job replay stops silently and
   keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
