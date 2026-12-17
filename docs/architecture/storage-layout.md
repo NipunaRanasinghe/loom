@@ -664,10 +664,10 @@ user a SQL user is.
 An erasure saga's steps that change identity tables (`grants.revoke`,
 `groups.remove_member`, `personal.retire`, and `collections.forget_owner`) run idempotently
 and owe the same cache bumps and mirror rows the change would owe if an admin made it. A
-table moved to Postgres is erased by a Postgres step of its own, split from the ClickHouse
-step as [restores](#restores) require, and the ClickHouse step changes only what ClickHouse
-still holds: `pg_grants.revoke` erases the user's `namespace_grants` rows, and
-`pg_personal.retire` and `pg_collections.forget_owner` their `namespaces` rows.
+table moved to Postgres is erased by a Postgres step of its own (`pg_grants.revoke` for the
+user's `namespace_grants` rows, `pg_personal.retire` and `pg_collections.forget_owner` for
+their `namespaces` rows), split from the ClickHouse step as [restores](#restores) require;
+the ClickHouse step changes only what ClickHouse still holds.
 
 ### Conversation state
 
