@@ -52,11 +52,13 @@ import { lastLookup } from "../lib/repo-scope.mjs";
 function linesFor(done, write) {
   const { file, action, emptied, cleared, imports, aboveGenerated } = done;
   const lines = [];
+  // A cleared CLAUDE.md that then takes the import line is not left empty.
   if (cleared)
     lines.push(
       write
         ? `took the Loom block out of ${cleared}, which held nothing else and kept Claude Code from reading ` +
-            "the repository's own instructions; the file stays, empty"
+            "the repository's own instructions" +
+            (imports?.importer === cleared ? "" : "; the file stays, empty")
         : `take the Loom block out of ${cleared}: it holds nothing else and keeps Claude Code from reading ` +
             "the repository's own instructions",
     );
@@ -125,13 +127,13 @@ if (args.some((a) => a !== "--remove" && a !== "--write")) {
           ", so this checkout needs no block",
       );
     for (const done of steps) lines.push(...linesFor(done, write));
-    // The person's own text on the repository's Markdown files, from the
-    // lookup the hooks cached: setup asks the server nothing.
-    if (lookup?.documentsNotice) lines.push(lookup.documentsNotice);
     if (!write && steps.some(changesFile))
       lines.push(
         `setup changed no file: make this change yourself, or run setup again with \`${remove ? "--remove --write" : "--write"}\``,
       );
+    // The person's own text on the repository's Markdown files, from the
+    // lookup the hooks cached: setup asks the server nothing.
+    if (lookup?.documentsNotice) lines.push(lookup.documentsNotice);
     const block = !write && steps.some((d) => d.action === "written" || d.action === "updated");
     process.stdout.write(lines.map((line) => `loom: ${line}\n`).join("") + (block ? `\n${instructionBlock()}\n` : ""));
   } catch (e) {

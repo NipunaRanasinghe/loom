@@ -36,7 +36,7 @@ Relay its `loom:` lines, and the block in a fenced code block, then:
 - **No block:** memory mode, an unindexed checkout (rerun once indexed),
   or an invalid `server_url` (`/clickhouse-loom:loom-status`).
 - **`prompt_pack` named:** search pointers say when to search; setup
-  removes any block.
+  adds no block and shows any to remove.
 - **A marker without its pair:** setup changed nothing. The user deletes
   the stray marker.
 - **Repository documents off:** relay that `loom:` line as it is; the user

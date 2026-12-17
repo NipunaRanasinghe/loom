@@ -789,6 +789,22 @@ test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGE
   assert.deepEqual(tree(root), { "AGENTS.md": broken, "CLAUDE.md": `${BLOCK}\n` });
 });
 
+test("a CLAUDE.md that links to AGENTS.md is that file: setup writes the block there once and imports nothing into it", (t) => {
+  // AGENTS.md has no text yet, and a CLAUDE.local.md would keep it unread were the link another file.
+  const root = plant({ "AGENTS.md": "", "CLAUDE.local.md": "Mine.\n" });
+  const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
+  if (!linkFile("AGENTS.md", claude)) return t.skip("the system refuses a file symlink");
+  const opts = { client: "claude-code" };
+  assert.deepEqual(applyInstructions(root, opts), [{ file: agents, action: "written" }], "printed");
+  assert.equal(fs.readFileSync(agents, "utf8"), "");
+  assert.deepEqual(apply(root, opts), { file: agents, action: "written" });
+  assert.equal(fs.readFileSync(agents, "utf8"), `${BLOCK}\n`);
+  assert.ok(fs.lstatSync(claude).isSymbolicLink(), "the link stays a link");
+  const again = apply(root, opts);
+  assert.equal(again.action, "unchanged");
+  assert.equal(fs.realpathSync(again.file), fs.realpathSync(agents), "the link or its target, one file");
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
@@ -1100,9 +1116,10 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
     `loom: ${block} ${agents}\n` +
     `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself while ` +
     `${local} holds text\n`;
+  // The root's CLAUDE.md, once cleared, takes the import line: only a nested one stays empty.
   const took = (file) =>
     `loom: took the Loom block out of ${file}, which held nothing else and kept Claude Code from reading ` +
-    "the repository's own instructions; the file stays, empty\n";
+    `the repository's own instructions${file === claude ? "" : "; the file stays, empty"}\n`;
   const nested = path.join(root, ".claude", "CLAUDE.md");
   fs.mkdirSync(path.dirname(nested));
   fs.writeFileSync(local, "Mine.\n");
@@ -1160,6 +1177,18 @@ test("loom-setup without --write says the block goes above a generated block, an
   fs.writeFileSync(agents, `${RULES}\n${BLOCK}\n`);
   assert.equal(print().stdout, `loom: the Loom block is already current in ${agents}\n${line}${UNWRITTEN}`);
   assert.equal(fs.existsSync(claude), false);
+  // A CLAUDE.md that holds only the block gives it to AGENTS.md and takes the line in its place.
+  fs.writeFileSync(agents, RULES);
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  assert.equal(
+    print().stdout,
+    `loom: take the Loom block out of ${claude}: it holds nothing else and keeps Claude Code from reading ` +
+      `the repository's own instructions\nloom: add the Loom block below to ${agents}\n${line}${UNWRITTEN}\n${BLOCK}\n`,
+  );
+  assert.deepEqual(
+    [claude, agents].map((f) => fs.readFileSync(f, "utf8")),
+    [`${BLOCK}\n`, RULES],
+  );
 });
 
 test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", (t) => {
@@ -1611,9 +1640,15 @@ test("the lookup keeps the repository-documents notice code.repos serves, and no
   assert.equal((await lookup(undefined)).documentsNotice, "");
 });
 
-test("loom-setup relays the repository-documents notice of the hooks' last lookup after its own line", () => {
+test("loom-setup relays the repository-documents notice of the hooks' last lookup after its own lines", () => {
   const { root, tmp } = lookedUp(false);
   writeCache(root, { ts: Date.now(), indexed: true, own: false, documentsNotice: DOCUMENTS_NOTICE }, tmp, ASKED);
+  // Without --write the notice follows the line that says setup changed no file, and the block ends the output.
+  const file = path.join(realPath(root), "CLAUDE.md");
+  assert.equal(
+    setup(root, [], {}, tmp, { print: true }).stdout,
+    `loom: add the Loom block below to ${file}\n${UNWRITTEN}loom: ${DOCUMENTS_NOTICE}\n\n${BLOCK}\n`,
+  );
   const run = setup(root, [], {}, tmp);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(

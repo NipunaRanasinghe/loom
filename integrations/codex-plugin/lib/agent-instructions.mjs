@@ -145,22 +145,30 @@ export function blockState(text) {
 }
 
 /** The files a run of setup reads: the disk, with the text the run has staged
- *  (`changes`, a file's path to its text) in place of the disk's. A run that
- *  prints its change and one that writes it stage the same changes, so both
- *  decide alike, also where one change decides the next. */
+ *  (`changes`, {file, text} under the path `file`'s symbolic links resolve
+ *  to) in place of the disk's. A run that prints its change and one that
+ *  writes it stage the same changes, so both decide alike, also where one
+ *  change decides the next. Keyed by that path, a change to AGENTS.md is what
+ *  a CLAUDE.md that links to it reads. */
 function viewOf(changes) {
   return {
     changes,
+    /** The text the run staged for `file`, undefined where it staged none. */
+    staged: (file) => changes.get(linksResolved(file))?.text,
+    stage: (file, text) => changes.set(linksResolved(file), { file, text }),
     /** The file's text, "" where it cannot be read. */
     read(file) {
-      if (changes.has(file)) return changes.get(file);
+      const staged = this.staged(file);
+      if (staged !== undefined) return staged;
       try {
         return readFileSync(file, "utf8");
       } catch {
         return "";
       }
     },
-    exists: (file) => changes.has(file) || existsSync(file),
+    exists(file) {
+      return this.staged(file) !== undefined || existsSync(file);
+    },
   };
 }
 
@@ -171,7 +179,8 @@ const DISK = viewOf(new Map());
  *  that cannot be read and for bytes that are not UTF-8: a write from either
  *  would change what is outside the markers. A byte order mark stays. */
 function readWhole(file, view) {
-  if (view.changes.has(file)) return view.changes.get(file);
+  const staged = view.staged(file);
+  if (staged !== undefined) return staged;
   let bytes;
   try {
     bytes = readFileSync(file);
@@ -456,16 +465,16 @@ function stageInstructions(root, client, remove, view) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
     if (rest.trim()) {
-      view.changes.set(file, rest);
+      view.stage(file, rest);
       return { file, action: "removed" };
     }
-    view.changes.set(file, "");
+    view.stage(file, "");
     return { file, action: "removed", emptied: true };
   }
-  if (state !== "current") view.changes.set(file, withBlock(text, instructionBlock()));
+  if (state !== "current") view.stage(file, withBlock(text, instructionBlock()));
   // What the file holds besides the block is whitespace (`blockOnlyClaude`).
-  if (alone) view.changes.set(alone, "");
-  const above = state === "missing" && generatedAt(text.replace(/^\uFEFF/, "")) >= 0;
+  if (alone) view.stage(alone, "");
+  const above = state === "missing" && generatedAt(text.startsWith(BOM) ? text.slice(1) : text) >= 0;
   const done = {
     file,
     action: ACTION[state],
@@ -477,7 +486,7 @@ function stageInstructions(root, client, remove, view) {
   const { importer, ...cause } = missing;
   const kept = view.read(importer).trimEnd();
   const line = importLine(importer, file);
-  view.changes.set(importer, `${kept}${kept && "\n"}${line}\n`);
+  view.stage(importer, `${kept}${kept && "\n"}${line}\n`);
   return { ...done, imports: { importer, line, ...cause } };
 }
 
@@ -500,7 +509,7 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
   }
   if (!write) return steps;
   const written = [];
-  for (const [file, text] of view.changes) {
+  for (const { file, text } of view.changes.values()) {
     try {
       writeFileSync(file, text);
     } catch (e) {
