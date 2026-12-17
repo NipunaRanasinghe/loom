@@ -148,61 +148,19 @@ async def test_the_copy_takes_a_row_with_a_non_finite_float() -> None:
     assert math.isnan(args[2]) and args[3] == float("-inf")
 
 
-class _Source:
-    """ClickHouse's loom.namespaces, keyed (org, namespace) and partitioned by org, behind
-    the three reads of a `boot_copies.walk` page: the partitions from the cursor's (`k*`)
-    with their rows, the probe's `PAGE`th key past the cursor up to the partition `u0`, and
-    the rows between the page's bounds. Each read checks that it runs as a source read."""
-
-    def __init__(self, keys: list[tuple[str, str]]) -> None:
-        self.keys = sorted(keys)
-
-    def _between(self, params: dict[str, Any]) -> list[tuple[str, str]]:
-        after = tuple(params[k] for k in ("k0", "k1") if k in params)
-        probe = tuple(params[k] for k in ("p0", "p1") if k in params)
-        return [
-            k
-            for k in self.keys
-            if (not after or k[: len(after)] > after)
-            and k[0] <= params["u0"]
-            and (not probe or k <= probe)
-        ]
-
-    @staticmethod
-    def _check_source_read() -> None:
-        reading = pg_mirrors._reading.get()
-        assert reading is not None and reading.scope.kind == "source"
-
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        self._check_source_read()
-        rest = self._between(params)
-        if len(rest) < boot_copies.PAGE:
-            return None
-        org, namespace = rest[boot_copies.PAGE - 1]
-        return {"org": org, "namespace": namespace}
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self._check_source_read()
-        if "count() AS n" in sql:
-            assert sql.startswith("SELECT org, count() AS n FROM loom.namespaces")
-            after, mine = params.get("k0"), "k1" in params
-            counts: dict[str, int] = {}
-            for org, _ in self.keys:
-                if after is None or org > after or (mine and org == after):
-                    counts[org] = counts.get(org, 0) + 1
-            return [{"org": org, "n": n} for org, n in sorted(counts.items())]
-        assert sql.startswith(f"SELECT {', '.join(pg_registry.NAMES)} FROM loom.namespaces FINAL")
-        return [_row(org=org, namespace=namespace) for org, namespace in self._between(params)]
-
-
-async def test_the_copy_walks_past_a_page_whose_last_name_holds_a_nul(
+async def test_the_copy_reads_a_page_through_walk_and_leaves_out_an_unstorable_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The page's last key goes into the step's jsonb record, which refuses a NUL: the
-    # cursor is JSON text, which escapes it. Postgres cannot store the name, so its row
-    # is left out.
-    monkeypatch.setattr(boot_copies, "PAGE", 2)
-    step = pg_registry.copy_step(_Source([("o", "a"), ("o", "zz\x00"), ("p", "b")]))
+    # walk owns the paging and its JSON cursor (tests/unit/test_boot_copies.py): the step
+    # reads each page as a source read and hands walk's cursor on as it is.
+    calls: list[tuple[Any, ...]] = []
+    cursor = json.dumps(["o", "zz\x00"])
+
+    async def walk(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
+        reading = pg_mirrors._reading.get()
+        assert reading is not None and reading.scope.kind == "source"
+        calls.append((args, kwargs))
+        return [_row(org="o", namespace="a"), _row(org="o", namespace="zz\x00")], cursor
 
     class Conn:
         def __init__(self) -> None:
@@ -212,20 +170,19 @@ async def test_the_copy_walks_past_a_page_whose_last_name_holds_a_nul(
             self.copied.append(args)
             return str(args[1])
 
-    conn = Conn()
-    cursors: list[Any] = []
-    after = None
-    while True:
-        page = await step.page(after)
-        assert page.insert is not None
-        await page.insert(conn)
-        if page.last is None:
-            break
-        cursors.append(page.last)
-        after = page.last
-    assert all("\x00" not in c for c in cursors)
-    assert [json.loads(c) for c in cursors] == [["o", "zz\x00"], ["o"]]
-    assert conn.copied == [("o", "a"), ("p", "b")]
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    ch, conn = object(), Conn()
+    page = await pg_registry.copy_step(ch).page('["o"]')
+    assert calls == [
+        (
+            (ch, pg_registry.TABLE, ("org", "namespace"), pg_registry.NAMES, '["o"]'),
+            {"partition": ("org",)},
+        )
+    ]
+    assert page.last == cursor and page.insert is not None
+    # Postgres cannot store a name with a NUL, so its row is left out.
+    assert await page.insert(conn) == 1
+    assert conn.copied == [("o", "a")]
 
 
 async def test_a_select_takes_its_order_and_limit_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
