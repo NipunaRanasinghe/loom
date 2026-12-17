@@ -365,7 +365,7 @@ function blockOnlyClaude(root, client, view = DISK) {
  *  AGENTS.md links to, or one with a hard link is the person's layout, and
  *  emptying it, which truncates the file in place, would empty a file the
  *  layout shares, an AGENTS.md or one outside the repository. */
-function sharedByLink(root, claude, view = DISK) {
+function agentsHiddenByLink(root, claude, view = DISK) {
   const real = linksResolved(claude);
   const agents = agentsFiles(root, view);
   const hardLinked = statSync(claude).nlink > 1;
@@ -479,7 +479,7 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  "linked". The state is the block's (`blockState`), "alone" for a
  *  CLAUDE.md that holds only the block beside the repository's AGENTS.md
  *  (`blockOnlyClaude`), "linked" for such a file that setup does not clear
- *  and the AGENTS.md it keeps unread (`sharedByLink`), or "unread"
+ *  and the AGENTS.md it keeps unread (`agentsHiddenByLink`), or "unread"
  *  for a current block in an AGENTS.md that Claude Code reads on this
  *  machine only through a CLAUDE.md that imports it. Where prompts get the
  *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
@@ -496,7 +496,7 @@ export function instructionStatus(root, client, pointers = false, shared = false
     if (state === "missing") return { file, state: "none", client };
     return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
   }
-  const shadows = alone && sharedByLink(root, alone);
+  const shadows = alone && agentsHiddenByLink(root, alone);
   if (shadows) return { file, state: "linked", client, shadows };
   if (alone) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
@@ -520,7 +520,7 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
  *  (`cleared`), so Claude Code reads the repository's instructions again;
  *  where a link shares that CLAUDE.md, the step does not clear it
- *  and `shadows` names the AGENTS.md it keeps unread (`sharedByLink`).
+ *  and `shadows` names the AGENTS.md it keeps unread (`agentsHiddenByLink`).
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
@@ -533,7 +533,7 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  the file cannot be read as UTF-8 text. */
 function stageInstructions(root, client, remove, view) {
   const only = remove ? "" : blockOnlyClaude(root, client, view);
-  const shadows = only && sharedByLink(root, only, view);
+  const shadows = only && agentsHiddenByLink(root, only, view);
   const alone = shadows ? "" : only;
   const file = alone ? agentsFile(root, view) : instructionFile(root, client, view);
   const text = readWhole(file, view);
@@ -628,7 +628,7 @@ export function unreadCause({ because, spelled }) {
     : `${because} holds text`;
 }
 
-/** What to do about a block-only CLAUDE.md that setup does not clear (`sharedByLink`). */
+/** What to do about a block-only CLAUDE.md that setup does not clear (`agentsHiddenByLink`). */
 export const SHARED_BY_LINK =
   "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
 

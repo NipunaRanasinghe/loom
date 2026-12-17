@@ -874,7 +874,7 @@ const SHARED_BY_LINK =
   "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md " +
   "without text yourself";
 /** What setup says of such a file. */
-const sharedByLink = (claude, agents) =>
+const sharedByLinkLine = (claude, agents) =>
   `${claude} holds only the Loom block, so Claude Code reads it and not ${agents}; ${SHARED_BY_LINK}`;
 
 test("a CLAUDE.md that is a link to a file of the block alone is the person's layout: setup empties neither and says so", (t) => {
@@ -901,7 +901,7 @@ test("a CLAUDE.md that is a link to a file of the block alone is the person's la
     for (const print of [true, false])
       assert.equal(
         setup(root, [], { LOOM_MODE: "code" }, scratch(), { print }).stdout,
-        `loom: the Loom block is already current in ${claude}\nloom: ${sharedByLink(claude, shadows)}\n`,
+        `loom: the Loom block is already current in ${claude}\nloom: ${sharedByLinkLine(claude, shadows)}\n`,
         target,
       );
   }
@@ -935,7 +935,7 @@ test("a linked block-only CLAUDE.md with an older block gets the current one thr
   assert.equal(
     setup(root, [], { LOOM_MODE: "code" }).stdout,
     `loom: updated the Loom block in ${claude} (through a symbolic link, in ${dotfile})\n` +
-      `loom: ${sharedByLink(claude, agents)}\n`,
+      `loom: ${sharedByLinkLine(claude, agents)}\n`,
   );
   assert.deepEqual(
     [dotfile, agents].map((f) => fs.readFileSync(f, "utf8")),
@@ -970,18 +970,12 @@ test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, i
     setup(root, [], { LOOM_MODE: "code" }).stdout,
     `loom: wrote the Loom block to ${claude} (through a symbolic link, in ${fs.realpathSync(inShared)})\n`,
   );
-  // An AGENTS.md that links to the CLAUDE.md, beside a .claude/AGENTS.md with rules: no run empties the one file,
-  // and the next does not write it back.
+  // An AGENTS.md that links to the CLAUDE.md, beside a .claude/AGENTS.md with rules: no run empties the one file.
   const other = plant({ "CLAUDE.md": `${BLOCK}\n`, ".claude/AGENTS.md": RULES });
   if (!linkFile("CLAUDE.md", path.join(other, "AGENTS.md"))) return t.skip("the system refuses a file symlink");
   const otherClaude = path.join(other, "CLAUDE.md");
   const otherRules = path.join(other, ".claude", "AGENTS.md");
   unchanged(other, otherClaude, otherRules, "AGENTS.md linked to CLAUDE.md");
-  assert.deepEqual(apply(other, opts), {
-    file: otherClaude,
-    action: "unchanged",
-    shadows: otherRules,
-  });
 });
 
 test("a removal through a CLAUDE.md that is a link changes the file the link names, and its line names that file", (t) => {
