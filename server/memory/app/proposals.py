@@ -367,7 +367,9 @@ async def decide(
     names no hash: it judges a key's graded record, not a text).
     A row whose value an earlier deletion refuses stays pending (`_write_unrefused`).
     An accepted proposal that recorded a contradiction while on trial enters the
-    ordinary conflict flow now (`mark_peers_conflicted`)."""
+    ordinary conflict flow now (`mark_peers_conflicted`). A rejected row's pending link
+    and kind suggestions are dropped, and a kept row's are listed to every member
+    (`link_suggestions.drop_for_rows`, `release_held`)."""
     import server.memory.store as memory_repo
 
     _gate(decision, decider)
@@ -434,6 +436,7 @@ async def decide(
     to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
     if not to_write:
         return out
+    await _follow_suggestions(org, namespace, decision, to_write)
     if decision == "accept":
         # The accepted row is the key's first served one: a proposal may not land on a
         # key that holds a fact. A rejected proposal was never served or announced.
@@ -460,6 +463,21 @@ async def decide(
         await _surface_conflicts(org, [(row, flagged) for row, _gone, flagged in landed])
         await _retire_replaced(org, namespace, [(row, gone) for row, gone, _ in landed if gone])
     return out
+
+
+async def _follow_suggestions(
+    org: str, namespace: str, decision: Decision, written: list[dict[str, Any]]
+) -> None:
+    """A held row's link and kind suggestions follow its review: dropped with a rejected
+    row, listed to every member of the namespace once it is kept. Only the rows written,
+    never a refused one; each step fails open."""
+    from server.memory.app import link_suggestions
+
+    ids = [str(r["memory_id"]) for r in written]
+    if decision == "reject":
+        await link_suggestions.drop_for_rows(org, namespace, ids, code="row_rejected")
+    elif decision == "accept":
+        await link_suggestions.release_held(org, namespace, ids)
 
 
 async def _accept_peers(

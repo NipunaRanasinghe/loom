@@ -2812,6 +2812,26 @@ The current status of some memories, by id: which automatic retirements still st
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
 
+## `memory.suggestion_decide`
+
+Accept or reject link and kind suggestions by id.
+
+`POST /v1/memory.suggestion_decide` · MCP `loom_memory_suggestion_decide` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `ids` | `list[str]` | required | The suggestion ids `memory.suggestions` listed, each decided once. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept` writes each suggestion's kind or link; `reject` refuses it for good. |
+| `user_id` | `str` | `'-'` | The user you act as when the token is not narrowed to one: an accepted kind is set on team rows and on this user's rows; `'-'` (the default) for team rows only. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | For each id, the `content_sha256` the reviewer read; required to accept, optional to reject, and an id whose suggestion changed since is left as it is. |
+| `note` | `str` | `''` | Why, kept with each decided suggestion; "" (the default) for no note. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[SuggestionDecided]` | One answer per id, in the order sent. |
+
 ## `memory.suggestions`
 
 Pending link and kind suggestions in the caller's read scope, newest first.

@@ -423,6 +423,10 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await operator_edges.edge_rows_out(
         ORG, NS, ["k1", "k2"], relations=("supports", "refutes", "tests", "validates"), ch=ch
     )
+    # The live edges among exact triples, which an accepted link suggestion reads first.
+    await operator_edges.live_between(
+        ORG, NS, [("k1", "k2", "depends_on"), ("k3", "k2", "refutes")], ch=ch
+    )
     # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
     await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)

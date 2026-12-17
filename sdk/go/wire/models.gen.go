@@ -14951,6 +14951,26 @@ type MemoryStatusesOutput struct {
 	Rows        *[]MemoryStatus    `json:"rows,omitempty"`
 }
 
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput struct {
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Ids            []string           `json:"ids"`
+	Decision       string             `json:"decision"`
+	UserID         *string            `json:"user_id,omitempty"`
+	ApprovedSHA256 *map[string]string `json:"approved_sha256,omitempty"`
+	Note           *string            `json:"note,omitempty"`
+}
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput struct {
+	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool               `json:"mirrored,omitempty"`
+	Degraded    *[]string           `json:"degraded,omitempty"`
+	Results     []SuggestionDecided `json:"results"`
+}
+
 // MemorySuggestionsInput is the request to memory.suggestions.
 type MemorySuggestionsInput struct {
 	Org        string           `json:"org"`
@@ -21129,6 +21149,23 @@ type Suggestion struct {
 	NeedsKind       *[]string        `json:"needs_kind,omitempty"`
 	SuggestedAt     string           `json:"suggested_at"`
 	ExpiresAt       string           `json:"expires_at"`
+}
+
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided struct {
+	ID           string                   `json:"id"`
+	Decided      bool                     `json:"decided"`
+	State        *string                  `json:"state,omitempty"`
+	Code         *string                  `json:"code,omitempty"`
+	Edge         Optional[SuggestionEdge] `json:"edge,omitempty"`
+	RecordedKind *string                  `json:"recorded_kind,omitempty"`
+}
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge struct {
+	FromKey  string `json:"from_key"`
+	ToKey    string `json:"to_key"`
+	Relation string `json:"relation"`
 }
 
 // SuiteCase is a model used by Loom operations.

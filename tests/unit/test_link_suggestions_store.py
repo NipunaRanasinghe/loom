@@ -212,7 +212,7 @@ async def test_every_select_is_final_and_limited() -> None:
     read = {
         name
         for name, fn in inspect.getmembers(store, inspect.iscoroutinefunction)
-        if fn.__module__ == store.__name__ and not name.startswith(("put_", "_"))
+        if fn.__module__ == store.__name__ and not name.startswith(("put_", "purge_", "_"))
     }
     assert read == {name for name, _ in _reads()}, "a new read needs a case here"
     for name, call in _reads():
@@ -221,6 +221,27 @@ async def test_every_select_is_final_and_limited() -> None:
         [statement] = ch.statements()
         assert " FINAL" in statement.sql, name
         assert "LIMIT " in statement.sql, name
+
+
+async def test_redacted_text_purge_counts_every_version_then_deletes_them() -> None:
+    """The count reads without FINAL, so it sees the older versions that still hold a
+    reason or quote under the blank current one; the delete waits for every replica, and
+    a count of none submits nothing."""
+    ch = RecordingCH().on("count() AS n FROM loom.memory_suggestions", [{"n": 3}], times=1)
+    assert await store.purge_redacted_text("o", "team", "auth/login", "a" * 64, ch=ch) == 3
+    count, delete = ch.statements()
+    assert "FINAL" not in count.sql
+    assert delete.sql.startswith("ALTER TABLE loom.memory_suggestions DELETE")
+    assert delete.sql.endswith("SETTINGS mutations_sync = 2")
+    for statement in (count, delete):
+        assert "(reason != '' OR quote != '')" in statement.sql
+        assert "memory_sha256 = {sha:String}" in statement.sql
+        assert "target_sha256 = {sha:String}" in statement.sql
+        assert statement.params == {"org": "o", "ns": "team", "key": "auth/login", "sha": "a" * 64}
+    again = RecordingCH().on("count() AS n FROM loom.memory_suggestions", [{"n": 0}])
+    assert await store.purge_redacted_text("o", "team", "auth/login", "a" * 64, ch=again) == 0
+    [only] = again.statements()
+    assert only.kind == "query_one"
 
 
 async def test_suggestion_erasure_binds_the_decoded_fingerprint() -> None:

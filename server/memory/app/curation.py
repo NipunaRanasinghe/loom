@@ -845,9 +845,10 @@ async def redact_version(
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
-    rows, and the caches and precedents quoting them. With `gated` False (`loom reconcile`
-    running a recorded redaction again) no lock refuses it: the redaction was allowed
-    when it was made. The live head is refused either way."""
+    rows, the link and kind suggestions bound to its text, and the caches and precedents
+    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again)
+    no lock refuses it: the redaction was allowed when it was made. The live head is
+    refused either way."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -940,6 +941,12 @@ async def redact_version(
 
     await redact_candidates(org, target, head_now, copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
+    # A link or kind suggestion bound to the redacted text quotes or paraphrases it.
+    from server.memory.app import link_suggestions
+
+    await link_suggestions.scrub_redacted(
+        org, target.namespace, target.memory_key, target.content_sha256
+    )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not

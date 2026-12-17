@@ -199,6 +199,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             # an SDK or a coding plugin lists and counts the link and kind suggestions
             "memory.suggestions",
+            # a coding plugin accepts or rejects the suggestions its person reviewed
+            "memory.suggestion_decide",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",

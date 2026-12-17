@@ -3524,6 +3524,12 @@ type MemoryStatusesInput = wire.MemoryStatusesInput
 // MemoryStatusesOutput is the response from memory.statuses.
 type MemoryStatusesOutput = wire.MemoryStatusesOutput
 
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput = wire.MemorySuggestionDecideInput
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput = wire.MemorySuggestionDecideOutput
+
 // MemorySuggestionsInput is the request to memory.suggestions.
 type MemorySuggestionsInput = wire.MemorySuggestionsInput
 
@@ -5149,6 +5155,12 @@ type SuccessorRef = wire.SuccessorRef
 
 // Suggestion is a model used by Loom operations.
 type Suggestion = wire.Suggestion
+
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided = wire.SuggestionDecided
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge = wire.SuggestionEdge
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -10979,6 +10991,17 @@ func (s MemoryService) Statuses(ctx context.Context, in MemoryStatusesInput) (*M
 	return callOperation[MemoryStatusesOutput](s.client, ctx, "memory.statuses", in)
 }
 
+// SuggestionDecide calls memory.suggestion_decide.
+func (s MemoryService) SuggestionDecide(ctx context.Context, in MemorySuggestionDecideInput) (*MemorySuggestionDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySuggestionDecideOutput](s.client, ctx, "memory.suggestion_decide", in)
+}
+
 // Suggestions calls memory.suggestions.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Suggestions(ctx context.Context, opts ...Option[MemorySuggestionsInput]) (*MemorySuggestionsOutput, error) {
@@ -13825,6 +13848,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
+	"memory.suggestion_decide":               {idempotent: true, readOnly: false},
 	"memory.suggestions":                     {idempotent: true, readOnly: true},
 	"memory.sweep_expired":                   {idempotent: true, readOnly: false},
 	"memory.timeline":                        {idempotent: true, readOnly: true},

@@ -63,6 +63,10 @@ LIST_SCAN: Final = 500
 EXCERPT_CHARS: Final = 160
 # Hex characters of the fingerprint every op names a suggestion by.
 WIRE_ID_HEX: Final = 16
+# Characters of the note a person gives with a decision.
+NOTE_CHARS: Final = 300
+# Suggestions one decision takes.
+DECIDE_IDS: Final = 50
 
 # The fields a reviewer reads, which an accept or a reject binds through content_sha256.
 _REVIEWED: Final = (

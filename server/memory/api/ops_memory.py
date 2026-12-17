@@ -93,7 +93,7 @@ from server.memory.api.ops_search import (
     memory_search_trace,
     memory_search_trace_log,
 )
-from server.memory.api.ops_suggestions import memory_suggestions
+from server.memory.api.ops_suggestions import memory_suggestion_decide, memory_suggestions
 from server.memory.api.ops_temporal import (
     memory_backlinks,
     memory_changes,
@@ -180,6 +180,7 @@ OPERATIONS: list[Operation] = [
     memory_proposals,
     memory_proposal_decide,
     memory_suggestions,
+    memory_suggestion_decide,
     memory_consolidate,
     memory_consolidate_apply,
     consolidations_list,

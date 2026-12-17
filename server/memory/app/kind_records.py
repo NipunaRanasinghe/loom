@@ -22,8 +22,13 @@ live edge again, as a new assessment, only when either changed. A planned experi
 supports or refutes nothing.
 
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
-row at a key that the caller may change: a team row or one of the caller's own user. The
-row stays served with its status; only the set-aside family of its tags changes.
+row at a key that the caller may change (`may_write`): a team row or one of the caller's
+own user. The row stays served with its status; only the set-aside family of its tags
+changes.
+
+An accepted kind suggestion retypes its row in one write for every row (`adopt_kinds`):
+the kind, and an experiment's status tag. It writes no record and states no status, so a
+hypothesis reads what its evidence decides.
 
 A reserved tag (`record_kinds.RESERVED`) is written only once every live replica runs
 `KINDS_MIGRATION`: an older build replaces a row's whole tag list on its next write, so it
@@ -35,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
@@ -116,7 +122,7 @@ from server.memory.store import (
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.reads import kind_heads
+from server.memory.store.reads import heads_by_ids, kind_heads
 
 log = logging.getLogger(__name__)
 
@@ -562,7 +568,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         if note:
             await _check_note(org, namespace, note)
     scope = request_scope()
-    own_user = (scope.user_id or SENTINEL) if scope.narrowed else input.user_id
+    own_user = _acting_user(scope, input.user_id)
     caller = (input.agent, own_user, input.session_id)
     with sequential_reads():
         heads = await kind_heads(org, namespace, [key], scope=scope, first=caller)
@@ -576,7 +582,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             reason="not_a_kind",
         )
     # On the row, not on the caller's role: an admin cannot set aside another person's row.
-    permitted = [h for h in kinds if h.user_id in (SENTINEL, own_user)]
+    permitted = [h for h in kinds if may_write(h.user_id, scope=scope, declared_user=input.user_id)]
     if not permitted:
         raise AuthInsufficientError(
             f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
@@ -649,6 +655,118 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         ],
         kind_state=KindState.of(state),
     )
+
+
+def _acting_user(scope: ReadFilters, declared_user: str) -> str:
+    """The user a call acts as: the token's when it is narrowed to one, else the one the
+    call declares."""
+    return (scope.user_id or SENTINEL) if scope.narrowed else declared_user
+
+
+def may_write(head_user_id: str, *, scope: ReadFilters, declared_user: str) -> bool:
+    """Whether the caller may set the kind state of a row of `head_user_id`: a team row, or
+    one of the user the call acts as (`_acting_user`). On the row, not on the caller's
+    role: an admin cannot change another person's row."""
+    return head_user_id in (SENTINEL, _acting_user(scope, declared_user))
+
+
+@dataclass(frozen=True, slots=True)
+class Adopted:
+    """A kind an accept set on a row, or found there."""
+
+    kind: str
+    status: str
+    # False when the row already held the kind: a retry, or another acceptor.
+    changed: bool
+
+
+def _adoptable(kind: str, status: str) -> bool:
+    """Whether a row may take `kind` with `status`: an experiment's status is written as
+    its tag, so it names one of the kind's; another kind's is written nowhere and may be
+    empty."""
+    spec = KINDS.get(kind)
+    return spec is not None and (status in spec.statuses or (not status and kind != "experiment"))
+
+
+def _adopted_tags(row: MemoryRow, kind: str, status: str) -> list[str]:
+    """The row's tags once it takes `kind`: an experiment's status tag replaces its status
+    family; every other tag is kept."""
+    if kind != "experiment":
+        return list(row.tags)
+    kept = [t for t in row.tags if not t.startswith(STATUS_FAMILY)]
+    return [*kept, f"{STATUS}{status}"]
+
+
+async def adopt_kinds(
+    org: str, namespace: str, items: Sequence[tuple[MemoryRow, str, str]], *, actor: str
+) -> dict[str, Adopted | None]:
+    """Set each `(row, kind, status)`'s kind on its row in one write, as `actor`: by memory
+    id, what the row holds now, or None when it took another kind or other text since the
+    caller read it. A row named twice takes its first kind. The write carries every other
+    column and tag of the head, its `source_class` included: the claim is unchanged. It
+    writes no record and states no status: a hypothesis reads what its evidence decides,
+    and an experiment's retype is heard by the liveness hook, which sets the status of the
+    hypotheses its edges reach. Refused while the kinds gate is closed (503)."""
+    if bad := [(kind, status) for _, kind, status in items if not _adoptable(kind, status)]:
+        raise ValidationError(f"no such kind and status: {bad}", reason="field_invalid")
+    out: dict[str, Adopted | None] = {}
+    want: dict[str, tuple[MemoryRow, str, str]] = {}
+    for row, kind, status in items:
+        mid = str(row.memory_id)
+        if mid in out or mid in want:
+            continue
+        if row.memory_type == kind:
+            out[mid] = Adopted(kind, status, changed=False)
+        elif row.memory_type in KIND_TYPES:
+            out[mid] = None
+        else:
+            want[mid] = (row, kind, status)
+    if not want:
+        return out
+    await require_kinds_open()
+    with own_write_reads():
+        for kind in sorted({kind for _, kind, _ in want.values()}):
+            await ensure_kind_schema(org, namespace, KINDS[kind])
+    written: set[str] = set()
+
+    def update(head: MemoryRow) -> dict[str, Any]:
+        _, kind, status = want[str(head.memory_id)]
+        return {"memory_type": kind, "tags": _adopted_tags(head, kind, status), "actor": actor}
+
+    def skip(head: MemoryRow) -> bool:
+        return (
+            head.memory_type in KIND_TYPES
+            or head.content_sha256 != want[str(head.memory_id)][0].content_sha256
+        )
+
+    for tried in range(1, CONTENDED_TRIES + 1):
+        written.clear()
+        try:
+            await write_versions_by_ids(
+                org,
+                list(want),
+                update,
+                namespace=namespace,
+                skip=skip,
+                exact=True,
+                strong=True,
+                carry=("tags", "memory_type"),
+                on_written=lambda rows: written.update(str(r["memory_id"]) for r in rows),
+            )
+            break
+        except AdmissionContendedError:
+            # A head moved since the write read it; nothing was written.
+            if tried == CONTENDED_TRIES:
+                raise
+    out |= {mid: Adopted(*want[mid][1:], changed=True) for mid in written}
+    if rest := [mid for mid in want if mid not in written]:
+        # Left by the write: another acceptor's kind is no change, anything else is None.
+        heads = await heads_by_ids(org, namespace, rest, strong=True)
+        for mid in rest:
+            head, (_, kind, status) = heads.get(mid), want[mid]
+            same = head is not None and head.memory_type == kind
+            out[mid] = Adopted(kind, status, changed=False) if same else None
+    return out
 
 
 async def _check_note(org: str, namespace: str, note: str) -> None:

@@ -49,6 +49,7 @@ from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
+from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -203,6 +204,10 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # writes W's plain fact at V's first key, which would answer 422 not_a_kind; the second
     # key is V's alone, so W gets 404.
     MemorySetAsideInput: {"reason": "priority", "memory_key": f"canary/{V}/1"},
+    # An id is 16 hex characters of a suggestion's fingerprint. The seed holds no
+    # suggestion, so W's reject answers not_found; one naming another user's row is
+    # test_cross_principal_leakage.py's.
+    MemorySuggestionDecideInput: {"ids": ["0" * 16], "decision": "reject"},
 }
 
 
@@ -501,7 +506,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
+    given = _MODEL_FIELDS.get(model, {})
     for name, f in fields.items():
+        if name in given:
+            continue  # the model's own value, set below
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
         if name == "run_id" and "request_id" in fields:
@@ -533,7 +541,7 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                 out[name] = typing.get_args(ann)[0]
             else:
                 return None
-    for name, value in _MODEL_FIELDS.get(model, {}).items():
+    for name, value in given.items():
         if value is None:
             out.pop(name, None)
         else:

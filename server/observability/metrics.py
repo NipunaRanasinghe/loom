@@ -68,6 +68,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _instruction_plans: Any = None
+_suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
 _anchoring_ms: Any = None
 _anchoring_rows: Any = None
@@ -273,6 +274,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
+    global _suggestion_events
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -357,6 +359,17 @@ def _init_memory_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+
+    # What becomes of link and kind suggestions, one counter an event, by type and
+    # relation: a low accepted share against rejected means the pass suggests noise.
+    _suggestion_events = {
+        event: meter.create_counter(
+            name=f"loom.memory.suggestions.{event}",
+            description=f"Link and kind suggestions {event}, by type and relation",
+            unit="1",
+        )
+        for event in ("accepted", "rejected", "expired", "dropped")
+    }
 
 
 def _init_anchor_instruments(meter: Any) -> None:
@@ -1266,6 +1279,20 @@ def record_instruction_plan(*, outcome: str) -> None:
         return
     try:
         _instruction_plans.add(1, attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_link_suggestions(event: str, *, type: str, relation: str = "", n: int = 1) -> None:
+    """Count `n` suggestions of `type` (`kind` or `link`) and `relation` ("" for a kind)
+    by what became of them: "accepted", "rejected", "expired" (asked after their expiry)
+    or "dropped" (their row was rejected in review, changed or redacted)."""
+    counter = _suggestion_events.get(event)
+    if counter is None:
+        return
+    try:
+        counter.add(n, attributes={"type": type, "relation": relation})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

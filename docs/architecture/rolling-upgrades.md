@@ -8291,6 +8291,28 @@ those tables in ClickHouse as before.
      `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
      does not check this rule.
 
+425. **`memory.suggestion_decide` is served by N only** (no migration): N-1 answers it
+     as an unknown operation, 404 on `/v1/memory.suggestion_decide` and through
+     `loom_op`, which a client reads as a server that predates the op. An accepted link
+     is an ordinary `loom.operator_edges` row, written as `memory.link` writes one, and
+     an accepted kind an ordinary version of its row (its `memory_type` and an
+     experiment's status tag), so N-1 serves both as it serves any edge or row. The
+     suggestion versions and rejection rows it writes use the columns of rule 347, which
+     N-1 reads. A kind is accepted only while the kinds gate of rule 346 is open; while
+     it is closed the kind answers `write_failed` and stays pending, and an evidence link
+     is written with the hypothesis's status left to the next write that reads the gate.
+     N's `memory.proposal_decide` drops the pending suggestions of a held row it rejects
+     and clears `held` on those of one it keeps, and N's `memory.redact` drops the
+     pending suggestions bound to the redacted version and deletes every stored version
+     of them that holds a reason or a quote. N-1 does neither: a suggestion of a row
+     N-1 rejected is still hidden by the list's live-end test, since its end is no
+     longer served, one of a row N-1 kept stays held until the next N decision on its
+     row or until it expires, and a redaction N-1 makes leaves the suggestions' text
+     until it expires or a redaction of the version on N runs the scrub again. A
+     rollback leaves the edges and kinds a person accepted, as ordinary data.
+     `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

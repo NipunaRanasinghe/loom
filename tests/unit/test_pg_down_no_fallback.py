@@ -339,6 +339,8 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            # Its ids name suggestions, which the test's ClickHouse does not hold.
+            "memory.suggestion_decide",
             "memory.sweep_expired",
         ),
         _NO_ROW_FOUND,

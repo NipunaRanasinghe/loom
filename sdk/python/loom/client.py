@@ -3364,6 +3364,15 @@ class MemoryOps:
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
         )
 
+    async def suggestion_decide(
+        self, body: _ops.MemorySuggestionDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionDecideOutput:
+        """`memory.suggestion_decide`."""
+        return cast(
+            "_ops.MemorySuggestionDecideOutput",
+            await self._agent.call("memory.suggestion_decide", body, **options),
+        )
+
     async def suggestions(
         self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
     ) -> _ops.MemorySuggestionsOutput:

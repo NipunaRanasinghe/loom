@@ -306,3 +306,224 @@ async def test_the_shared_copy_stays_while_the_live_head_holds_the_text(
     value, keys = await _promote_then_redact(control_plane_url, mint_test_token, reverted=True)
     assert json.loads(value) == _SECRET
     assert "k" in keys
+
+
+async def _suggestions_left(org: str, ns: str, ids: list[str]) -> int:
+    """The stored versions of the suggestions `ids` that still hold a reason or a quote,
+    each version counted: no FINAL."""
+    from server.core.ch import get_client
+
+    row = await get_client().query_one(
+        "SELECT count() AS n FROM loom.memory_suggestions "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND id IN {ids:Array(String)} "
+        "AND (reason != '' OR quote != '')",
+        params={"org": org, "ns": ns, "ids": ids},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def _newest(org: str, ns: str, row: dict[str, Any]) -> dict[str, Any]:
+    from server.memory.store import link_suggestions as store
+
+    (got,) = [
+        r
+        for r in await store.by_ids(org, ns, [row["id"]])
+        if r["fingerprint"].decode() == row["fingerprint"]
+    ]
+    return got
+
+
+async def _two_versions_and_a_target(a: Any, ns: str) -> tuple[Any, Any, Any, Any]:
+    """`k` written twice and `t` once: the first version's answer, `k`'s first and second
+    versions as read, and `t` as read."""
+    from tests.integration._suggestions import read_back
+
+    first = await a.memory.set("k", _SECRET, memory_type="semantic")
+    old = (await read_back(ORG, ns, ["k"]))["k"]
+    await a.memory.set("k", {"note": "the code was rotated"}, memory_type="semantic")
+    await a.memory.set("t", {"note": "the vault opens at nine"}, memory_type="semantic")
+
+    async def written() -> Any:
+        rows = await read_back(ORG, ns, ["k", "t"])
+        both = len(rows) == 2 and rows["k"].content_sha256 != old.content_sha256
+        return rows if both and len(await a.memory.history("k")) >= 2 else None
+
+    rows = await eventually(written, description="both keys written")
+    return first, old, rows["k"], rows["t"]
+
+
+@pytest.mark.asyncio
+async def test_redact_scrubs_pending_suggestions(control_plane_url, mint_test_token) -> None:
+    """A redaction drops the pending suggestions bound to the redacted text at either end,
+    with their reason and quote blanked, and leaves the ones bound to the current text."""
+    from loom import Agent
+
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.store import link_suggestions as store
+    from tests.integration._suggestions import pending
+
+    ns = f"redact-suggest-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        first, old, new, other = await _two_versions_and_a_target(a, ns)
+        at = naive_utc_now_ms()
+        quoting = [
+            pending(old, other, at=at) | {"quote": "the vault code is 4417"},
+            pending(other, old, at=at, relation="derived_from"),
+            pending(old, at=at, kind="requirement"),
+        ]
+        # Another pair than the first's: a suggestion is one per pair.
+        current = pending(new, other, at=at, relation="derived_from")
+        await store.put_suggestions([*quoting, current])
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True
+    for s in quoting:
+        got = await _newest(ORG, ns, s)
+        assert (got["state"], got["decision_code"]) == ("dropped", "redacted"), s["id"]
+    assert await _suggestions_left(ORG, ns, [s["id"] for s in quoting]) == 0
+    kept = await _newest(ORG, ns, current)
+    assert kept["state"] == "pending" and kept["reason"] == current["reason"]
+
+
+@pytest.mark.asyncio
+async def test_scrub_failure_fails_the_redaction(
+    control_plane_url, mint_test_token, monkeypatch
+) -> None:
+    """A redaction whose suggestion purge fails raises: the text it should have removed
+    may still be stored, so the redaction is not done."""
+    from loom import Agent
+
+    import server.memory.store as memory_repo
+    from server.memory.app.curation import redact_version
+    from server.memory.store import link_suggestions as store
+
+    ns = f"redact-suggest-fail-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        first, *_ = await _two_versions_and_a_target(a, ns)
+
+    async def unreachable(*_a: Any, **_k: Any) -> int:
+        raise ConnectionError("ClickHouse is unreachable")
+
+    monkeypatch.setattr(store, "purge_redacted_text", unreachable)
+    target = await memory_repo.find_history_target(ORG, first["memory_id"], first["version"])
+    assert target is not None
+    with pytest.raises(ConnectionError):
+        await redact_version(
+            ORG,
+            target,
+            first["version"],
+            memory_id=first["memory_id"],
+            reason="pii",
+            redacted_by="t",
+            gated=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_redact_deletes_every_version_holding_text() -> None:
+    """The suggestion scrub a redaction runs removes every stored version that holds the
+    text: a pending suggestion's earlier version a refresh replaced, an accepted
+    suggestion's pending version, and the versions of a suggestion first seen in an older
+    partition. FINAL then serves each one's blank newest version."""
+    from datetime import timedelta
+
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.app import link_suggestions
+    from server.memory.store import link_suggestions as store
+    from server.memory.store.rows import MemoryRow
+    from tests.integration._suggestions import pending
+
+    ns = f"redact-suggest-versions-{uuid.uuid4().hex[:6]}"
+    now = naive_utc_now_ms()
+
+    def row(key: str, sha: str) -> MemoryRow:
+        return MemoryRow(
+            memory_id=str(uuid.uuid4()),
+            org=ORG,
+            namespace=ns,
+            agent="t",
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value="text",
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=now,
+            expires_at=None,
+            content_sha256=sha,
+        )
+
+    redacted, target = row("k", "a" * 64), row("t", "b" * 64)
+    refreshed = pending(redacted, target, at=now - timedelta(minutes=2))
+    accepted = pending(target, redacted, at=now - timedelta(minutes=2), relation="derived_from")
+    older = pending(redacted, at=now - timedelta(minutes=2), kind="requirement") | {
+        # An older month's partition, which a merge never joins with this month's.
+        "first_seen_at": now - timedelta(days=40),
+    }
+    await store.put_suggestions([refreshed, accepted, older])
+    await store.put_suggestions(
+        [
+            store.suggestion_version(refreshed, state="pending", now=now, reason="reworded"),
+            store.suggestion_version(accepted, state="accepted", now=now),
+            store.suggestion_version(older, state="pending", now=now, reason="again"),
+        ]
+    )
+    ids = [refreshed["id"], accepted["id"], older["id"]]
+    assert await _suggestions_left(ORG, ns, ids) == 5
+    dropped = await link_suggestions.scrub_redacted(ORG, ns, "k", "a" * 64)
+    assert dropped == 2
+    assert await _suggestions_left(ORG, ns, ids) == 0
+    states = {s["id"]: (await _newest(ORG, ns, s))["state"] for s in (refreshed, accepted, older)}
+    assert states == {
+        refreshed["id"]: "dropped",
+        accepted["id"]: "accepted",
+        older["id"]: "dropped",
+    }
+
+
+@pytest.mark.asyncio
+async def test_redact_retry_purges_without_a_pending_row() -> None:
+    """A retried redaction finds no pending suggestion, since the first run dropped them,
+    and still deletes an older version that holds the text."""
+    from datetime import timedelta
+
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.app import link_suggestions
+    from server.memory.store import link_suggestions as store
+    from server.memory.store.rows import MemoryRow
+    from tests.integration._suggestions import pending
+
+    ns = f"redact-suggest-retry-{uuid.uuid4().hex[:6]}"
+    now = naive_utc_now_ms()
+    redacted = MemoryRow(
+        memory_id=str(uuid.uuid4()),
+        org=ORG,
+        namespace=ns,
+        agent="t",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value="text",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=now,
+        expires_at=None,
+        content_sha256="c" * 64,
+    )
+    s = pending(redacted, at=now - timedelta(minutes=1), kind="requirement")
+    await store.put_suggestions([s])
+    await store.put_suggestions(
+        [store.suggestion_version(s, state="dropped", now=now, decision_code="redacted")]
+    )
+    assert await _suggestions_left(ORG, ns, [s["id"]]) == 1
+    assert await link_suggestions.scrub_redacted(ORG, ns, "k", "c" * 64) == 0
+    assert await _suggestions_left(ORG, ns, [s["id"]]) == 0

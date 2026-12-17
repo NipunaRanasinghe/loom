@@ -1291,6 +1291,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemorySuggestionsOutput>, crate::CallFailure> {
         self.call("memory.suggestions", &request, options).await
     }
+    /// Call `memory.suggestion_decide`.
+    pub async fn memory_suggestion_decide(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+    ) -> Result<crate::MemorySuggestionDecideOutput, crate::Error> {
+        self.memory_suggestion_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggestion_decide` with per-request options and metadata.
+    pub async fn memory_suggestion_decide_with_options(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
+        self.call("memory.suggestion_decide", &request, options)
+            .await
+    }
     /// Call `memory.consolidate`.
     pub async fn memory_consolidate(
         &self,

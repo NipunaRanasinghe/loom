@@ -52,6 +52,11 @@ the text of a version, and what this module scrubs:
     (`kind_record_scrubs`). The live head's record stays. A record of another schema
     that a caller wrote with `memory.record.write`, and one `memory.set_from_messages`
     projected from a transcript, are no version's copy.
+  loom.memory_suggestions, a link or kind suggestion bound to the redacted text at either
+    end: its `reason` and `quote` copy or paraphrase that text. A pending one gets a
+    `dropped` version with both blanked, and every older version that still holds
+    either, a decided suggestion's earlier pending ones included, is deleted
+    (`link_suggestions.scrub_redacted`).
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace
@@ -73,6 +78,11 @@ Out of scope, with the reason:
   The entity graph tables: another plane, with its own erasure steps.
   The answer cache and the ask precedents quoting the key are deleted by the
   memory.redact handler.
+  loom.memory_suggestion_rejections and loom.memory_suggestion_jobs: fingerprints, ids and
+    identities, no text.
+  A suggestion's `reason` that paraphrases a row of its prompt that is neither of its
+    ends: no key finds it; it ages out with the suggestion (44 days at most) and goes
+    with an erasure.
   Stored idempotency answers (24 hours) may quote the text in a peer's excerpt:
     a replay of the same request with the same key, by its own caller; an
     erasure removes them.

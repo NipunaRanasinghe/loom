@@ -4289,6 +4289,41 @@ def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_
         assert listed(tokens["whole"], theirs.memory_key, count_only)["total"] == 1
 
 
+def test_decide_on_unreadable_row_is_not_found(control_plane_url, mint_test_token) -> None:
+    """`memory.suggestion_decide` as B, whose token reads user u-2 alone, on the link from
+    B's row to A's row of user u-1, by the id B computes from the two keys: an accept with
+    no hash answers `not_found`, as for an id that names nothing, and so it does again
+    once the link is rejected, never `changed` or `not_pending`, which would tell B the
+    pair is suggested. Positive control: the token that reads the whole namespace rejects
+    it, and then reads `not_pending`."""
+    from server.memory.domain import link_suggestions as domain
+
+    org, ns, tokens, rows, stored = _suggested_across_users(control_plane_url, mint_test_token)
+    (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
+    (own,) = [r for r in rows.values() if r.user_id == "u-2"]
+    fp = domain.fingerprint_link(org, ns, own.memory_key, "depends_on", theirs.memory_key)
+    sid = domain.wire_id(fp)
+    assert sid == stored[0]["id"]
+
+    def decided(token: str, decision: str) -> dict[str, Any]:
+        payload = {"org": org, "namespace": ns, "ids": [sid], "decision": decision}
+        r = _post(control_plane_url, token, "memory.suggestion_decide", payload)
+        assert r.status_code == 200, r.text[:300]
+        (answer,) = r.json()["results"]
+        for leaked in (theirs.memory_key, theirs.value, fp):
+            assert leaked not in r.text
+        return answer
+
+    def code(answer: dict[str, Any]) -> tuple[bool, str, str]:
+        return answer["decided"], answer["state"], answer["code"]
+
+    assert code(decided(tokens["u-2"], "accept")) == (False, "", "not_found")
+    assert code(decided(tokens["u-2"], "reject")) == (False, "", "not_found")
+    assert decided(tokens["whole"], "reject")["state"] == "rejected"
+    assert code(decided(tokens["u-2"], "accept")) == (False, "", "not_found")
+    assert code(decided(tokens["whole"], "accept")) == (False, "rejected", "not_pending")
+
+
 def test_positive_control_tenant_a_reads_its_cited_document(
     control_plane_url, seed, tokens
 ) -> None:

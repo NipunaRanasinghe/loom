@@ -8204,6 +8204,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
+    # A fixed number of statements for up to 50 ids: the suggestions and their ends by id,
+    # the live edges, one kind write, two edge inserts and one status recompute (about 10
+    # sequential statements), then the rejections and the decided versions.
+    "memory.suggestion_decide": 3000,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
     "memory.touch": 40,

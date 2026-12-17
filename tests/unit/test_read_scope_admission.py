@@ -323,6 +323,8 @@ _ACTS_AS_A_USER = [
     # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
     "memory.set_aside",
     "memory.set_from_messages",
+    # A decision sets a kind on the caller's own rows: unresolved, it would act as user '-'.
+    "memory.suggestion_decide",
     "memory.touch",
     "memory.unlock",
     "memory.unpin",

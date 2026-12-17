@@ -817,6 +817,9 @@ row's `source_role` tags, so the row reads as decided. Every decision supplies
 read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
+A rejected proposal's pending link and kind suggestions are dropped with it, and a kept
+one's are listed to every member of the namespace. Either step failing leaves the decision
+as made and names the step in `degraded`.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A
