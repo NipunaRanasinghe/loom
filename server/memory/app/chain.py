@@ -348,8 +348,9 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
         ),
         pinned=head is not None and head.pinned,
     )
-    # A run reaching the oldest version of a list cut short names no writer: an older
-    # version may start it.
+    # The run compares hashes only: the chain reads no stored value, so a rewrite that
+    # changes only whitespace names its rewriter. A run reaching the oldest version of a
+    # list cut short names no writer: an older version may start it.
     cut = h.identity in facts.cut
     run = content_run(versions, SameClaims(), dependent=False, cut=cut)
     written = run[-1] if run else None
