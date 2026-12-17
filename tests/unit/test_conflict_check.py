@@ -228,6 +228,12 @@ _NEGATED = [
     ("The importer skips failed uploads", "The importer doesnt skip failed uploads"),
     ("The build starts on push", "The build wont start on push"),
     ("Uploads are resumable in Safari", "Uploads are resumable (not in Safari)"),
+    # a negation left only in an aside: the main clauses say the opposite
+    (
+        "The ingest worker does not support resumable uploads",
+        "The ingest worker supports resumable uploads (updated from does not support them)",
+    ),
+    ("Uploads are resumable (not in Safari)", "Uploads are not resumable"),
 ]
 
 

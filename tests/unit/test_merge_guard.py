@@ -76,6 +76,7 @@ def test_counts_name_the_kinds_lost_and_never_the_values() -> None:
         "The bot merges it nowhere.",
         "The bot wont merge it.",
         "The bot cant merge it.",
+        "The bot mustnt merge it.",
     ],
 )
 def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
@@ -90,6 +91,9 @@ def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
         "It is noted.",
         "The importer not only retries uploads but also resumes them.",
         "The guard checks not just dates.",
+        "The importer doesn't just retry uploads; it resumes them.",
+        "The hook passes --no-verify to git.",
+        "The handler is a no-op.",
     ],
 )
 def test_words_that_only_look_negative_are_no_negation(plain: str) -> None:
