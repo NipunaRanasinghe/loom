@@ -166,7 +166,7 @@ async def test_a_refresh_that_started_before_an_invalidation_leaves_the_cache_di
 
     async def _add_while_reading() -> None:
         await reading.wait()
-        bl.invalidate_cache()
+        bl.invalidate_cache("o")
 
     await asyncio.gather(bl._refresh_cache(), _add_while_reading())
     assert [p.pattern_id for p in bl._entry("o").patterns] == ["p1"]

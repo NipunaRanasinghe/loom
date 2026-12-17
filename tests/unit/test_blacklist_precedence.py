@@ -597,6 +597,60 @@ async def test_checks_of_one_moved_org_share_one_reload(
     assert two_orgs.sent() == ([], [["o"]])
 
 
+async def test_checks_past_the_interval_share_one_generation_read(
+    store: MemoryStore, postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a process without a fresh listener, checks that arrive while the pool read of the
+    generations is in flight wait for it instead of sending their own."""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(bl.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(bl.settings, "blacklist_version_check_interval_seconds", 2.0)
+    assert await _check() is None
+    postgres.sent()
+    kinds = pg_generations.kind_rows
+
+    async def slow(*args: Any) -> Any:
+        await asyncio.sleep(0)  # in flight while the other checks arrive
+        return await kinds(*args)
+
+    monkeypatch.setattr(pg_generations, "kind_rows", slow)
+    clock["t"] += 2.0
+    await asyncio.gather(*(_check() for _ in range(10)))
+    assert postgres.sent() == ([None], [])
+
+
+async def test_the_reads_checks_share_run_outside_the_first_check_s_blocks(
+    store: MemoryStore, postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole load, an org reload and the pool read of the generations answer every check
+    that joins them, so none runs in the `stops_when_cut()` block of the check that started
+    it."""
+    from server.core import ch
+
+    cut: list[bool] = []
+    rows, kinds = bl._repo.active_patterns, pg_generations.kind_rows
+
+    async def _rows(**kwargs: Any) -> Any:
+        cut.append(ch._stops_when_cut_var.get())
+        return await rows(**kwargs)
+
+    async def _kinds(*args: Any) -> Any:
+        cut.append(ch._stops_when_cut_var.get())
+        return await kinds(*args)
+
+    monkeypatch.setattr(bl._repo, "active_patterns", _rows)
+    monkeypatch.setattr(pg_generations, "kind_rows", _kinds)
+    _listening()
+    with ch.stops_when_cut():
+        await _check()  # a whole load: the generations, then the rows
+        _listening(o=1)
+        await _check()  # a reload of 'o'
+        grant_cache.clear()
+        await _check()  # no listener: the pool read
+    assert postgres.sent() == ([None, None], [None, ["o"]])
+    assert cut == [False] * 4
+
+
 @pytest.mark.parametrize("listener", ["fresh", "none"])
 async def test_under_postgres_the_ttl_bounds_a_change_whose_generation_did_not_move(
     store: MemoryStore, postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, listener: str

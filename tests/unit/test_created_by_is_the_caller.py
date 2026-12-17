@@ -53,7 +53,7 @@ async def test_blacklist_add_stamps_the_caller(
 
     monkeypatch.setattr(h.blacklist_repo, "insert_row", _insert)
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
     await h.handle_blacklist_add(
         BlacklistAddInput(org="o", namespace="n", pattern="p", created_by="mallory")
     )
@@ -175,7 +175,7 @@ async def test_with_auth_off_the_body_names_the_author(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(h.blacklist_repo, "insert_row", _insert)
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
     set_current_auth(None)
     await h.handle_blacklist_add(
         BlacklistAddInput(org="o", namespace="n", pattern="p", created_by="ops-script")
@@ -197,7 +197,7 @@ async def test_a_service_account_is_stamped_as_a_process(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(h.blacklist_repo, "insert_row", _insert)
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
     set_current_auth(
         AuthInfo(
             subject="sa:bot",

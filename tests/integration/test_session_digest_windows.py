@@ -105,7 +105,7 @@ async def test_each_hand_off_of_a_session_builds_on_its_stored_digest(
                 await call("memory.set", memory_key=key, memory_type="episodic", value=text[key])
                 for key in keys
             ]
-            blacklist_guard.invalidate_cache()
+            blacklist_guard.invalidate_cache(org)
             await session_summary._write_session_summary(
                 SimpleNamespace(**identity, user_id="-", run_id="-"),
                 SimpleNamespace(written=written, observation_date=None),

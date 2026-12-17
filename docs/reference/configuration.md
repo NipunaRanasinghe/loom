@@ -1329,7 +1329,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Seconds between reads of the blacklist's change marker (bounds cross-replica lag): ClickHouse-only's one-row version watermark (loom.blacklist_version); under Postgres the blacklist cache generations, read so only by a process without a fresh listener. |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Seconds between reads of the blacklist's change marker (bounds cross-replica lag): under ClickHouse-only, the one-row version watermark (loom.blacklist_version); under Postgres, how often a process without a fresh listener reads the blacklist cache generations. |
 | `LOOM_BLACKLIST_CACHE_TTL_SECONDS` | `int` | `300` |  | Seconds after which the blacklist cache reads every pattern again, whatever its change marker says. |
 
 ### Workers

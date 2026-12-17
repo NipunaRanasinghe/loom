@@ -103,7 +103,7 @@ def repo(monkeypatch) -> _Repo:
         return None
 
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
 
     async def _none_stored(scope, org, namespace):
         return 0

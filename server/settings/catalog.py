@@ -3561,8 +3561,9 @@ class MemorySettings(BaseModel):
 
     # ---- blacklist cache ----
     # Seconds between reads of the blacklist's change marker (bounds cross-replica lag):
-    # ClickHouse-only's one-row version watermark (loom.blacklist_version); under Postgres
-    # the blacklist cache generations, read so only by a process without a fresh listener.
+    # under ClickHouse-only, the one-row version watermark (loom.blacklist_version); under
+    # Postgres, how often a process without a fresh listener reads the blacklist cache
+    # generations.
     blacklist_version_check_interval_seconds: float = 2.0
     # Seconds after which the blacklist cache reads every pattern again, whatever its change
     # marker says.

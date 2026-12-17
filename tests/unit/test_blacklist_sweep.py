@@ -158,7 +158,7 @@ async def test_add_with_sweep_reports_the_swept_count(monkeypatch) -> None:
 
     monkeypatch.setattr(h.blacklist_repo, "insert_row", fake_insert)
     monkeypatch.setattr(h, "_bump_version", fake_bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda org=None: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
     monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", fake_sweep)
     out = await h.handle_blacklist_add(
         BlacklistAddInput(org="o", namespace="a", pattern="secret", sweep=True)

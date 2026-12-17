@@ -56,7 +56,7 @@ async def test_later_pattern_withholds_digest_without_tombstoning_sources(
             )
         inp = SimpleNamespace(**identity, user_id="-", run_id="-")
         state = SimpleNamespace(written=written, observation_date=None)
-        blacklist_guard.invalidate_cache()
+        blacklist_guard.invalidate_cache(org)
         await session_summary._write_session_summary(inp, state)
         before = await call(client, "memory.digests", identity)
         assert [r["summary_text"] for r in before["rows"]] == ["\n".join(facts)]
@@ -73,7 +73,7 @@ async def test_later_pattern_withholds_digest_without_tombstoning_sources(
         )
         after = await call(client, "memory.digests", identity)
         assert after["rows"] == [] and not after["truncated"]
-        blacklist_guard.invalidate_cache()
+        blacklist_guard.invalidate_cache(org)
         with pytest.raises(HTTPException) as error:
             await session_summary._write_session_summary(inp, state)
         assert error.value.status_code == 422
@@ -101,7 +101,7 @@ async def test_period_output_refuses_pattern_before_persistence(
     ) as client:
         await call(client, "memory.set", identity, memory_key="seed", value="allowed source")
         await call(client, "blacklist.add", identity, pattern=blocked, sweep=False)
-    blacklist_guard.invalidate_cache()
+    blacklist_guard.invalidate_cache(org)
     monkeypatch.setattr(period_digest, "_source_memories", AsyncMock(return_value=([], [])))
     monkeypatch.setattr(period_digest, "_period_writer", AsyncMock(return_value="writer"))
     llm = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(text=blocked)))
