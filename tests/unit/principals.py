@@ -16,7 +16,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-from server.auth.context import current_auth_var, http_op_call_var
+from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 
@@ -59,10 +59,9 @@ def acting_as(auth: AuthInfo | None) -> Iterator[AuthInfo | None]:
 
 @contextmanager
 def over_http(value: bool = True) -> Iterator[None]:
-    """The op call in flight came over the HTTP op transport (`context.http_op_call`):
-    a person's own call when its token is theirs. False: over MCP."""
-    token = http_op_call_var.set(value)
-    try:
+    """The op call in flight came over the HTTP op transport, as `invocation.http_call`
+    binds it: a person's own call when its token is theirs. False: over MCP."""
+    from server.observability import invocation
+
+    with invocation.bind({"transport": "http" if value else "mcp"}):
         yield
-    finally:
-        http_op_call_var.reset(token)

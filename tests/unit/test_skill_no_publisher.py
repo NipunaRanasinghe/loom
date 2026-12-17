@@ -13,6 +13,7 @@ defect fails it.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -239,7 +240,8 @@ async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
 ) -> None:
     """Fails when a person who administers the namespace saves a draft while its review
     rule is off and is not told they may publish it themselves, is answered a code, or
-    is named among the other publishers; or when a writer who cannot publish reads that
+    is named among the other publishers; or when a writer who cannot publish, or Ada
+    signed in through another client, whose own publish would be refused, reads that
     they may."""
     store.admins = ["ada@example.com", TOM]
     out = await _save(ADA)
@@ -253,6 +255,8 @@ async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
     assert (got.no_publisher, got.self_publish) == ("", True)
     got = await _get(BOB, 1)
     assert (got.no_publisher, got.self_publish) == ("", False)
+    elsewhere = dataclasses.replace(ADA, session_id="another-client", first_party=False)
+    assert not (await _get(elsewhere, 1)).self_publish
 
 
 async def test_under_the_rule_the_author_is_told_who_else_publishes(store: Skills) -> None:

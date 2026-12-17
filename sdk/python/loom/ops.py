@@ -7908,6 +7908,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "saved_within_days": "",
         "state": "",
     },
+    "skill.decide": {"dry_run": "dry_run"},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }

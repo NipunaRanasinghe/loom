@@ -1922,8 +1922,11 @@ LAN address as no one:
   is taken and recorded as any call without a token is, naming no one.
 
 A skill publish, a proposal acceptance and a correction's acceptance need a reviewer
-independent of the authors: the first two only where the namespace's review rule asks
-for it ([who decides a proposal](#who-decides-a-proposal)). One person cannot be, so for the one user that test is
+independent of the authors. For the first two an author decides their own work only on
+their own call (a person's own token over the HTTP op transport) where the namespace's
+review rule is off; an MCP call, a service account and a token made from another token
+need an independent reviewer under either rule
+([who decides a proposal](#who-decides-a-proposal)). One person cannot be, so for the one user that test is
 waived (`Reviewer.independent_of`), with what serves only it: a skill revision's
 contributors, a proposal's proposer and the unknown proposer of a proposal written
 without a token, a correction's opener and the filers of the reports its plan rests on,

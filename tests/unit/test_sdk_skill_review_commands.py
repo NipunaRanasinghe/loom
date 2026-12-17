@@ -63,6 +63,9 @@ class _Server:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         # Request fields the capabilities leave out, as a server one release behind.
         self.unserved_fields: set[str] = set()
+        # Request fields the ops ignore while the capabilities name them: a replica one
+        # release behind answered, as during a rolling upgrade.
+        self.ignored_fields: set[str] = set()
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -83,13 +86,19 @@ class _Server:
             )
         self.calls.append((op, body))
         model, handler = HANDLERS[op]
+        ignored = sorted(self.ignored_fields & set(body))
         try:
             # Over the HTTP op transport, as the transport binds it.
             with acting_as(self.caller), over_http():
-                answer = await handler(model(**body))
+                answer = await handler(model(**{k: v for k, v in body.items() if k not in ignored}))
         except LoomServerError as refused:
             return httpx.Response(refused.status_code, json={"detail": refused.to_detail()})
-        return httpx.Response(200, content=answer.model_dump_json())
+        if not ignored:
+            return httpx.Response(200, content=answer.model_dump_json())
+        # The older build answers without the fields it does not know, and names them.
+        dumped = json.loads(answer.model_dump_json())
+        kept = {k: v for k, v in dumped.items() if k not in ignored}
+        return httpx.Response(200, json={**kept, "ignored_args": ignored})
 
     def ops(self) -> list[str]:
         return [op for op, _ in self.calls]
@@ -736,3 +745,18 @@ def test_a_server_that_does_not_judge_a_decision_is_not_asked_to_make_it(
     assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]) == 2
     assert "does not judge a decision before it is made" in capsys.readouterr().err
     assert "skill.decide" not in server.ops() and _acts(server) == [("save", 1)]
+
+
+def test_a_plan_a_replica_of_an_older_build_decided_says_so(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a plan whose dry run a replica one release behind made for real, as
+    during a rolling upgrade, says nothing was decided or exits 0."""
+    sha = _saved(server, folder, "First.", 0)
+    server.caller = BOB
+    server.ignored_fields = {"dry_run"}
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]) == 2
+    captured = capsys.readouterr()
+    assert "made the decision instead of judging it" in captured.err
+    assert "nothing was decided" not in captured.out
+    assert _acts(server) == [("save", 1), ("publish", 1)]

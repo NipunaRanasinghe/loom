@@ -166,6 +166,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "saved_within_days": "",
         "state": "",
     },
+    # A server a release behind makes the decision a dry run asks it to judge, and answers
+    # without `dry_run`.
+    "skill.decide": {"dry_run": "dry_run"},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

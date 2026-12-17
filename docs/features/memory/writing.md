@@ -654,8 +654,8 @@ two apart by that field.
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
 `source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
-other proposal: the owner accepts it only where the rule is off, from the dashboard, the
-CLI or an SDK. See
+other proposal: the owner accepts it only where the namespace's `review_policy` is `off`,
+from the dashboard, the CLI or an SDK. See
 [copy rules](../namespaces-and-sharing.md#run-a-rule).
 
 Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`

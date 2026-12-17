@@ -64,7 +64,6 @@ import copy
 import functools
 import hashlib
 import json
-import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -152,7 +151,6 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.operations.base import Operation
 
-log = logging.getLogger(__name__)
 
 # The two MCP tools no operation owns. Literals, because an `app` module may not import
 # `server.transport`; tests/unit/test_unowned_tool_names.py holds them to its constants.

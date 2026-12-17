@@ -931,16 +931,14 @@ async def _bind_caller_identity(
     # Publish the verified principal on the per-request ContextVar so
     # current_auth()-reading handlers (list_mine, browse/join/leave, …) see
     # the caller. HTTP does this in _make_endpoint; without it those reject.
-    from server.auth.context import bind_http_op_call, set_current_auth
+    from server.auth.context import set_current_auth
     from server.auth.single_user import bind_http_peer
     from server.identity.domain.read_scope import clear_request_read_filters
 
     set_current_auth(auth)
     # An agent's tool connection never makes the single user's decisions
-    # (`server.auth.single_user`), nor a person's own (`context.http_op_call`), whatever
-    # HTTP request it runs inside.
+    # (`server.auth.single_user`), whatever HTTP request it runs inside.
     bind_http_peer("")
-    bind_http_op_call(False)
     clear_request_read_filters()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget

@@ -2525,7 +2525,9 @@ class Factory:
         `self_accepted`: the row is live and records that no second person read it.
         Where the rule is `independent`, the server decides nothing and leaves the row
         proposed, and the reviewer rejects the note with the same hash, which takes no
-        second person and succeeds only for a row still proposed."""
+        second person and succeeds only for a row still proposed. The run reads no rule,
+        so the check takes either outcome: it fails when the acceptance is decided as a
+        second reader's, unmarked."""
         key, note = REVIEWER_NOTE_KEY, self.fixture["curation.json"]["reviewer_note"]
         wrote = await self.call(REVIEWER, "memory.set", memory_key=key, value=note, proposed=True)
         read = {key: wrote["content_sha256"]}

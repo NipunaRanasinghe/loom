@@ -11,8 +11,9 @@ have said.
 What the grants cannot show: an org administrator and a token that carries the admin
 role publish without a grant, so `no_publisher` can be answered while someone may
 publish; it is not when that someone is the caller. A grant to a group or to a service
-account counts as an administrator, although it may name no person. The reads are not
-sequential, so the hint may trail a grant or a rule another replica wrote."""
+account counts as an administrator, although it may name no person. The rule is read
+as a decision reads it (`review_routes.rule_on`); the grants are read without sequential
+consistency, so the hint may trail a grant another replica wrote."""
 
 from __future__ import annotations
 

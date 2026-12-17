@@ -3225,7 +3225,8 @@ shows. It is unavailable while a text is being read and when every row is left o
 
 The plan then shows how many proposals were decided ("Rejected 37 of 40") and one line for
 each one left pending, with the reason: its text changed, someone decided it first, the
-reviewer proposed it, or an earlier deletion refuses its text. Decided rows leave the
+reviewer proposed it where the namespace requires independent review, or an earlier
+deletion refuses its text. Decided rows leave the
 selection and the rows left pending stay selected.
 
 Beside them the toolbar holds **Get opinions…**, which asks the deployment's model whether

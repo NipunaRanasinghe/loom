@@ -97,7 +97,7 @@ import httpx
 from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
-from loom.errors import LoomError
+from loom.errors import LoomError, NotAppliedError
 from loom.skills import FolderError, FolderFiles, read_folder
 
 if TYPE_CHECKING:
@@ -1807,7 +1807,8 @@ async def _preview(
     """The read of the skill and the server's dry run of the decision, in one session:
     the dry run's answer, or the message of the refusal it would get (None when the read
     found nothing). None, said on standard error, when the server does not serve
-    `skill.get` or `skill.decide`, or does not judge a decision without making it."""
+    `skill.get` or `skill.decide`, or does not judge a decision without making it, or
+    when a replica of an older build made it instead (`NotAppliedError`)."""
     async with _session(args, server, namespace) as agent:
         caps = await agent.capabilities()
         for op in (GET_OP, DECIDE_OP):
@@ -1827,6 +1828,15 @@ async def _preview(
             return read, None
         try:
             return read, await agent.call(DECIDE_OP, **sent, dry_run=True)
+        except NotAppliedError:
+            # A replica of an older build answered: it ignored `dry_run` and decided.
+            print(
+                f"loom skill {args.action}: a server of an older build made the decision "
+                "instead of judging it. Read the skill with `loom skill show` to see its "
+                "state.",
+                file=sys.stderr,
+            )
+            return None
         except LoomError as e:
             if not _refusal_status(e.status):
                 raise

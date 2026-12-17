@@ -3456,7 +3456,9 @@ export function Documents() {
             </div>
           )}
           {showText && !previewLoading && previewEntry && !previewDoc && !pastPanel && (
-            <div className="text-xs text-text-muted px-1 pb-4">The text could not be read; open the document again.</div>
+            <div className="text-xs text-text-muted px-1 pb-4">
+              The text could not be read; open the document again.
+            </div>
           )}
           {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.

@@ -29,6 +29,7 @@ from server.core.ch import sequential_reads
 from server.memory.app import review_routes
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
+from server.observability import invocation
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -57,9 +58,11 @@ def person() -> AuthInfo | None:
 
 
 def own_token(auth: AuthInfo) -> bool:
-    """Whether a person's token acts for nobody else and was made from no other token:
-    no `creator`, `parents`, impersonation, agent, end user or personal-agent claim."""
-    return not (
+    """Whether a person's token is their own: it acts for nobody else, was made from no
+    other token (no `creator`, `parents`, impersonation, agent, end user or personal-agent
+    claim) and is no third-party client's sign-in (a `session_id` that is not
+    `first_party`)."""
+    made_for_another = (
         auth.creator
         or auth.parents
         or auth.impersonated_by
@@ -67,17 +70,16 @@ def own_token(auth: AuthInfo) -> bool:
         or auth.read_user_id
         or auth.reads_as_creator
     )
+    return not made_for_another and (not auth.session_id or auth.first_party)
 
 
 def own_call() -> bool:
     """Whether the request is a person's own call: a person (`person`) with a token of
-    their own (`own_token`) that is no third-party client's sign-in, calling over the
-    HTTP op transport (`context.http_op_call`): the dashboard, the CLI or an SDK, never
-    an agent's tool connection."""
+    their own (`own_token`), calling over the HTTP op transport
+    (`invocation.call_transport`): the dashboard, the CLI or an SDK, never an agent's
+    tool connection."""
     auth = person()
-    if auth is None or not context.http_op_call() or not own_token(auth):
-        return False
-    return not auth.session_id or auth.first_party
+    return auth is not None and invocation.call_transport() == "http" and own_token(auth)
 
 
 def independent(reviewers: set[str], authors: Iterable[str]) -> bool:

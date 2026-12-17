@@ -944,11 +944,10 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         call.auth = auth = await _extract_auth(request)
         # Bound before the body is read, as MCP binds it before validation:
         # a refusal's ledger row reads the token's org and pins from it.
-        from server.auth.context import bind_http_op_call, set_current_auth
+        from server.auth.context import set_current_auth
         from server.auth.single_user import bind_http_peer
 
         set_current_auth(auth)
-        bind_http_op_call(True)
         # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
         # (`single_user.reachable_only_locally`): whether the single user decides here.
         bind_http_peer(request.client.host if request.client else "")
