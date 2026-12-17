@@ -644,11 +644,11 @@ folder), one an `AGENTS.md` links to, or one with a hard link, is a layout of yo
 setup does not clear it, since emptying it would empty the file it shares, and the
 session-start line, the status and setup name the file it shares, say that `AGENTS.md` is
 not read and say to move the block and change the link. Setup still updates the block in
-such a file, and takes it out where prompts get pointers. A change setup makes through a
-link lands in the file the link names, and its line names that file; the line for a file
-with a hard link says its other name changes too. A `CLAUDE.md` with a line of your own
-stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to
-have both read.
+such a file, and takes it out where prompts get pointers or with `--remove`. A change
+setup makes through a link lands in the file the link names, and its line names that
+file; the line for a file with a hard link says its other name changes too. A `CLAUDE.md`
+with a line of your own stays, and so does the rule that it replaces `AGENTS.md`: import
+`AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
 telemetry off, as the default of its **Project instructions** setting in `/config`. An

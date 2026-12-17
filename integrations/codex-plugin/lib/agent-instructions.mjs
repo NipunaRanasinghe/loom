@@ -471,18 +471,18 @@ export function noBlockReason(dir, mode, asked = {}) {
 /** Where the repository's block stands for `client`: {file, state, client},
  *  `because` and `spelled` for "unread" (`missingImport`), and `shadows`, with
  *  `target` and `hardLinked` for the file it shares (`reach`), for "linked".
- *  The state is the block's (`blockState`), "alone" for a
- *  CLAUDE.md that holds only the block beside the repository's AGENTS.md
- *  (`blockOnlyClaude`), "linked" for such a file that setup does not clear
- *  and the AGENTS.md it keeps unread (`agentsHiddenByLink`), or "unread"
- *  for a current block in an AGENTS.md that Claude Code reads on this
- *  machine only through a CLAUDE.md that imports it. Where prompts get the
- *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
- *  "none" for a file without one and "unneeded" for a file with one. With
- *  `shared`, a current block there stays "current" unless it is alone in
- *  its CLAUDE.md: under `auto` the block follows each checkout's index, and
- *  the file is one the repository's checkouts share (a clone of it and a
- *  clone of a fork of it, whose prompts get no pointers). */
+ *  The state is the block's (`blockState`), "alone" for a CLAUDE.md that holds
+ *  only the block beside the repository's AGENTS.md (`blockOnlyClaude`),
+ *  "linked" for such a file that setup does not clear and the AGENTS.md it
+ *  keeps unread (`agentsHiddenByLink`), or "unread" for a current block in an
+ *  AGENTS.md that Claude Code reads on this machine only through a CLAUDE.md
+ *  that imports it. Where prompts get the index's pointers (`pointers`:
+ *  `promptsGetPointers`) setup writes no block: "none" for a file without one
+ *  and "unneeded" for a file with one. With `shared`, a current block there
+ *  stays "current" unless it is alone in its CLAUDE.md: under `auto` the block
+ *  follows each checkout's index, and the file is one the repository's
+ *  checkouts share (a clone of it and a clone of a fork of it, whose prompts
+ *  get no pointers). */
 export function instructionStatus(root, client, pointers = false, shared = false) {
   const file = instructionFile(root, client);
   const blockOnly = blockOnlyClaude(root, client);
@@ -645,7 +645,8 @@ export function reachNote(path, { target, hardLinked }) {
 /** What a check says about a repository whose block is not as setup leaves
  *  it (`instructionStatus`), with the command the person types: the skill
  *  runs only when invoked, and without `--write` it prints the change and
- *  changes no file. */
+ *  changes no file. "linked" names no command: setup does not clear that
+ *  file. */
 export function missingBlockMessage(status) {
   const { file, state, client } = status;
   const run = client === "codex" ? "$loom-setup" : "/clickhouse-loom:loom-setup";
@@ -668,7 +669,8 @@ export function missingBlockMessage(status) {
  *  checkout still hears about its own; "" when the block is current, and
  *  when prompts get pointers and the file holds none. The hook writes
  *  nothing to the repository, and the command it names prints the change:
- *  the person makes it, or runs setup with `--write`. */
+ *  the person makes it, or runs setup with `--write`. The line for "linked"
+ *  names no command (`missingBlockMessage`). */
 export function setupNotice(root, { client, tmp, pointers = false, shared = false } = {}) {
   if (!root) return "";
   const status = instructionStatus(root, client, pointers, shared);
