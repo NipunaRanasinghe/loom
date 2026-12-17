@@ -157,8 +157,9 @@ export function blockState(text) {
  *  through a symbolic link or a hard one. */
 function stagedView() {
   const changes = new Map();
-  /** The text the run staged for `file`, undefined where it staged none. */
-  const staged = (file) => changes.get(fileKey(file))?.text;
+  /** The text the run staged for `file`, undefined where it staged none (no
+   *  lookup of the file while nothing is staged, as in `DISK`). */
+  const staged = (file) => (changes.size ? changes.get(fileKey(file))?.text : undefined);
   return {
     changes,
     staged,

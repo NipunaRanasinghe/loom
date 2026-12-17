@@ -1043,6 +1043,35 @@ test("a block-only CLAUDE.md with a hard link is shared too: clearing it would e
   assert.equal(fs.readFileSync(copy, "utf8"), "");
 });
 
+test("the line for an update or an import line in a file with a hard link says its other name changes too", (t) => {
+  const note = "its file has another name through a hard link, which changes too";
+  // An AGENTS.md with an older block, the same file as a copy outside the checkout.
+  const root = plant({});
+  const copy = path.join(scratch(), "AGENTS.md");
+  fs.writeFileSync(copy, `${RULES}\n${OLD}\n`);
+  const agents = path.join(root, "AGENTS.md");
+  if (!hardLink(copy, agents)) return t.skip("the system refuses a hard link between these folders");
+  assert.equal(
+    setup(root, [], { LOOM_MODE: "code" }, scratch(), { print: true }).stdout,
+    `loom: replace the Loom block in ${agents} (${note}) with the one below\n${UNWRITTEN}\n${BLOCK}\n`,
+  );
+  assert.equal(setup(root, [], { LOOM_MODE: "code" }).stdout, `loom: updated the Loom block in ${agents} (${note})\n`);
+  assert.equal(fs.readFileSync(copy, "utf8"), `${RULES}\n${BLOCK}\n`);
+  // The root's CLAUDE.md, the same file as an empty one outside, takes the import line a CLAUDE.local.md calls for.
+  const importing = plant({ "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.local.md": "Mine.\n" });
+  const empty = path.join(scratch(), "CLAUDE.md");
+  fs.writeFileSync(empty, "");
+  const [importer, local, both] = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"].map((f) => path.join(importing, f));
+  if (!hardLink(empty, importer)) return t.skip("the system refuses a hard link between these folders");
+  assert.equal(
+    setup(importing, [], { LOOM_MODE: "code" }).stdout,
+    `loom: the Loom block is already current in ${both}\n` +
+      `loom: ${importer} (${note}) now holds the line \`@AGENTS.md\`: Claude Code does not read ${both} by itself ` +
+      `while ${local} holds text\n`,
+  );
+  assert.equal(fs.readFileSync(empty, "utf8"), "@AGENTS.md\n");
+});
+
 test("a write or an import line through a link names the file it lands in, also where the link names a missing file", (t) => {
   const opts = { client: "claude-code" };
   // An AGENTS.md that links to a file outside the checkout gets the block there.
@@ -2066,6 +2095,15 @@ test("the status check warns about a checkout without the current block and pass
     detail:
       "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not this repository's " +
       "AGENTS.md; `/clickhouse-loom:loom-setup` shows how to move the block into AGENTS.md",
+  });
+  // A CLAUDE.md a link shares: the warning names no command, since setup does not clear that file.
+  const linked = { file: "/r/CLAUDE.md", state: "linked", client: "claude-code", shadows: "/r/AGENTS.md" };
+  assert.deepEqual(await line(linked), {
+    name: "instructions",
+    grade: "WARN",
+    detail:
+      "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not /r/AGENTS.md; " +
+      SHARED_BY_LINK,
   });
 });
 

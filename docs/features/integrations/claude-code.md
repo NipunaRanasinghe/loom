@@ -768,7 +768,7 @@ What a run of setup does and leaves alone:
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
   checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears in memory mode or in a checkout a lookup found in no index,
+  command, except for a `CLAUDE.md` a link shares, where they say to move the block yourself. Neither appears in memory mode or in a checkout a lookup found in no index,
   nor where prompts get pointers and the file holds no block. The SessionStart line
   appears only when that session's own lookup found the checkout in an index: not in a
   checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
