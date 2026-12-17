@@ -319,20 +319,19 @@ so they reach the copy too; a failed removal fails such a purge, whose ClickHous
 stand, and the sync logs it and keeps its queue for the next turn. A speaker erasure purges
 the versions below each document it rewrote, and the documents it removed, through the same
 purge, so the text it removes leaves the copy too, and its census counts the copy's rows of
-those documents (`versions:copy:loom.<table>`). A privacy purge's residue
-counts the copy's rows of its addresses below the purge's floors, a head below the revision
-floor, live or not, as the copy may hold a version from before the removal, and a catalog
-row below the version floor, so a record stays `removed` while the copy holds a version the
-purge removes. A removal from the copy waits for its org's copy in flight, a scope's or the
-org's refusals, so the largest namespace, or the org's refusals, bound that wait too. A
-build before this one lacks the privacy purge's, the org deletion's and the release's
-removal and a user's erasure's removal of another writer's heads that name the user, and one
-before migration 162 the marker and every removal. So `--precopy` refuses while a live
-process of any deployment sharing the database reports a schema version below 262
-(`COPY_MIGRATION`, a migration with no statement that marks this build), every replica runs
-this build with `LOOM_PG_DSN` set to the mover's Postgres before the first pass, and no
-command of an earlier build (an erasure resumed from an older install, say) runs until the
-move ends.
+those documents (`versions:copy:loom.<table>`). A privacy purge's residue counts the copy's
+rows of its addresses below the purge's floors, a head below the revision floor, live or
+not, as the copy may hold a version from before the removal, and a catalog row below the
+version floor, so a record stays `removed` while the copy holds a version the purge removes.
+A removal from the copy waits for its org's copy in flight, a scope's or the org's refusals,
+so the largest namespace, or the org's refusals, bound that wait too. A build before this
+one lacks the privacy purge's, the org deletion's and the release's removal and a user's
+erasure's removal of another writer's heads that name the user, and one before migration 162
+the marker and every removal. So `--precopy` refuses while a live process of any deployment
+sharing the database reports a schema version below 262 (`COPY_MIGRATION`, a migration with
+no statement that marks this build), every replica runs this build with `LOOM_PG_DSN` set to
+the mover's Postgres before the first pass, and no command of an earlier build (an erasure
+resumed from an older install, say) runs until the move ends.
 
 Two first passes started at once, each on its own Postgres, both mark. Each reads the marker
 again after writing it: the one that reads both rows refuses, and the other may finish its

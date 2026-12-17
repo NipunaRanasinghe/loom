@@ -1265,15 +1265,20 @@ async def test_the_memory_fingerprint_keeps_its_form() -> None:
 
 def _form_rows(table: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Rows of `table` in two inserts. For documents and catalog rows the second is a newer
-    version of a row of the first, so a read without `FINAL` counts one row more, and a
-    dataset's rows hold two versions of its document, which its key counts apart. For
-    refusals the second repeats a row of the first, and the duplicate counts apart."""
+    version of a row of the first, so a read without `FINAL` counts one row more. Each
+    catalog row differs from the first in one key column (the document version, the dataset
+    id or the source), so a key without any one of them counts fewer. For refusals the
+    second repeats a row of the first, and the duplicate counts apart."""
     if table == "documents":
         return [_doc_row("a", 1), _doc_row("b", 1)], [_doc_row("a", 1, version=2)]
     if table == "datasets":
         row = {k: v for k, v in _catalog().items() if k not in pg_datasets.TIME_COLUMNS}
-        later = row | {"doc_version": row["doc_version"] + 1}
-        return [row, later], [row | {"version": row["version"] + 1}]
+        others = [
+            row | {"doc_version": row["doc_version"] + 1},
+            row | {"dataset_id": "ds_other"},
+            row | {"source_uri": "other.csv"},
+        ]
+        return [row, *others], [row | {"version": row["version"] + 1}]
     return [_refusal(), _refusal(namespace="m", kind="payload")], [_refusal()]
 
 
