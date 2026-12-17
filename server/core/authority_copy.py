@@ -340,20 +340,31 @@ def _of_user(table: str, named: str) -> str:
 
 
 async def forget_user(
-    copy: Marker, org: str, user_id: str, *, spellings: Sequence[str], named: str
+    copy: Marker,
+    org: str,
+    user_id: str,
+    *,
+    spellings: Sequence[str],
+    named: str,
+    encoded: str,
 ) -> int:
     """`forget` every namespace in which the copy holds a row of `user_id`, or a document
     head of any writer whose `row` names the user (`named`: a predicate over it with the
     user's lower-cased `spellings` as `$3`), found under the org's lock, so a copy in flight
     that read them is among them. Returns those rows deleted: the other rows of those
     namespaces go only to be copied again. A namespace where the copy holds none of them is
-    not forgotten; the next pass that copies it brings its rows up to date."""
-    named_by = [s for s in spellings if not pg.unstorable(s)]
-    # A user id Postgres cannot store was never copied, so no row holds it (NULL matches
-    # none), but a head that names the user under a storable spelling can be.
-    uid = None if pg.unstorable(user_id) else user_id
-    if pg.unstorable(org) or (uid is None and not named_by):
+    not forgotten; the next pass that copies it brings its rows up to date. A spelling
+    Postgres cannot store is kept in base64 in a copied head, where no spelling matches it:
+    while the user has one, every head holding a name in base64 (`encoded`) goes too, to be
+    copied again, blanked, from ClickHouse."""
+    if pg.unstorable(org):
         return 0
+    named_by = [s for s in spellings if not pg.unstorable(s)]
+    if len(named_by) < len(spellings):
+        named = f"({named} OR {encoded})"
+    # A user id Postgres cannot store was never copied, so no row holds it: NULL matches
+    # none.
+    uid = None if pg.unstorable(user_id) else user_id
     async with _copy(copy, org) as conn:
         rows = await conn.fetch(
             " UNION ALL ".join(
@@ -499,7 +510,9 @@ async def residue(
     named_by = [s for s in spellings if not pg.unstorable(s)]
     # A value Postgres cannot store was never copied, so no row holds it, and a statement
     # binding it would fail the census. A user id is bound as NULL, which matches no row,
-    # while a head that names the user under a storable spelling can still be held.
+    # while a head that names the user under a storable spelling can still be held. A head
+    # holding a spelling in base64 is not counted, as the Postgres authority's residue does
+    # not count it; `forget_user` takes every such head out.
     if scope_type == "namespace":
         names = [scope_value] if isinstance(scope_value, str) else list(scope_value)
         pred, arg = "namespace = ANY($2::text[])", [n for n in names if not pg.unstorable(n)]

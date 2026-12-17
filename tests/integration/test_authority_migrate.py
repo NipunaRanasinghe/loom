@@ -720,7 +720,7 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
             if (await _pass(stores)).deferred == 0:
                 break
         else:
-            pytest.fail("every settling pass deferred a scope")
+            pytest.fail("every settling pass deferred a scope or the org's refusals")
         monkeypatch.setattr(mover, "_partition_fingerprints", counted)
         report = await _pass(stores)
         assert read == [], report

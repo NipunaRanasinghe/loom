@@ -899,6 +899,7 @@ async def forget_copy_by_user(org: str, user_id: str) -> int:
         user_id,
         spellings=await folded_spellings(org, user_id),
         named=pg_steps.pg_document_person("$3"),
+        encoded=pg_steps.pg_document_encoded_person(),
     )
 
 

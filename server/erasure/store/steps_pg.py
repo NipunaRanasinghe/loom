@@ -1366,6 +1366,12 @@ def pg_document_person(param: str) -> str:
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
 
 
+def pg_document_encoded_person() -> str:
+    """A document row holding in one of `PERSON_COLUMNS` a name Postgres cannot store, kept
+    in base64 (`pg.keep_text`), which `pg_document_person` matches under no spelling."""
+    return "(" + " OR ".join(f"row->'{k}' ? '{pg.ENCODED}'" for k in PERSON_COLUMNS) + ")"
+
+
 async def scrub_pg_document_people(
     org: str, spellings: Sequence[str], *, before: datetime | None = None
 ) -> int:

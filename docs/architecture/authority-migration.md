@@ -286,18 +286,18 @@ release of documents a legal hold kept from an erasure, for their namespace what
 erasure's scope, after it deletes them (`server/erasure/app/hold_waits.py`). A user's
 erasure touches the namespaces of the user's rows and of any writer's document heads that
 name the user in a people column, and its census counts both in the copy, leaving out the
-documents a legal hold keeps, as it does in ClickHouse. Refusals stay, as an erasure under
-the Postgres authority keeps them. An org's deletion (the `org_delete` worker), once
-ClickHouse holds none of the org's rows, deletes all of them from the copy, its refusals
-first, then marks all its mover rows, in transactions of at most
-`LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of the
-pass's time, never less than one Postgres statement's bound (`LOOM_PG_STATEMENT_TIMEOUT_MS`)
-while the pass has that much left. Its count step counts the copy's rows of the org too,
-sending the org round again while any remain. Each wait of theirs, for a long Postgres
-session, the record or the org's lock, and the statement after it run only while the time
-left lasts; both go on at the next pass once it runs out or every long Postgres session of
-the process is in use, and a deletion that cannot reach the copy otherwise counts a round
-and is not closed. Each transaction of a removal:
+documents a legal hold keeps, as it does in ClickHouse, and the names kept in base64
+(below). Refusals stay, as an erasure under the Postgres authority keeps them. An org's
+deletion (the `org_delete` worker), once ClickHouse holds none of the org's rows, deletes
+all of them from the copy, its refusals first, then marks all its mover rows, in
+transactions of at most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each
+org in its share of the pass's time, never less than one Postgres statement's bound
+(`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. Its count step counts
+the copy's rows of the org too, sending the org round again while any remain. Each wait of
+theirs, for a long Postgres session, the record or the org's lock, and the statement after
+it run only while the time left lasts; both go on at the next pass once it runs out or every
+long Postgres session of the process is in use, and a deletion that cannot reach the copy
+otherwise counts a round and is not closed. Each transaction of a removal:
 
 - refuses unless `loom.authority` records `migrating` for the marker's deployment and
   the Postgres holds the marker's copy id, so a `LOOM_PG_DSN` naming another database,
@@ -426,7 +426,11 @@ deleted head with no chunk, no original and no stamp after its version, erased b
 the ledger has expired, is copied as a writer's tombstone: a deleted head the Postgres
 authority does not serve. A user's erasure blanks the user's name in the people columns of
 another writer's documents without deleting them; the copy's removal takes their heads out
-and the next pass copies them with the blank name.
+and the next pass copies them with the blank name. A copied head keeps a name Postgres
+cannot store in base64, where no spelling matches it: while one of the user's spellings is
+such a name, the removal also takes out every head holding a name in base64, and the census,
+like the Postgres authority's, does not count them. That is safe: the removal runs before
+the census, under the org's lock, and a pass after it copies ClickHouse's blank.
 
 A changed scope whose org or namespace holds text Postgres cannot store refuses the pass
 before any copy, naming it, and `--status` lists such scopes: leaving the scope out would
