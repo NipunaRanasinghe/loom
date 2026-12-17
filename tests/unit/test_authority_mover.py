@@ -1798,9 +1798,10 @@ async def test_the_command_closes_its_postgres_pool(monkeypatch: pytest.MonkeyPa
 def test_the_build_check_names_the_copy_gate_migration() -> None:
     """Fails when the gate migration is renumbered, shares its number or holds a statement,
     and the build check still admits a process whose schema lacks it, when the gate is not
-    past the marker's migration, or when the design page or rule 140 names another number:
-    that process's privacy purges, org deletions, releases of held documents and erasures of
-    a user's name in another writer's documents would not reach the copy."""
+    past the marker's migration, when the design page or rule 140 names another number, or
+    when rule 140 names another file: that process's privacy purges, org deletions, releases
+    of held documents and erasures of a user's name in another writer's documents would not
+    reach the copy."""
     [gate] = MIGRATIONS_DIR.glob("*_authority_copy_gate.sql")
     assert gate.name == f"{mover.COPY_MIGRATION:03d}_authority_copy_gate.sql"
     # A number another migration shares is one an older build may report too.
@@ -1811,6 +1812,7 @@ def test_the_build_check_names_the_copy_gate_migration() -> None:
     for page in ("authority-migration.md", "rolling-upgrades.md"):
         text = " ".join((DOCS_DIR / "architecture" / page).read_text().split())
         assert f"below {mover.COPY_MIGRATION}" in text, page
+    assert f"`{gate.name}`" in (DOCS_DIR / "architecture" / "rolling-upgrades.md").read_text()
 
 
 @pytest.mark.asyncio

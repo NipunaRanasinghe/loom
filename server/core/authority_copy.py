@@ -515,10 +515,10 @@ async def residue(
     # not count it; `forget_user` takes every such head out.
     if scope_type == "namespace":
         names = [scope_value] if isinstance(scope_value, str) else list(scope_value)
-        pred, arg = "namespace = ANY($2::text[])", [n for n in names if not pg.unstorable(n)]
+        arg = [n for n in names if not pg.unstorable(n)]
         nothing = arg == []
     else:
-        pred, arg = "user_id = $2", None if pg.unstorable(scope_value) else scope_value
+        arg = None if pg.unstorable(scope_value) else scope_value
         nothing = arg is None and not named_by
     if pg.unstorable(org) or nothing:
         return dict.fromkeys(residue_tables(), 0)
@@ -526,8 +526,10 @@ async def residue(
     out: dict[str, int] = {}
     async with _copy(copy, org) as conn:
         for table in SCOPE_TABLES:
-            where, args = pred, [org, arg]
-            if scope_type != "namespace":
+            args = [org, arg]
+            if scope_type == "namespace":
+                where = "namespace = ANY($2::text[])"
+            else:
                 where = _of_user(table, named)
                 if table == PEOPLE_TABLE:
                     args.append(named_by)

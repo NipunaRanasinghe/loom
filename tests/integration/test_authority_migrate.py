@@ -1029,13 +1029,26 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     )
 
 
-async def _name_on_head(stores: Any, org: str, ns: str, uri: str, name: str) -> None:
-    """`name` as the person who protected every version of the document, in place."""
+async def _name_on_head(
+    stores: Any, org: str, ns: str, uri: str, name: str, column: str = "protected_by"
+) -> None:
+    """`name` in the people column `column` of every version of the document, in place."""
     await stores.execute(
-        "ALTER TABLE loom.documents UPDATE protected_by = {name:String} WHERE org = "
+        f"ALTER TABLE loom.documents UPDATE {column} = {{name:String}} WHERE org = "
         "{org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "SETTINGS mutations_sync = 2",
         params={"org": org, "ns": ns, "uri": uri, "name": name},
+    )
+
+
+async def _person(org: str, ns: str, uri: str, column: str) -> Any:
+    """The copied head's `column`, decoded: its text, or the object holding it in base64."""
+    return await pg.fetchval(
+        f"SELECT row->'{column}' FROM loom.knowledge_heads WHERE org = $1 AND "
+        "namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        uri,
     )
 
 
@@ -1091,6 +1104,47 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     await _name_on_head(stores, org, ns, DOCS[2], "human:another")
     await _pass(stores)
     assert await _protected_by(org, ns, DOCS[2]) == "human:another"
+
+
+@pytest.mark.asyncio
+async def test_a_users_erasure_takes_a_head_naming_them_in_base64_out_of_the_copy(
+    stores: Any,
+) -> None:
+    """Fails when a user's erasure leaves on a copied document head of another writer the
+    user's name that Postgres cannot store, which the copy keeps in base64 where no spelling
+    matches it, in any of the people columns, or takes out with it a namespace that holds
+    no such name."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASED
+    from server.erasure.store import steps_living_documents
+    from server.erasure.store.predicates import PERSON_COLUMNS
+
+    org = unique_org("mover-erase-base64")
+    user = "erased\x00protector"
+    named, plain = NAMESPACES
+    await _write_knowledge(org)
+    # One head per people column, each naming the user there alone.
+    placed = list(zip(DOCS, PERSON_COLUMNS, strict=True))
+    for uri, column in placed:
+        await _name_on_head(stores, org, named, uri, f"human:{user}", column)
+    await _pass(stores)
+    for uri, column in placed:
+        kept = await _person(org, named, uri, column)
+        assert isinstance(kept, dict) and set(kept) == {pg.ENCODED}, (
+            f"the copy did not keep {column} in base64"
+        )
+    spellings = await saga_steps.census_spellings(org, "user_id", user)
+    assert await steps_living_documents.scrub_document_people(org, spellings, ch=stores)
+    # Each head counts once: the removal matches every people column, not only the first.
+    assert await saga_steps.forget_copy_by_user(org, user) == len(placed)
+    held = await pg.fetch("SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1", org)
+    assert [r["namespace"] for r in held] == [plain], (
+        "the removal left a head holding the name in base64, or removed another namespace"
+    )
+    # The next pass copies the namespace again, without the name.
+    await _pass(stores)
+    for uri, column in placed:
+        assert await _person(org, named, uri, column) == ERASED
 
 
 @pytest.mark.asyncio
