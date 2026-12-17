@@ -18,8 +18,7 @@ from __future__ import annotations
 import itertools
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timedelta
-from typing import Final
+from datetime import datetime
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
@@ -39,9 +38,6 @@ from server.settings import settings
 
 DocRef = tuple[str, str]  # (doc_namespace, source_uri)
 CauseKey = tuple[str, str, str]  # (memory_key, doc_namespace, source_uri)
-# not a setting: a delete's audit row lands after its tombstone, and a clock skew between
-# the writer's hosts moves it either way by less than this
-EVENT_SLACK: Final = timedelta(seconds=60)
 
 
 def is_gone(facts: Mapping[DocRef, HeadFacts], ref: DocRef) -> bool:
@@ -135,9 +131,8 @@ def _cause(
 async def _events(
     org: str, gone: Sequence[LineageEdge], facts: Mapping[DocRef, HeadFacts]
 ) -> dict[DocRef, RemovalEvent]:
-    """The newest delete or move row of each tombstoned address, one read per document
-    namespace; an older row is of an earlier deletion a restore undid, and does not
-    count."""
+    """The newest delete or move row of each tombstoned address that counts for its
+    tombstone (`deletions.removal_events`), one read per document namespace."""
     deleted_at: dict[DocRef, datetime] = {}
     for e in gone:
         head = facts.get(e.address)
@@ -148,10 +143,8 @@ async def _events(
         by_ns[dns][uri] = at
     out: dict[DocRef, RemovalEvent] = {}
     for dns, uris in sorted(by_ns.items()):
-        since = min(uris.values()) - EVENT_SLACK
-        for uri, event in (await document_state.removal_events(org, dns, uris, since)).items():
-            if event.ts >= uris[uri] - EVENT_SLACK:
-                out[(dns, uri)] = event
+        for uri, event in (await document_state.removal_events(org, dns, uris)).items():
+            out[(dns, uri)] = event
     return out
 
 

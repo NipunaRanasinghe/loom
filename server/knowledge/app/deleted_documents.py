@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -109,8 +109,12 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     why = await _why(org, ns, kept)
     past = await _past_retention(org, ns, kept, why.sources)
     writer = await row_in_scope(org, ns, Role.WRITER, hides_answer=False)
+    # Where moves took the page's documents, one check a place: a place named only when
+    # the caller may read it.
+    went = {e.moved_to for e in why.events.values() if e.event_type == "knowledge.move"}
+    seen = {p for p in sorted(went - {""}) if await row_in_scope(org, p, hides_answer=False)}
     entries = [
-        _entry(r, counts.get(r["source_uri"], RestorableCounts()), records, why, writer)
+        _entry(r, counts.get(r["source_uri"], RestorableCounts()), records, why, writer, seen)
         for r in kept
     ]
     for entry in entries:
@@ -135,16 +139,9 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     has no event of its own."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
-    first = min(r["deleted_at"] for r in rows)
-    got = await document_state.removal_events(
-        org, ns, [r["source_uri"] for r in rows], first - RETIREMENT_MATCH
+    events = await document_state.removal_events(
+        org, ns, {r["source_uri"]: r["deleted_at"] for r in rows}
     )
-    # An event older than the tombstone is of an earlier deletion a restore undid.
-    events = {
-        r["source_uri"]: got[r["source_uri"]]
-        for r in rows
-        if r["source_uri"] in got and got[r["source_uri"]].ts >= r["deleted_at"] - RETIREMENT_MATCH
-    }
     copies = [r for r in rows if _sources(r)]
     if not copies:
         return _Why(events, frozenset(), {}, (), {})
@@ -235,6 +232,7 @@ def _entry(
     records: Mapping[str, Sequence[Removal]],
     why: _Why,
     writer: bool,
+    seen: Collection[str],
 ) -> _KnowledgeListEntry:
     uri = r["source_uri"]
     sources = _sources(r)
@@ -253,8 +251,11 @@ def _entry(
         retirement=retirement,
     )
     actor = event.actor if event is not None else retirement.actor if retirement else ""
-    if reason == "moved":  # moved back, never restored: no restore brings its decisions back
+    moved_to = ""
+    if reason == "moved":
+        # Restored where it went, never here: no restore here brings its decisions back.
         counts = RestorableCounts(retired=counts.retired)
+        moved_to = event.moved_to if event is not None and event.moved_to in seen else ""
     link, date = source_fields.served(r["source_link"], r["source_modified_at"])
     return _KnowledgeListEntry(
         namespace=r["namespace"],
@@ -275,6 +276,7 @@ def _entry(
         deleted_reason=reason,
         deleted_source=source,
         deleted_by=actor if writer and actor != SYNC_WORKER_ACTOR else "",
+        moved_to=moved_to,
         decisions_retired=counts.retired,
         decisions_restorable=counts.restorable,
         decisions_restorable_until=counts.until,

@@ -27,7 +27,7 @@ from typing import Any, Literal
 from server.auth.authz import row_in_scope
 from server.core import org_quota
 from server.core.ch import own_write_reads
-from server.core.datetimes import as_aware_utc, naive_utc_now, naive_utc_now_ms
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -56,7 +56,6 @@ from server.knowledge.app import (
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id
 from server.knowledge.store import blobs
@@ -421,11 +420,12 @@ async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None
 
 async def _moved_to(doc: DocumentRow, deleted_at: datetime) -> str | None:
     """Where a move took the document, when its delete at `deleted_at` is a move's (the
-    address's newest removal row since then is `knowledge.move`): the namespace, or '' when
-    the caller may not read it, so the answer names no place it cannot see. None for a
-    delete."""
-    since = as_aware_utc(deleted_at) - RETIREMENT_MATCH
-    events = await document_state.removal_events(doc.org, doc.namespace, [doc.source_uri], since)
+    address's newest removal row that counts for it is `knowledge.move`): the namespace, its
+    one restore point, or '' when the caller may not read it, so the answer names no place
+    it cannot see. None for a delete."""
+    events = await document_state.removal_events(
+        doc.org, doc.namespace, {doc.source_uri: deleted_at}
+    )
     event = events.get(doc.source_uri)
     if event is None or event.event_type != "knowledge.move":
         return None

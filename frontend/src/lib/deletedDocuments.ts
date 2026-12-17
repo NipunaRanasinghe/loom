@@ -155,23 +155,27 @@ export function pastRetentionReason(row: Pick<KnowledgeEntry, "tags" | "deleted_
   return `Past ${retentionSource(row)}'s ${row.retention_days ?? 0}-day retention: restoring it would delete it for good at the next retention pass`;
 }
 
+/** A namespace in words (`placeLabel`), for where a move took a row. */
+type NameOf = (namespace: string) => string;
+const asIs: NameOf = (namespace) => namespace;
+
 /** A Recently deleted row's line: when and why it was deleted, and by whom, and with a
  *  Restore what comes back of its decisions. A row past its source's retention says so in
  *  place of the decisions, which no restore brings back. */
-export function deletedLine(row: KnowledgeEntry): string {
+export function deletedLine(row: KnowledgeEntry, nameOf: NameOf = asIs): string {
   if (row.past_retention)
-    return `${reasonLine({ ...row, decisions_restorable: 0, decisions_retired: 0 })} · ${pastRetentionReason(row)}`;
-  return reasonLine(row);
+    return `${reasonLine({ ...row, decisions_restorable: 0, decisions_retired: 0 }, nameOf)} · ${pastRetentionReason(row)}`;
+  return reasonLine(row, nameOf);
 }
 
-function reasonLine(row: KnowledgeEntry): string {
+function reasonLine(row: KnowledgeEntry, nameOf: NameOf): string {
   const day = utcDate(row.deleted_at);
   const on = day ? ` ${day}` : "";
   const who = row.deleted_by ? ` by ${row.deleted_by}` : "";
   const source = row.deleted_source ?? "";
   switch (row.deleted_reason) {
     case "moved":
-      return `Moved to another namespace${day ? ` on ${day}` : ""}${who}`;
+      return `Moved to ${row.moved_to ? nameOf(row.moved_to) : "another namespace"}${day ? ` on ${day}` : ""}${who}`;
     case "excluded":
       return `Excluded from ${source}${day ? ` on ${day}` : ""}${who}`;
     case "source_retired":
@@ -197,15 +201,21 @@ export type DeletedAction =
   | { kind: "let-in"; source: string }
   | { kind: "disabled"; reason: string; letIn: boolean };
 
-const MOVED_BACK = "A move took it to another place: restore it from that place's Recently deleted, or move it back.";
+/** Where a moved row is restored from: the place it went to, named when the caller reads it. */
+function movedBack(where: string): string {
+  return where
+    ? `A move took it to ${where}: restore it from ${where}'s Recently deleted, or move it back.`
+    : "A move took it to another place: restore it from that place's Recently deleted, or move it back.";
+}
 
-export function deletedAction(row: KnowledgeEntry): DeletedAction {
+export function deletedAction(row: KnowledgeEntry, nameOf: NameOf = asIs): DeletedAction {
   const source = row.deleted_source ?? "";
   const label = labelOf(row);
   if (row.past_retention)
     return { kind: "disabled", reason: pastRetentionReason(row), letIn: row.deleted_reason === "excluded" && !!source };
   if (row.deleted_reason === "excluded" && source) return { kind: "let-in", source };
-  if (row.deleted_reason === "moved") return { kind: "disabled", reason: MOVED_BACK, letIn: false };
+  if (row.deleted_reason === "moved")
+    return { kind: "disabled", reason: movedBack(row.moved_to ? nameOf(row.moved_to) : ""), letIn: false };
   if (row.deleted_reason === "store_retired") {
     return {
       kind: "confirm",

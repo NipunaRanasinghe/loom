@@ -20,9 +20,11 @@ from server.core import pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
-from server.knowledge.app import restore
+from server.knowledge.app import document_state, restore
 from server.knowledge.domain.removals import Removal
+from server.knowledge.store import deletions
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # The clock the handler reads (patched in `_World`): written three days before it,
 # deleted one day before it, inside the restore window.
@@ -50,6 +52,9 @@ def _doc(**over: Any) -> DocumentRow:
     }
     return DocumentRow(**{**fields, **over})
 
+
+# The audit rows' read, as `_World` replaces it.
+_REMOVAL_EVENTS = document_state.removal_events
 
 # A namespace list, as the saga reads it: from its scope.
 _LIST = [{"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces": ["team"]})}]
@@ -378,6 +383,31 @@ def test_a_moved_document_is_not_restored_and_says_where_it_went(
     # A delete's row restores.
     w.events = {"doc://a": moved._replace(event_type="knowledge.delete", moved_to="")}
     assert _restore().restored
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later delete call that found the document already gone, as a list read
+    before the move sends it, hides the move: its audit row is the newest, and the restore
+    brings the document back beside the moved copy."""
+    w = _World(monkeypatch, _doc())
+    w.readable = {"col-q3"}
+    move = {"from_namespace": "team", "source_uris": ["doc://a"]}
+    rows = [
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{_AT + timedelta(seconds=2)}', 'knowledge.move', 'acme', 'col-q3', 'human:bo', "
+        f"'{json.dumps(move)}'), "
+        f"('{_AT + timedelta(minutes=5)}', 'knowledge.delete', 'acme', 'team', 'human:cy', "
+        """'{"source_uri": "doc://a"}')""",
+    ]
+    monkeypatch.setattr(document_state, "removal_events", _REMOVAL_EVENTS)
+    monkeypatch.setattr(deletions, "_default_client", lambda: LocalCH(*rows))
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to) == (False, "moved", "col-q3")
+    assert w.inserted == []
 
 
 def test_a_delete_past_the_window_is_expired(monkeypatch: pytest.MonkeyPatch) -> None:

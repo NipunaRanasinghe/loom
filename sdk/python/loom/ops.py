@@ -19516,6 +19516,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     ]
     deleted_source: NotRequired[str]
     deleted_by: NotRequired[str]
+    moved_to: NotRequired[str]
     decisions_retired: NotRequired[int]
     decisions_restorable: NotRequired[int]
     decisions_restorable_until: NotRequired[Optional[str]]

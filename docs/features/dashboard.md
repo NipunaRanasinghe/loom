@@ -1736,7 +1736,9 @@ The Library (`/library`) holds knowledge documents. There a person can:
   a writer, and what a restore brings back of its decisions, with a search over the
   rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
   source may delete it again, and **Let back in…** removes an excluded copy from its
-  source's exclusion list ([restoring a deleted
+  source's exclusion list. A moved document's **Restore** stays in view, unavailable: its
+  reason names the place the move took it to, when you can read it, as the one it is
+  restored or moved back from ([restoring a deleted
   document](knowledge.md#restoring-a-deleted-document)); under **Memories**, a mined
   decision retired because its document was deleted offers **Restore its document…**,
   which restores the document and the decisions retired with it, beside **Restore this

@@ -2472,7 +2472,7 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
         ch=ch,
     )
-    await deletions.removal_events(ORG, NS, ["a.md", "b.md"], since, ch=ch)
+    await deletions.removal_events(ORG, NS, {"a.md": since, "b.md": since}, ch=ch)
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )

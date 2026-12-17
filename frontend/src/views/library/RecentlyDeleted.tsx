@@ -31,6 +31,7 @@ function matches(row: KnowledgeEntry, words: string[]): boolean {
 export function RecentlyDeleted({
   place,
   placeName,
+  placeLabel,
   writeReason,
   restores = true,
   onBack,
@@ -39,6 +40,8 @@ export function RecentlyDeleted({
   place: Place;
   /** The place in words, for the line under the toolbar. */
   placeName: string;
+  /** A namespace in words, for where a move took a row; the name as it is when absent. */
+  placeLabel?: (namespace: string) => string;
   /** Why the person may not restore or let back in here; null when they may. */
   writeReason: string | null;
   /** False on a repository's trunk, whose review restores nothing: the rows alone. */
@@ -105,7 +108,7 @@ export function RecentlyDeleted({
   const reload = () => setReads((n) => n + 1);
 
   const act = async (row: KnowledgeEntry) => {
-    const action = deletedAction(row);
+    const action = deletedAction(row, placeLabel);
     const label = labelOf(row);
     if (action.kind === "disabled") return;
     if (action.kind === "let-in") {
@@ -153,7 +156,7 @@ export function RecentlyDeleted({
       {shown !== null && shown.length > 0 && (
         <ul className="space-y-2" aria-label="Deleted documents">
           {shown.map((r) => {
-            const action = deletedAction(r);
+            const action = deletedAction(r, placeLabel);
             const letIn = action.kind === "let-in" || (action.kind === "disabled" && action.letIn);
             return (
               <li key={r.source_uri}>
@@ -176,7 +179,7 @@ export function RecentlyDeleted({
                 >
                   <div className="truncate text-sm font-medium">{labelOf(r)}</div>
                   {r.title && <div className="truncate text-xs text-text-muted">{r.source_uri}</div>}
-                  <div className="text-xs text-text-muted">{deletedLine(r)}</div>
+                  <div className="text-xs text-text-muted">{deletedLine(r, placeLabel)}</div>
                 </ListRow>
               </li>
             );

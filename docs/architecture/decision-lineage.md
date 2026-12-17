@@ -330,8 +330,10 @@ never revived over.
 Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
 cause; a privacy removal record of the gone head's `doc_id` (any document's when no row
 is left); a restorable removal record of that `doc_id` (`source_retired`,
-`store_retired`); the address's newest delete or move audit row within 60 seconds of the
-tombstone (`moved`, or `store_retired` for the sync's own delete); any other tombstone
+`store_retired`); the address's newest delete or move audit row from 60 seconds before
+the tombstone, a delete's row at most 60 seconds after it (a later one is of a call that
+found the document gone) (`moved`, or `store_retired` for the sync's own delete); any
+other tombstone
 (`deleted`); no row: `ttl` where documents expire, else `unknown`. A `deferred` privacy
 record is never a privacy cause: a held document stays restorable, and its decisions
 retire like any deleted document's. `copy_expired` and `excluded` are causes only the

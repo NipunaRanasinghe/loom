@@ -89,6 +89,9 @@ export interface KnowledgeEntry {
   deleted_source?: string;
   /** Who deleted, moved or excluded it, answered to the namespace's writers. */
   deleted_by?: string;
+  /** With `moved`: the namespace it went to, where it is restored or moved back from, when
+   *  the caller reads it. */
+  moved_to?: string;
   /** Decisions the cascade retired for it, and those a restore now brings back (by
    *  `decisions_restorable_until`, their memory ids in `decisions_restorable_ids`). */
   decisions_retired?: number;

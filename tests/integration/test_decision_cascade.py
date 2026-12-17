@@ -473,12 +473,12 @@ async def test_a_move_retires_the_decisions_as_moved_and_keeps_a_pinned_one(
         subject=ANA,
         is_service_account=False,
     )
-    since = datetime.now(UTC) - timedelta(minutes=1)
+    moved_at = datetime.now(UTC)
     move = {"org": org, "namespace": NS, "to_namespace": "elsewhere", "source_uris": [URI]}
     assert _as_ana(control_plane_url, token, "knowledge.move", move)["results"][0]["moved"]
     # The move's audit row lands after its answer; the cause is read from it.
     for _ in range(60):
-        if URI in await document_state.removal_events(org, NS, [URI], since):
+        if URI in await document_state.removal_events(org, NS, {URI: moved_at}):
             break
         await asyncio.sleep(0.5)
     counts = await _pass(org)

@@ -105,8 +105,10 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     reason = str(row.get("deleted_reason") or "")
     source = str(row.get("deleted_source") or "")
     who = f" by {row['deleted_by']}" if row.get("deleted_by") else ""
+    # Where a move took it, its one restore point, when the caller reads it.
+    went = str(row.get("moved_to") or "")
     words = CLI_TEXT[f"cli.deleted.{reason or 'person'}"].format(
-        who=who, source=source, cause=cause_words(reason)
+        who=who, source=source, cause=cause_words(reason), where=went or "another namespace"
     )
     head = "  ".join(
         part
@@ -133,7 +135,10 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
             CLI_TEXT["cli.deleted.not_restorable"].format(source=name),
         ]
     if reason == "moved":  # a restore would leave it in both places
-        return [f"{head}  {words}", CLI_TEXT["cli.deleted.move_back"]]
+        return [
+            f"{head}  {words}",
+            CLI_TEXT["cli.deleted.move_back"].format(where=went or "where it went"),
+        ]
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))

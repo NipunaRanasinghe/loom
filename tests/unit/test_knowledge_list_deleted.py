@@ -63,6 +63,7 @@ class _World:
         self.retirements: list[dict[str, Any]] = []
         self.counts: dict[str, RestorableCounts] = {}
         self.writer = True
+        self.readable: set[str] = set()  # the other namespaces the caller reads
         self.page_calls: list[dict[str, Any]] = []
         self.retirement_reads = 0
 
@@ -85,8 +86,8 @@ class _World:
         async def counts(org: str, ns: str, deleted: Any) -> Any:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
-        async def events(org: str, ns: str, uris: Any, since: Any) -> Any:
-            return {u: self.events[u] for u in uris if u in self.events}
+        async def events(org: str, ns: str, deleted_at: Any) -> Any:
+            return {u: self.events[u] for u in deleted_at if u in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
             return list(self.sources)
@@ -98,8 +99,8 @@ class _World:
             self.retirement_reads += 1
             return [r for r in self.retirements if r["source_name"] in names]
 
-        async def in_scope(org: str, ns: str, role: Any, **kw: Any) -> bool:
-            return self.writer
+        async def in_scope(org: str, ns: str, role: Any = None, **kw: Any) -> bool:
+            return self.writer if ns == "eng" else ns in self.readable
 
         monkeypatch.setattr(deleted_documents, "readable_namespaces", readable)
         monkeypatch.setattr(copy_freshness, "withheld", withheld)
@@ -172,9 +173,13 @@ async def test_a_moved_document_offers_no_decisions_to_restore(world: _World) ->
         )
     }
     (row,) = (await world.page()).rows
-    assert row["deleted_reason"] == "moved"
+    assert (row["deleted_reason"], row["moved_to"]) == ("moved", "")
     assert (row["decisions_retired"], row["decisions_restorable"]) == (4, 0)
     assert (row["decisions_restorable_until"], row["decisions_restorable_ids"]) == (None, [])
+    # Where it went, the one place it is restored from, when the caller reads it.
+    world.readable = {"col-q3"}
+    (row,) = (await world.page()).rows
+    assert row["moved_to"] == "col-q3"
 
 
 async def test_a_document_removed_for_privacy_is_not_listed(world: _World) -> None:
@@ -231,17 +236,6 @@ async def test_a_copy_with_no_event_matches_its_sources_retirement(world: _World
     ]
     (row,) = (await world.page()).rows
     assert (row["deleted_reason"], row["deleted_source"]) == ("copy_expired", "drive")
-
-
-async def test_an_event_older_than_the_tombstone_is_an_earlier_deletion(world: _World) -> None:
-    world.rows = [doc("q4.md")]
-    world.events = {
-        "q4.md": RemovalEvent(
-            "knowledge.move", "human:ana", (AT - timedelta(hours=1)).replace(tzinfo=UTC)
-        )
-    }
-    (row,) = (await world.page()).rows
-    assert row["deleted_reason"] == ""
 
 
 async def test_the_cursor_continues_after_the_last_row(world: _World) -> None:

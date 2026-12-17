@@ -8504,6 +8504,7 @@ export interface KnowledgeListEntry {
   deleted_reason?: "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
   deleted_source?: string;
   deleted_by?: string;
+  moved_to?: string;
   decisions_retired?: number;
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;

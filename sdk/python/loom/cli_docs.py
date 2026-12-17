@@ -449,7 +449,7 @@ CLI_TEXT: Mapping[str, str] = {
     # `loom docs deleted`: why each document was deleted (`deleted_reason`; `person` for
     # "" too), what a restore brings back, and the lines under it.
     "cli.deleted.person": "deleted{who}",
-    "cli.deleted.moved": "moved to another namespace{who}",
+    "cli.deleted.moved": "moved to {where}{who}",
     "cli.deleted.source_retired": "deleted{who}; {cause}: {source} was removed",
     "cli.deleted.store_retired": "deleted; {cause}: {source} no longer lists it",
     "cli.deleted.copy_expired": "deleted; {cause}: {source}'s connection expired or lost access",
@@ -468,9 +468,7 @@ CLI_TEXT: Mapping[str, str] = {
         "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
     ),
     "cli.deleted.let_in": "  let back in: {command}",
-    "cli.deleted.move_back": (
-        "  not restorable here: restore it, or move it back, from where it went"
-    ),
+    "cli.deleted.move_back": "  not restorable here: restore it, or move it back, from {where}",
     "cli.deleted.more": "more: {command}",
     # `loom docs from-code`: a drafted document, who publishes it and the review commands;
     # a tree's rows, why it stopped and the command that goes on; what was left out.

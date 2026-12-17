@@ -1046,11 +1046,7 @@ nothing was deleted.
 
 `knowledge.move` ([moving documents](../features/knowledge.md#moving-documents)) writes each
 document into the namespace it goes to, then deletes it where it was, so a cut-off move
-leaves the document in both places and never in neither. A restore where it was answers
-`moved` from the move's own audit row, written once the call's documents have moved: a
-restore before that row lands, or after an audit write that failed (audit writes fail
-open), finds a plain delete and restores the document, which then stands in both places
-as after a cut-off move. Per document, it reads the place it
+leaves the document in both places and never in neither. Per document, it reads the place it
 goes and answers `exists` for another live document there before it writes anything; under
 the claims it reads both again. It then stores the original and the extraction artifact in
 the new namespace, outside any claim (an original no row names yet is the sweep's, as any
@@ -1058,6 +1054,16 @@ upload whose row did not land). An original held as a ClickHouse row is copied i
 ClickHouse; one in the bucket, or one moved there meanwhile, is read and written again under
 the new namespace's place there. An original an erasure took (`blob_erased_at` on the
 document) is not copied, even when the bytes of its sha are still kept for another upload.
+
+A restore where it was answers `moved` from the move's own audit row, written once the
+call's documents have moved. Against the address's tombstone, that row counts however late
+it lands, and a delete row only within a minute after it: a delete's row lands right after
+its own tombstone, so a later delete call that found the document already gone, as one
+from a list read before the move, does not hide the move. The newest row that counts
+wins. A restore finds a plain delete, and restores the document, which then stands in
+both places as after a cut-off move, in three cases: before the move's row lands, after
+an audit write that failed (audit writes fail open), and when such a delete call's row
+lands within that minute and after the move's row.
 
 Then, under the source's claim in both namespaces, taken in sorted order and not waited for
 (a held source answers `busy` at once), it refuses (`busy`) when either place changed since

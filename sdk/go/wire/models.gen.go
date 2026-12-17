@@ -9637,6 +9637,7 @@ type KnowledgeListEntry struct {
 	DeletedReason            *string                     `json:"deleted_reason,omitempty"`
 	DeletedSource            *string                     `json:"deleted_source,omitempty"`
 	DeletedBy                *string                     `json:"deleted_by,omitempty"`
+	MovedTo                  *string                     `json:"moved_to,omitempty"`
 	DecisionsRetired         *int64                      `json:"decisions_retired,omitempty"`
 	DecisionsRestorable      *int64                      `json:"decisions_restorable,omitempty"`
 	DecisionsRestorableUntil Optional[string]            `json:"decisions_restorable_until,omitempty"`

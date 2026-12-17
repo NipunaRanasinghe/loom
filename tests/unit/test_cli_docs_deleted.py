@@ -342,7 +342,12 @@ def test_a_moved_document_prints_no_restore_command(
     _, code, lines, _ = _deleted(wired, capsys, _page(row))
     assert code == 0
     assert lines[0].endswith("  moved to another namespace by dana")
-    assert lines[1:] == [CLI_TEXT["cli.deleted.move_back"]]
+    assert lines[1:] == ["  not restorable here: restore it, or move it back, from where it went"]
+    # Where it went, when the caller reads it: the one place it is restored from.
+    row = _row("moved", deleted_by="dana", moved_to="col-q3")
+    _, _, lines, _ = _deleted(wired, capsys, _page(row))
+    assert lines[0].endswith("  moved to col-q3 by dana")
+    assert lines[1:] == ["  not restorable here: restore it, or move it back, from col-q3"]
 
 
 def test_a_copy_past_its_sources_retention_prints_no_restore_command(

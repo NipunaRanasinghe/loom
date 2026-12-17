@@ -5,7 +5,7 @@ text is read."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -121,14 +121,15 @@ class RemovalEvent(NamedTuple):
 
 
 async def removal_events(
-    org: str, namespace: str, uris: Iterable[str], since: datetime
+    org: str, namespace: str, deleted_at: Mapping[str, datetime]
 ) -> dict[str, RemovalEvent]:
-    """The newest delete, bulk delete or move of each address since `since`: the source
+    """The newest delete, bulk delete or move of each address that counts for its
+    tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
     namespace's rows, and each move's own row, written where the documents went, that
     names this namespace as where they came from. An address with none is absent."""
     from server.knowledge.store import deletions
 
-    rows = await deletions.removal_events(org, namespace, list(uris), since)
+    rows = await deletions.removal_events(org, namespace, deleted_at)
     return {
         str(r["source_uri"]): RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])

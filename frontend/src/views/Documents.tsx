@@ -2555,6 +2555,7 @@ export function Documents() {
           <RecentlyDeleted
             place={{ org: identity.org, namespace: identity.namespace }}
             placeName={repository || placeLabel(identity.namespace)}
+            placeLabel={placeLabel}
             writeReason={writeReason}
             restores={!repository}
             onBack={() => setDeletedFor(null)}

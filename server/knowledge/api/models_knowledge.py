@@ -1655,6 +1655,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # the delete's audit row, for namespace writers; '' for other callers, for a sync's
     # own delete and when no row names it.
     deleted_by: str = ""
+    # With `moved`: the namespace the move took it to, where it is restored or moved back
+    # from, when the caller may read it; "" otherwise.
+    moved_to: str = ""
     # Decisions the cascade retired for it (any age), in namespaces the caller may read.
     decisions_retired: int = 0
     # Of those, the ones a restore now brings back (retired less than 14 days ago, or not

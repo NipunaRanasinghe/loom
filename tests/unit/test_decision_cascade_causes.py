@@ -84,13 +84,13 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.events: dict[str, RemovalEvent] = {}
-        self.event_reads: list[tuple[str, list[str], datetime]] = []
+        self.event_reads: list[tuple[str, dict[str, datetime]]] = []
         self.retention_days = 0
         self.postgres = False
 
-        async def removal_events(org: str, ns: str, uris: Any, since: datetime) -> Any:
-            self.event_reads.append((ns, sorted(uris), since))
-            return {u: self.events[u] for u in uris if u in self.events}
+        async def removal_events(org: str, ns: str, deleted_at: Any) -> Any:
+            self.event_reads.append((ns, dict(deleted_at)))
+            return {u: self.events[u] for u in deleted_at if u in self.events}
 
         async def retention(org: str, ns: str) -> int:
             return self.retention_days
@@ -244,17 +244,6 @@ async def test_a_record_of_an_earlier_document_at_the_address_does_not_count(
         "deleted",
         None,
     )
-
-
-@pytest.mark.asyncio
-async def test_an_audit_row_older_than_the_tombstone_is_of_an_earlier_deletion(
-    world: _World,
-) -> None:
-    """Fails when a move a restore undid names the cause of a later delete."""
-    world.events[URI] = _event("knowledge.move", at=T0 - timedelta(days=2))
-    assert await world.cause(_head()) == ("deleted", None)
-    world.events[URI] = _event("knowledge.move", at=T0 + timedelta(seconds=30))
-    assert await world.cause(_head()) == ("moved", None)
 
 
 @pytest.mark.asyncio

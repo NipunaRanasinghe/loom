@@ -4862,7 +4862,8 @@ document removed for privacy is not listed. It combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
 carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
 removal deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `decisions_retired`, the decisions the cascade
+sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
+went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
 `decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
@@ -4880,7 +4881,8 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
 that restores it, the `loom call knowledge.source.exclude` command that lets an excluded
-copy back in, or for a moved document that it is restored, or moved back, from where it went;
+copy back in, or for a moved document that it is restored, or moved back, from the
+namespace it went to (named when the caller reads it);
 `--cursor` continues from the `more:` line it prints. A printed
 command names the `--server`, `--profile` and `--org` the listing was run with. It exits
 0 when a document was listed, 1 when none was, 2 when it could not run.

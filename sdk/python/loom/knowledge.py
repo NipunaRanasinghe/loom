@@ -785,10 +785,12 @@ class KnowledgeClient:
         bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
         `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
         `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
-        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        `deleted_source`, `deleted_by`, `moved_to` (for `moved`, the namespace it went to
+        when the caller reads it) and the decisions a restore brings back
         (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
         `decisions_restorable_ids`). An `excluded` document is let back in through
-        `knowledge.source.exclude` `remove`, and a `moved` one moved back, not restored.
+        `knowledge.source.exclude` `remove`; a `moved` one is not restored here: restore
+        it, or move it back, from where it went.
 
         Raises `NotAppliedError` when the server that answered does not know `delimiter`,
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
