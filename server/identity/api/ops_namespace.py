@@ -266,7 +266,8 @@ namespace_mark_seen = Operation(
     required_role=Role.VIEWER,
     writes=True,
     audit=False,
-    # The handler writes only the caller's own visit row, on a namespace a role map names.
+    # The handler writes only the caller's own visit row; a token with a role map, only on a
+    # namespace its map names (`_refuse_outside_role_map`).
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )

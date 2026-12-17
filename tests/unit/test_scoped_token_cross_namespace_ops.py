@@ -134,8 +134,9 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def _by_id(memory_id: str, *, namespace: str, **_: Any) -> MemoryRow | None:
         return _memory(namespace) if memory_id == _MID else None
 
-    async def _insert(rows: list[dict[str, Any]], documents: Any = (), **_: Any) -> None:
+    async def _insert(rows: list[dict[str, Any]], documents: Any = (), **_: Any) -> bool:
         written.extend(rows)
+        return True  # published, as on ClickHouse
 
     async def _none(*_: Any, **__: Any) -> None:
         return None

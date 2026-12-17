@@ -70,6 +70,9 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _noop(*a: Any, **kw: Any) -> None:
         return None
 
+    async def _published(*a: Any, **kw: Any) -> bool:
+        return True
+
     async def _plain(org: str, namespace: str) -> bool:
         return False
 
@@ -81,7 +84,7 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr("server.observability.audit.emit", _emit)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _noop)
-    monkeypatch.setattr(memory_repo, "insert_documented_versions", _noop)
+    monkeypatch.setattr(memory_repo, "insert_documented_versions", _published)
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)
     monkeypatch.setattr(memory_repo, "get_by_key", _by_key)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _noop)

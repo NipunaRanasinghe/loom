@@ -794,7 +794,7 @@ accepts it judges it against what the namespace holds.
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |
-| `pattern_type` | `substring` (default, matched in any case) or `regex` (matched as written).        |
+| `pattern_type` | `substring` (default, ASCII letters in any case) or `regex` (matched as written).  |
 | `scope`        | `namespace` (default), `org` (needs org admin) or `global` (needs platform admin). |
 | `reason`       | Stored on the pattern and returned with every refusal.                             |
 | `sweep`        | Also tombstone the live rows the pattern already matches.                          |
@@ -808,8 +808,10 @@ does not match there, and `caf\u00e9` does; a JSON request body escapes that bac
 (`"pattern": "caf\\u00e9"`). A regex is matched against the same text: it escapes the
 backslash (a lone `\u` is refused as an invalid pattern; write `caf\\u00e9`),
 and it anchors the start of a string value on the quote (`^"secret`, not `^secret`). A
-substring pattern matches in any case: `User prefers` refuses `user prefers tabs` too. A
-regex matches as written; `(?i)` makes it ignore case.
+substring pattern matches ASCII letters in any case: `User prefers` refuses `user prefers
+tabs` too. A non-ASCII letter is matched by its escape, which differs between cases:
+the substring `caf\u00e9` refuses `café` but not `CAFÉ`. A regex matches as written;
+`(?i)` makes it ignore case.
 
 `observe.record` and `decision.record` check other text. An observation's narrative holds
 a string tool input, output or error as sent and any other value as its JSON text, and a
@@ -878,9 +880,9 @@ section of Settings (`<server>/settings?tab=memory`) manage patterns. The add fo
 and after each add) or as **Regular expression** (`regex`), and each listed pattern names
 its type in the same words. The patterns Settings suggests are regular expressions, and
 choosing one sets that type. Two notes under the form state the matching rule above: text
-matches wherever it appears, in any case; a regular expression is RE2 syntax of at
-most 256 characters and matches as written, so `(?i)` makes it ignore case; and a pattern is
-matched against the value as stored, its JSON text.
+matches wherever it appears, its ASCII letters in any case; a regular expression is RE2
+syntax of at most 256 characters and matches as written, so `(?i)` makes it ignore case;
+and a pattern is matched against the value as stored, its JSON text.
 Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
 person's data, use [erasure](./retention-and-erasure.md#erasure).
 
@@ -930,8 +932,8 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 - **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
   namespace. Any other writer settles its own contradiction with `memory.update` on the
   peer the `next` hint names.
-- **A pattern matches values, not keys**, a substring pattern in any case and a regex as
-  written. On `memory.set`, `memory.update` and the bulk and extraction paths it reads the
+- **A pattern matches values, not keys**, a substring pattern's ASCII letters in any case
+  and a regex as written. On `memory.set`, `memory.update` and the bulk and extraction paths it reads the
   value's stored JSON text, so a non-ASCII character, a quote or a line break in the value
   is matched by its escape there. An observation's string tool fields and a decision's
   fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).

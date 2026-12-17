@@ -8,7 +8,9 @@ no search, even for its exact text, until the worker fills it.
 
 These tests fail when a copy is written without its search document, when the document's
 identity, version, hash or texts are not the copy's and the embedder's, when a 'high' copy
-is given one, and when a copy is written although its embedding failed."""
+is given one, when a copy is written although its embedding failed, when a copy whose
+publication is pending under the Postgres authority answers as written, and when a copy on
+ClickHouse does not fold its document into the BM25 statistics as a late write."""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import pg_lease
 from server.core.hashing import sha256_value_json
 from server.embedding import get_embedder
 from server.memory import store as memory_repo
@@ -63,7 +66,11 @@ class _Writes:
     plain: list[dict[str, Any]] = field(default_factory=list)
     documented: list[tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=list)
     queued: list[dict[str, Any]] = field(default_factory=list)
+    audited: list[str] = field(default_factory=list)
+    indexed: list[dict[str, Any]] = field(default_factory=list)
     source: MemoryRow = field(default_factory=lambda: _row("A"))
+    # What `insert_documented_versions` answers: False while the publication is pending.
+    published: bool = True
 
     def rows(self) -> list[dict[str, Any]]:
         return self.plain + [row for row, _ in self.documented]
@@ -81,7 +88,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
         rows: list[dict[str, Any]], documents: list[dict[str, Any]], **_: Any
     ) -> bool:
         seen.documented.extend(zip(rows, documents, strict=True))
-        return True
+        return seen.published
 
     async def _queued(rows: list[dict[str, Any]], **_: Any) -> None:
         seen.queued.extend(rows)
@@ -98,6 +105,12 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     async def _plain_ns(org: str, namespace: str) -> bool:
         return False
 
+    async def _audit(*, event_type: str, **_: Any) -> None:
+        seen.audited.append(event_type)
+
+    def _late(rows: list[dict[str, Any]], **_: Any) -> None:
+        seen.indexed.extend(rows)
+
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _plain)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _documented)
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", _queued)
@@ -105,7 +118,8 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _none)
     monkeypatch.setattr("server.memory.app.copy_ops.hear_new_rows", _none)
-    monkeypatch.setattr("server.observability.audit.emit", _none)
+    monkeypatch.setattr("server.observability.audit.emit", _audit)
+    monkeypatch.setattr("server.memory.app.after_write.index_late_rows", _late)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr("server.auth.authz.may_be_restricted", _plain_ns)
     set_current_auth(
@@ -200,3 +214,31 @@ async def test_a_copy_whose_embedding_fails_writes_nothing(
     with pytest.raises(RuntimeError, match="provider is down"):
         await copy()
     assert writes.rows() == [] and writes.queued == []
+
+
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_copy_whose_publication_is_pending_answers_503_after_its_audit(
+    writes: _Writes, copy: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a committed copy whose ClickHouse rows the lanes still
+    owe answers PUBLICATION_PENDING, as memory.set does, once its audit row is filed; the
+    lane that publishes it folds it into the BM25 statistics."""
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    writes.published = False
+    with pytest.raises(pg_lease.PublicationPending):
+        await copy()
+    assert len(writes.documented) == 1 and len(writes.audited) == 1
+    assert writes.indexed == []
+
+
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_copy_on_clickhouse_folds_its_document_into_the_bm25_statistics(
+    writes: _Writes, copy: Any
+) -> None:
+    """Its version is drawn before the embedding call, so a slow embed makes it a late row
+    the statistics' own pass misses, as memory.set's (`after_write.index_late_rows`)."""
+    await copy()
+    ((_, document),) = writes.documented
+    assert writes.indexed == [document]

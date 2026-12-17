@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -23,6 +24,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
+from server.memory.app import after_write
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
@@ -157,17 +159,23 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
     )
 
 
-async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> None:
+async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     """Store a copy a person asked for with its search document (`_search_document`), so a
     search finds it as soon as the call answers, as one memory.set wrote; a copy that has
-    none is stored alone."""
+    none is stored alone. Whether it reached ClickHouse: False while its publication is
+    pending under the Postgres authority, which the caller answers after its audit."""
     import server.memory.store as memory_repo
 
     document = await _search_document(row, value)
     if document is None:
         await memory_repo.insert_memory_versions([row], ch=ch)
-    else:
-        await memory_repo.insert_documented_versions([row], [document], ch=ch)
+        return True
+    published = await memory_repo.insert_documented_versions([row], [document], ch=ch)
+    # Its version was drawn before the embedding call: a slow one indexes its own BM25
+    # stats, as memory.set's does (under Postgres the lane that sends it does).
+    if not pg.enabled():
+        after_write.index_late_rows([document], ch=ch)
+    return published
 
 
 async def copy_one(
@@ -356,7 +364,7 @@ async def handle_memory_cross_promote(
         from_namespace=input.from_namespace,
         actor=acting_actor(),
     )
-    await _write_copy(row, src.value, ch=ch)
+    published = await _write_copy(row, src.value, ch=ch)
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -378,6 +386,8 @@ async def handle_memory_cross_promote(
         },
         request_id=target_memory_id,
     )
+    if not published:
+        raise pg_lease.PublicationPending()
 
     return MemoryCrossPromoteOutput(
         promoted=True,
@@ -475,7 +485,7 @@ async def handle_memory_copy_to(
         from_namespace=input.from_namespace,
         actor=acting_actor(),
     )
-    await _write_copy(row, src.value, ch=ch)
+    published = await _write_copy(row, src.value, ch=ch)
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -495,6 +505,8 @@ async def handle_memory_copy_to(
         },
         request_id=target_memory_id,
     )
+    if not published:
+        raise pg_lease.PublicationPending()
 
     return MemoryCopyToOutput(
         copied=True,

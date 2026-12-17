@@ -836,11 +836,12 @@ _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the ca
 _OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
-# The most of one namespace's guide the section serves, its head line included: a team's
-# guide of a few sections, its last one (often its gotchas) too. A guide is served beside
-# the pins' share, so a section with no guide is no longer for it; one past this is cut
-# here, with the call that reads it whole.
-_OTHER_GUIDE_CHARS = 2_000  # not a setting: bounds the section at its budget plus three of these
+# The characters every guide the section serves shares, each head line and the newline
+# after each included (`_other_guide_items`): a team's guide of a few sections, its last
+# one (often its gotchas) too, when it is the only one. The guides are served beside the
+# pins' share, so a section with no guide is no longer for them, and the session primer the
+# section opens stays within what a hook's text shows whole.
+_OTHER_GUIDES_CHARS = 2_000  # not a setting: bounds the section at its budget plus this
 
 
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
@@ -902,6 +903,26 @@ async def _other_namespaces_to_serve(
         read += len(batch)
     rest = [other.namespace for other in found[_OTHER_NAMESPACES:]] + taken[read:]
     return found[:_OTHER_NAMESPACES], rest
+
+
+def _other_guide_items(served: list[_OtherNamespace]) -> list[str]:
+    """Each served namespace's guide item ('' for none), from the one allowance the guides
+    share (`_OTHER_GUIDES_CHARS`), split evenly between the guides left: a guide that fits
+    its share is served whole, what it leaves goes to the guides after it, and one past its
+    share is cut with the call that reads it whole."""
+    left = _OTHER_GUIDES_CHARS
+    guides = sum(1 for other in served if other.guide.found)
+    items: list[str] = []
+    for other in served:
+        if not other.guide.found:
+            items.append("")
+            continue
+        # A share ends with the newline that joins the item to the next part.
+        item = _other_guide_item(other.namespace, other.guide, left // guides - 1)
+        items.append(item)
+        left -= len(item) + 1 if item else 0
+        guides -= 1
+    return items
 
 
 def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
@@ -984,8 +1005,8 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     what a shared namespace's members agreed every session starts with. Pins only, never the
     newest rows, so the bytes change only when someone pins, unpins or edits a guide, a
     pin lapses, or a PR or issue a pin names merges or closes. The section's budget is
-    split evenly between the namespaces served for their pinned rows, and each guide is
-    served beside its namespace's share, whole up to `_OTHER_GUIDE_CHARS`; the namespaces
+    split evenly between the namespaces served for their pinned rows, and the guides are
+    served beside it from one allowance they share (`_other_guide_items`); the namespaces
     whose pinned rows did not all fit are named in the section's `pins_cut`. Nothing for a
     request narrowed to one user or session. A failed guide or pin read raises, and the
     section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
@@ -1016,8 +1037,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     start = 0
     # The guide items and the newline after each, served beside the shares.
     guides_chars = 0
-    for other in served:
-        guide = _other_guide_item(other.namespace, other.guide, _OTHER_GUIDE_CHARS)
+    for other, guide in zip(served, _other_guide_items(served), strict=True):
         end = start + len(other.pins)
         packed = _other_pins(
             other.namespace,

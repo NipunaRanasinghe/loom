@@ -87,13 +87,13 @@ def test_acknowledging_a_grant_puts_the_namespace_in_the_next_pack(
     assert after["stable_sections"][0] == "other_namespaces"
 
 
-def test_the_event_row_holds_the_estimate_and_the_team_section_is_at_most_400(
+def test_the_event_row_holds_the_estimate_and_the_team_section_is_within_its_bound(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when the event row of a pack does not hold the answer's `tokens_estimate` as
     `out_pack_tokens`, when `out_pack_sections` differs from the answer's blocks, or when
     the size it records for a taken-up namespace's guide and five pins is absent or over
-    the 400 tokens the section may add."""
+    what the section may add: 400 tokens of pins and the 500 its guides share."""
     s = shared_namespace(control_plane_url, mint_test_token)
     team = {"namespace": s.team}
     guide = {"content": "Keys are area/topic. " * 20, "summary": "Team rules"}
@@ -132,7 +132,7 @@ def test_the_event_row_holds_the_estimate_and_the_team_section_is_at_most_400(
     assert args["out_pack_tokens"] == str(out["tokens_estimate"])
     sections = dict(pair.split("=") for pair in args["out_pack_sections"].split(","))
     assert sections == {b["section"]: str(b["tokens_estimate"]) for b in out["blocks"]}
-    assert 0 < int(sections["other_namespaces"]) <= 400
+    assert 0 < int(sections["other_namespaces"]) <= 400 + 500
     # The row holds sizes and section names, never what a section printed.
     assert not any("Tuesday" in value for value in args.values())
 

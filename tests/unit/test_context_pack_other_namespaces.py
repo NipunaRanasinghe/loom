@@ -587,7 +587,8 @@ def test_a_guide_past_its_ceiling_is_cut_with_its_pointer_beside_the_pins(world:
     assert out.section_meta["other_namespaces"]["truncated"] is False
 
 
-# The most of one namespace's guide the section serves, its head line included.
+# The characters the guides one section serves share, each head line and the newline after
+# each included: a guide served alone has them all.
 GUIDE_CHARS = 2000
 
 
@@ -615,11 +616,17 @@ def test_a_guide_under_its_ceiling_is_served_whole(world: _World) -> None:
     assert out.section_meta["other_namespaces"]["truncated"] is False
 
 
-def test_three_guides_under_their_ceiling_are_each_served_whole(world: _World) -> None:
-    """Fails when three guides share one namespace's budget, which cuts each to about 260
-    characters."""
+def _guides(body: str) -> list[str]:
+    """The guide items of a section, in order: an item's own lines are indented."""
+    items = f"\n{body}".split("\n- [")[1:]
+    return [f"- [{item}" for item in items if item.startswith("guide:")]
+
+
+def test_three_short_guides_are_each_served_whole(world: _World) -> None:
+    """Fails when three guides that fit the allowance together share one namespace's
+    budget, which cuts each to about 260 characters."""
     for name in ("team-a", "team-b", "team-c"):
-        world.take_up(name, guide=_team_guide(8), rows=[_row(name, "rule", f"Rule of {name}.")])
+        world.take_up(name, guide=_team_guide(1), rows=[_row(name, "rule", f"Rule of {name}.")])
     out = world.pack()
     body = out.sections["other_namespaces"]
     assert body.count("Never write to prod-shared from a sandbox.") == 3
@@ -627,9 +634,44 @@ def test_three_guides_under_their_ceiling_are_each_served_whole(world: _World) -
     assert all(f"Rule of {name}." in body for name in ("team-a", "team-b", "team-c"))
     meta = out.section_meta["other_namespaces"]
     assert meta["truncated"] is False and meta["pins_cut"] == []
-    # On top of `token_budget` whole: the pins' 1,600 characters and the three guides.
+    # On top of `token_budget` whole: the pins' 1,600 characters and the guides.
     assert meta["added_chars"] == len(_tagged(out)) + 2
-    assert len(body) <= 1600 + 3 * (GUIDE_CHARS + 1)
+    assert len(body) <= 1600 + GUIDE_CHARS
+
+
+def test_a_short_guide_passes_what_it_leaves_to_the_next(world: _World) -> None:
+    """Fails when the allowance is split evenly whatever each guide uses: the second
+    guide, longer than half of it, fits only in what the first one left."""
+    world.take_up("team-a", guide=_team_guide(1), rows=[_row("team-a", "rule", "Rule a.")])
+    world.take_up("team-b", guide=_team_guide(5), rows=[_row("team-b", "rule", "Rule b.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    first, second = _guides(body)
+    assert len(second) > GUIDE_CHARS // 2
+    assert body.count("Never write to prod-shared from a sandbox.") == 2
+    assert "namespace.guide_get" not in body
+    assert len(first) + len(second) + 2 <= GUIDE_CHARS
+
+
+def test_three_guides_at_the_limit_share_the_allowance(world: _World) -> None:
+    """Fails when each of three long guides is served up to the whole allowance, which
+    takes the section, and the session primer it opens, about 4,000 characters past it."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(name, guide="A long guide line.\n" * 120, rows=[_row(name, "r", "R.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    guides = _guides(body)
+    assert len(guides) == 3
+    assert all(
+        g.endswith("namespace.guide_get namespace=" + n + ")")
+        for g, n in zip(guides, ("team-a", "team-b", "team-c"), strict=True)
+    )
+    assert sum(len(g) + 1 for g in guides) <= GUIDE_CHARS
+    meta = out.section_meta["other_namespaces"]
+    assert meta["added_chars"] == len(_tagged(out)) + 2
+    assert meta["added_chars"] <= 1600 + GUIDE_CHARS + len(
+        "<other_namespaces>\n\n</other_namespaces>\n\n"
+    )
 
 
 def test_a_section_with_no_guide_stays_within_its_budget(world: _World) -> None:

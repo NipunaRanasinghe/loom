@@ -222,8 +222,9 @@ async def test_join_private_namespace_lands_pending(control_plane_url) -> None:
     body = r.json()
     assert body["joined"] is False, body
     assert body["status"] == "pending", body
-    # No active grant → no read access until an admin approves.
-    assert body["requested_role"] == "writer", body
+    # No active grant → no read access until an admin approves. A join that names no
+    # role asks for viewer.
+    assert body["requested_role"] == "viewer", body
 
 
 @pytest.mark.asyncio

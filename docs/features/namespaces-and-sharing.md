@@ -745,13 +745,15 @@ member's own namespace starts with the team's standing rules without asking for 
   When one of the section's reads fails the section is left out, the rest of the pack is
   served, and `degraded` names `other_namespaces_dropped`.
 - **Its size.** The pinned rows have 400 tokens (1,600 characters) in every mode, split
-  evenly between the namespaces served. Each guide is served beside its namespace's
-  share, whole up to 2,000 characters (about 500 tokens) with its head line; a longer one
-  is cut there and ends with `(full text: namespace.guide_get namespace=<namespace>)`. So
-  the section holds at most 400 tokens with no guide, and about 1,900 with three guides
-  at their ceiling. A pinned row that does not fit in the share is not served, nor are
-  the rows after it, except after a session's hint note (`hint:<session>`), which is left
-  out alone, and `section_meta.other_namespaces.pins_cut` names the namespace. One
+  evenly between the namespaces served. The guides are served beside them from one
+  allowance of 2,000 characters (about 500 tokens), head lines included, split evenly
+  between the guides served: a guide that fits its share is served whole and passes what
+  it leaves to the guides after it, and a longer one is cut there and ends with
+  `(full text: namespace.guide_get namespace=<namespace>)`. So the section holds at most
+  400 tokens with no guide, and about 900 with any number of guides. A pinned row that
+  does not fit in the share is not served, nor are the rows after it, except after a
+  session's hint note (`hint:<session>`), which is left out alone, and
+  `section_meta.other_namespaces.pins_cut` names the namespace. One
   namespace's share holds five rows of a line each; with three namespaces, a share holds
   about two. `section_token_budgets` changes the pinned rows' size, not the guides':
   `{"other_namespaces": 800}`.

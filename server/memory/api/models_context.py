@@ -55,7 +55,7 @@ class ContextPackInput(_Identity):
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
-    # section, which adds at most 400 and 500 for each guide it serves, and the
+    # section, which adds at most 400, plus a 500-token allowance its guides share, and the
     # `taken_up_memories` section, which adds at most 300; a longer pack is cut and
     # `truncated` is set. No other section is shorter with those three than without.
     token_budget: int = Field(default=2000, ge=200, le=12000)
@@ -261,7 +261,7 @@ class ContextPackOutput(BaseModel):
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 with 500 for each guide, and 300 tokens).
+    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
     rendered: str
     # Each section's body by name, in block order; sections that rendered nothing are absent.
     sections: dict[str, str]

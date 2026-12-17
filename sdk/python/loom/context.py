@@ -239,8 +239,8 @@ class ContextClient:
             for each published skill of the caller's namespaces) and the
             other_namespaces section (the guide and pinned rows of the other
             namespaces the caller has taken up) are served on top of it, at
-            most 200 and 400 tokens more, and leave the other sections as
-            they are. Sections get per-mode
+            most 200 tokens and 400 plus a 500-token allowance its guides
+            share, and leave the other sections as they are. Sections get per-mode
             shares, overridable via `section_token_budgets` (keys:
             working_memory, memory_stack, profile, memories, procedures,
             decisions, knowledge, conversations). `top_k` is likewise bounded 1-20.

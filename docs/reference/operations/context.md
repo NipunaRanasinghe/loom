@@ -89,7 +89,7 @@ Retrieve task context by passing the task as `query`.
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
-| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400 and 500 for each guide it serves, and the… |
+| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, plus a 500-token allowance its guides share, and… |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
 | `exclude_keys` | `list[str]` | *(computed)* | Memory keys the caller already holds, for a pack with a `query`: the search behind the memories and decisions sections drops them before it cuts its `top_k` hits, so the next hits take their places. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
@@ -113,7 +113,7 @@ Retrieve task context by passing the task as `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 with 500 for each guide, and 300 tokens). |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 plus 500 its guides share, and 300 tokens). |
 | `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
 | `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
