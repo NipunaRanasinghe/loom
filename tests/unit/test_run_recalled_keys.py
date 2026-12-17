@@ -21,7 +21,7 @@ def test_recalled_keys_is_a_distinct_field_from_memories_used() -> None:
     # It rides the metadata, not the usage ledger: the complete handler folds
     # it into `meta` and no usage-event branch reads it.
     src = inspect.getsource(hr._complete)
-    assert 'meta["recalled_keys"] = _merge_recalled(' in src
+    assert 'meta["recalled_keys"] = _merge_recalled(' in inspect.getsource(hr._close_metadata)
     used_block = inspect.getsource(hr._credit_used) + src[: src.index("meta = _parse_metadata")]
     assert "input.recalled_keys" not in used_block, "never credited as used/evidence/harm"
     assert "run_feedback.record_usage(" in used_block, (

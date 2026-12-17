@@ -1218,8 +1218,8 @@ is written.
   names no live memory the caller may read, or that repeats an earlier key, and each
   leaves with its version. The run row stores no versions, or one for each key it keeps
   (`used_versions` on `run.get` and `run.list`, decimal text, `"0"` for a key with
-  none). A `run.complete` sent again replaces keys and versions together, and a
-  `run.begin` sent again clears both.
+  none). A `run.complete` after the client's own keeps the stored keys and versions and
+  appends those it adds, and a `run.begin` sent again clears both.
 - **What `run.reliance` answers.** Each item a report names carries
   `reported_version`: the version the report named, as decimal text, empty when it
   named none. The item reads `reported_and_served` only when the run's receipts hold
@@ -2121,12 +2121,12 @@ of the reviewed content. See [writing memory](memory/writing.md).
 
 The first close a run's client sends says how the run ended. A `run.complete` sent after
 it keeps that close's status, `completed_at`, `duration_ms`, `confidence` and live-state
-close time, labels no session, and credits a memory only when no close of the run reported
-it before, as used, with no outcome. It adds the rest: those memories to `memories_used`
-(500 at most a run), its checks, commits, metadata, recalled keys, summary and, when it
-sends one, its `final_response`. Its `retain` applies when it names a mode other than the
-one the first close applied; with none, the first close's mode stands and is not applied
-again. The answer carries `already_closed: true` with the first close's status and
+close time, labels no session, and credits a memory only when the run's `memories_used`
+does not hold it yet, as used, with no outcome. It adds the rest: those memories to
+`memories_used` (500 at most a run), its checks, commits, metadata, recalled keys,
+summary, reflection (tagged with the status the run keeps) and, when it sends one, its
+`final_response`. Its `retain` applies when it names a mode other than the one the run's
+last close applied; with none, that mode stands and is not applied again. The answer carries `already_closed: true` with the first close's status and
 duration. So a coding plugin's session-end close, which comes after the agent's own
 `run.complete`, records the session's response, checks and off-the-record mark without
 judging the run again, and a close sent twice credits nothing the second time.

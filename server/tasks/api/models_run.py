@@ -350,8 +350,8 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run, except `session_run`, which only the
-    # server writes (one sent is dropped); `role`, when set, is added to it.
+    # Free-form key/values stored on the run, except `session_run` and `closed_by`, which
+    # only the server writes (one sent is dropped); `role`, when set, is added to it.
     # `session_run` names the run of the MCP session the run was opened in, which
     # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -519,16 +519,17 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except the
-    # server's own `session_run`, `retain` and `store_writes`. Only the server writes
-    # `session_run` (one sent is dropped), the close sets `retain` to the retain mode it
-    # applied, and it keeps `store_writes` in its shape with the caller as owner
-    # (`run_privacy`).
+    # server's own `session_run`, `closed_by`, `retain` and `store_writes`. Only the server
+    # writes `session_run` and `closed_by` (one sent is dropped), the close sets `retain`
+    # to the retain mode it applied, and it keeps `store_writes` in its shape with the
+    # caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
     reflection: RunReflection | None = None
     # What happens to the rows this run wrote. '' = the
-    # server default (settings.memory_run_complete_retain, `keep`). `demote`
+    # server default (settings.memory_run_complete_retain, `keep`), or on a close after
+    # the client's own the mode its last close applied, which is not applied again. `demote`
     # lowers their confidence now; `expire` sets an expiry with on_expire=
     # demote so the expiry sweep does it when the expiry passes. Pinned,
     # verified, promoted, locked, episodic and reflection rows are retained
@@ -1494,14 +1495,13 @@ class RunListInput(BaseModel):
     ] = "started_desc"
     # Only runs whose goal, run id or agent holds this text, in any case; "" is no filter.
     q: str = Field(default="", max_length=200)
-    # The Runs page folds runs that neither relied on nor wrote a memory, unless they
-    # went off the record. Folding on the client, after `limit`, can leave a chatty
+    # The Runs page folds closed runs that neither relied on nor wrote a memory, unless
+    # they went off the record. Folding on the client, after `limit`, can leave a chatty
     # consumer's page empty: its newest runs are all hollow while filled runs sit
-    # further back. `with` keeps only active runs, whose lists their close writes, and
-    # runs with a relied-on or written memory or an
-    # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
-    # (default) every run. It is a WHERE clause, so `limit` counts the rows the
-    # caller will actually see.
+    # further back. `with` keeps the runs with a relied-on or written memory or an
+    # off-the-record mark (`metadata.off_record`), and the active runs, whose lists
+    # their close writes; `without` only the rest; "" (default) every run. It is a WHERE
+    # clause, so `limit` counts the rows the caller will actually see.
     memory_activity: Literal["", "with", "without"] = ""
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.

@@ -759,7 +759,7 @@ async def _credit_used(
     existing: RunLedgerRow,
     outcome: str,
     *,
-    room: int = MEMORIES_USED_MAX,
+    room: int,
 ) -> _UsageCredit:
     """`used` for every memory the agent relied on; `evidence` on top when the run
     succeeded, `harm` on top when it failed (a failed run costs what it used, never
@@ -952,6 +952,7 @@ async def _complete(
     now = _now()
     started = existing.get("started_at")
     later = _closed_by_client(existing)
+    status = existing["status"] if later else input.status
     duration_ms = int(input.duration_ms or 0)
     if later:
         duration_ms = int(existing.get("duration_ms") or 0)
@@ -997,7 +998,10 @@ async def _complete(
         )
     reflection_key = ""
     if input.reflection is not None and not input.reflection.is_empty():
-        reflection_key = await _write_reflection(existing, input)
+        # Tagged with the status the run keeps, a later close's own status left out.
+        reflection_key = await _write_reflection(
+            existing, input.model_copy(update={"status": status})
+        )
 
     # The client said how the run ended: that label belongs to the session too, where the
     # contrast pass pairs on it and where it outranks anything a judge would later read
@@ -1016,13 +1020,12 @@ async def _complete(
     )
     recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     meta = _parse_metadata(existing.get("metadata"))
-    # The mode the client's earlier close applied: applied again, a demotion would compound.
+    # The mode the client's last close applied: applied again, a demotion would compound.
     # A server close applied `keep`, so its client's close applies its own or the default.
     applied = str(meta.get(RETAIN) or "") if later else ""
     retain_mode, retention = await _retain_run_rows(ch, input, now, applied=applied)
 
     _close_metadata(meta, input, closed_by=closed_by, retain_mode=retain_mode)
-    status = existing["status"] if later else input.status
     row = RunLedgerRow(**existing)
     row.update(
         {

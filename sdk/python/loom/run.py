@@ -615,8 +615,8 @@ class RunClient:
         return RunScope(self, **begin_kwargs)
 
     async def get(self, run_id: str) -> dict[str, Any]:
-        """Replay one run: the row plus live derivations (recalled keys,
-        memories written, observations, turns, cost_usd, elapsed_seconds and
+        """Replay one run: the row, its `memories_written` read live, plus live
+        derivations (recalled keys, observations, turns, cost_usd, elapsed_seconds and
         the `over_budget` list), its live `state` (`state`, `reason`,
         `state_since`, `doing`, `waiting` and the reported repository fields;
         null for a run that reports none) and `own`, whether the run is the

@@ -1756,6 +1756,33 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
     assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
 
 
+def test_a_later_close_tags_its_reflection_with_the_status_the_run_keeps(env, monkeypatch) -> None:
+    """Fails when a close after the client's tags its reflection with its own status,
+    which the run's row does not hold."""
+    from server.tasks.api.models_run import RunReflection
+
+    fake, _, h = env
+    tagged: list[list[str]] = []
+
+    async def write_reflection(**kw: Any) -> None:
+        tagged.append(kw["tags"])
+
+    monkeypatch.setattr(h.run_feedback, "write_reflection", write_reflection)
+    fake.one.append(_run_row(status="completed", completed_at=T0))
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                reflection=RunReflection(what_worked=["batching"]),
+            )
+        )
+    )
+    assert "status:completed" in tagged[0] and "status:failed" not in tagged[0]
+
+
 def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
     """Fails when a close after the client's applies the mode the first close applied
     again, which compounds a demotion, or the deployment's default when it names none; a
