@@ -2935,7 +2935,11 @@ export const ROUTES = [
 function runListFixture(all: Record<string, unknown>[], body: Record<string, unknown>): Record<string, unknown> {
   const q = String(body.q ?? "").toLowerCase();
   const used = (r: Record<string, unknown>) => (r.memories_used as string[]).length;
-  const active = (r: Record<string, unknown>) => used(r) + (r.memories_written as string[]).length > 0;
+  // An open run's lists are written at its close, so `with` keeps it, as an off-the-record one.
+  const active = (r: Record<string, unknown>) =>
+    r.status === "active" ||
+    (r.metadata as { off_record?: unknown } | undefined)?.off_record === true ||
+    used(r) + (r.memories_written as string[]).length > 0;
   const kept = all.filter(
     (r) =>
       (!body.status || r.status === body.status) &&

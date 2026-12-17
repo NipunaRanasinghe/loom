@@ -1794,11 +1794,13 @@ def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> 
 
 def test_a_later_close_keeps_a_runs_memories_used_to_one_reports_limit(env) -> None:
     """Fails when closes after the client's grow a run's `memories_used` past what one
-    report may name."""
-    fake, _, h = env
+    report may name, or when a key that resolves to no memory takes the room left."""
+    fake, events, h = env
     held = [f"k{i}" for i in range(499)]
     fake.one.append(_run_row(status="completed", completed_at=T0, memories_used=held))
-    fake.all.append([{"memory_id": "id-a", "memory_key": "new.a"}])
+    fake.all.append(
+        [{"memory_id": "id-a", "memory_key": "new.a"}, {"memory_id": "id-b", "memory_key": "new.b"}]
+    )
     asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1806,14 +1808,67 @@ def test_a_later_close_keeps_a_runs_memories_used_to_one_reports_limit(env) -> N
                 namespace="n",
                 run_id="r1",
                 status="completed",
-                memories_used=["k0", "new.a", "new.b", "new.c"],
+                memories_used=["k0", "gone.key", "new.a", "new.b"],
             )
         )
     )
-    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
-    assert "new.a" in str(credit) and "new.b" not in str(credit)
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-a", "used")]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert written["memories_used"] == [*held, "new.a"]
+
+
+def test_a_clients_close_after_the_servers_applies_the_default_retain(env, monkeypatch) -> None:
+    """Fails when a client's close after a close the server made, which applied `keep`,
+    takes that `keep` for the mode a close already applied and skips the deployment's
+    default."""
+    from server.memory.app import run_retention
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "memory_run_complete_retain", "demote")
+    applied: list[str] = []
+
+    async def retain(ch, org, namespace, run_id, mode, now, **_):
+        applied.append(mode)
+        return run_retention.Counts()
+
+    monkeypatch.setattr(h, "_retain", retain)
+    meta = '{"retain":"keep","closed_by":"idle"}'
+    fake.one.append(_run_row(status="completed", completed_at=T0, metadata=meta))
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+        )
+    )
+    assert (out.already_closed, out.retain, applied) == (False, "demote", ["demote"])
+
+
+def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
+    """Fails when a `closed_by` a client stored (an SDK once sent `sdk_close`) makes its
+    run take another close as its first: the stored close stands."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
+            memories_used=["auth.login.timeout"],
+            metadata='{"closed_by":"sdk_close"}',
+        )
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                memories_used=["auth.login.timeout"],
+            )
+        )
+    )
+    assert (out.already_closed, out.status, out.duration_ms) == (True, "completed", 5)
+    assert events == []
 
 
 @pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])

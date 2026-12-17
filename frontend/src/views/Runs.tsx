@@ -249,8 +249,10 @@ function OffRecordBadge() {
  * green "completed" work. Both are folded by default and revealed with one toggle; the
  * implicit ones keep their own "auto" / "idle-closed" wording. */
 export function hasNoMemoryActivity(r: RunRow): boolean {
-  // A projected row carries only the fields the page asked for; a list field the request
-  // forgot reads as [] here, never as a crash.
+  // An open run's lists are written at its close: it has reported nothing yet. A projected
+  // row carries only the fields the page asked for; a list field the request forgot reads
+  // as [] here, never as a crash.
+  if (r.status === "active") return false;
   return (r.memories_used ?? []).length === 0 && (r.memories_written ?? []).length === 0;
 }
 

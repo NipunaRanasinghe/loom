@@ -104,6 +104,9 @@ RETAIN = "retain"
 # `mcp_session_end`). Only the server writes it: a run closed with it takes one close
 # from its client, and a run closed without it takes none.
 CLOSED_BY = "closed_by"
+# The `closed_by` values the server writes. Any other was a client's own key, which an
+# SDK once sent on its close.
+SERVER_CLOSES = frozenset({"idle", "mcp_idle", "mcp_session_end"})
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -751,13 +754,19 @@ def _kept_versions(input: RunCompleteInput, kept: list[str]) -> list[int]:
 
 
 async def _credit_used(
-    ch: Any, input: RunCompleteInput, existing: RunLedgerRow, outcome: str
+    ch: Any,
+    input: RunCompleteInput,
+    existing: RunLedgerRow,
+    outcome: str,
+    *,
+    room: int = MEMORIES_USED_MAX,
 ) -> _UsageCredit:
     """`used` for every memory the agent relied on; `evidence` on top when the run
     succeeded, `harm` on top when it failed (a failed run costs what it used, never
     what it merely recalled). All are best-effort usage events (never fail the close).
     With `memories_delivered`, a key the client never put in front of the model earns
-    nothing: the agent cannot have relied on it."""
+    nothing: the agent cannot have relied on it. At most `room` keys that resolve are
+    credited: the run's row holds no more than one report may name."""
     used_keys = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
     undelivered = 0
     if input.memories_delivered is not None:
@@ -783,7 +792,9 @@ async def _credit_used(
     # a key that resolves to nothing is reported (used_applied) but not
     # kept, so the ledger never points at a memory that is not there.
     resolved = {str(r["memory_key"]) for r in id_rows}
-    used_keys = [k for k in used_keys if k in resolved]
+    used_keys = [k for k in used_keys if k in resolved][: max(0, room)]
+    kept_keys = set(used_keys)
+    id_rows = [r for r in id_rows if str(r["memory_key"]) in kept_keys]
     seen_ids: set[str] = set()
     for r in id_rows:
         mid = str(r["memory_id"])
@@ -878,14 +889,14 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
 
 def _unreported(input: RunCompleteInput, held: list[str]) -> RunCompleteInput:
     """`input` with the memories `held` taken out of its report, each version with its key:
-    a close credits a memory once a run, and a run holds as many as one report may name."""
+    a close credits a memory once a run."""
     if not held:
         return input
     seen = set(held)
     versions = input.used_versions or [0] * len(input.memories_used)
     pairs = [
         (k, v) for k, v in zip(input.memories_used, versions, strict=True) if k.strip() not in seen
-    ][: max(0, MEMORIES_USED_MAX - len(held))]
+    ]
     return input.model_copy(
         update={
             "memories_used": [k for k, _ in pairs],
@@ -912,7 +923,8 @@ def _with_held(
 def _closed_by_client(row: RunLedgerRow) -> bool:
     """Whether `row` is closed by a close its client sent: one the server made names
     itself in `closed_by`."""
-    return row.get("status") != "active" and not _parse_metadata(row.get("metadata")).get(CLOSED_BY)
+    closer = _parse_metadata(row.get("metadata")).get(CLOSED_BY)
+    return row.get("status") != "active" and closer not in SERVER_CLOSES
 
 
 async def _complete(
@@ -963,7 +975,8 @@ async def _complete(
     # event is written, so a retry never counts the run's usage twice.
     summary = await _close_summary(input, existing)
     held = [str(k) for k in existing.get("memories_used") or []] if later else []
-    credit = await _credit_used(ch, _unreported(input, held), existing, outcome)
+    room = MEMORIES_USED_MAX - len(held)
+    credit = await _credit_used(ch, _unreported(input, held), existing, outcome, room=room)
     used_keys, used_versions = _with_held(existing, held, credit)
 
     # A procedure the agent relied on is a procedure the agent ran: the same report that
@@ -990,7 +1003,7 @@ async def _complete(
     # contrast pass pairs on it and where it outranks anything a judge would later read
     # into the summary. Best effort; `none` says nothing and writes nothing.
     session_id = str(existing.get("session_id") or SENTINEL)
-    if not later and outcome in ("positive", "negative") and names_session(session_id):
+    if outcome in ("positive", "negative") and names_session(session_id):
         await _label_session(ch, existing, input, outcome, session_id)
 
     if scope is None:
@@ -1003,8 +1016,9 @@ async def _complete(
     )
     recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     meta = _parse_metadata(existing.get("metadata"))
-    # The mode an earlier close of the run applied: applied again, a demotion would compound.
-    applied = str(meta.get(RETAIN) or "") if existing.get("status") != "active" else ""
+    # The mode the client's earlier close applied: applied again, a demotion would compound.
+    # A server close applied `keep`, so its client's close applies its own or the default.
+    applied = str(meta.get(RETAIN) or "") if later else ""
     retain_mode, retention = await _retain_run_rows(ch, input, now, applied=applied)
 
     _close_metadata(meta, input, closed_by=closed_by, retain_mode=retain_mode)

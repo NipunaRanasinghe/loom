@@ -111,6 +111,12 @@ describe("hasNoMemoryActivity", () => {
     expect(hasNoMemoryActivity(row({ memories_used: ["k"] }))).toBe(false);
     expect(hasNoMemoryActivity(row({ memories_written: ["k"] }))).toBe(false);
   });
+
+  // Fails when an open run, whose lists its close writes, is drawn as one that reported
+  // nothing: the default list holds every open run.
+  it("does not fold an open run", () => {
+    expect(hasNoMemoryActivity(row({ status: "active", metadata: { implicit: true } }))).toBe(false);
+  });
 });
 
 describe("Runs page", () => {

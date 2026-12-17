@@ -57,7 +57,7 @@ run_complete = Operation(
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
     # A close after the client's credits only the memories no close reported, but two
-    # racing on an open run may each credit its memories.
+    # racing may each credit a memory neither found reported.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,

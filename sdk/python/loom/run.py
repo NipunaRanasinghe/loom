@@ -869,8 +869,9 @@ class RunClient:
     ) -> dict[str, Any]:
         """Runs in `order_by` order (newest first by default).
 
-        `memory_activity="with"` keeps only runs that relied on or wrote a
-        memory or went off the record, `"without"` only the others;
+        `memory_activity="with"` keeps active runs, whose lists their close
+        writes, and runs that relied on or wrote a memory or went off the
+        record, `"without"` only the others;
         `grade="ungraded"` the closed runs still owed a verdict (`"graded"`,
         `"pass"`, `"fail"` also work).
         `q` matches the goal, run id or agent, in any case; `offset` skips at

@@ -2134,7 +2134,7 @@ judging the run again, and a close sent twice credits nothing the second time.
 A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
 or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that race on an open run can each credit its memories.
+ended. Two closes that race can each credit a memory neither found reported.
 
 ## A run its client never completes
 
@@ -2318,8 +2318,8 @@ over a namespace, so the ledger shows when the curator looked and how the pass e
 
 In the dashboard, `/runs?namespace=<namespace>&agent=loom-curator` lists a namespace's
 passes: the Runs page starts its agent filter from `agent`, and then shows runs with no
-memory activity as well, since a pass has none. The page's default list hides such runs,
-so it leaves passes out. A pass is drawn with its run id where another run with no memory
+memory activity as well, since a pass has none. The page's default list hides such runs
+once they close, so it leaves finished passes out. A pass is drawn with its run id where another run with no memory
 activity says so, and its replay has no note about memory activity and no grade.
 
 The worker also writes one row for each
