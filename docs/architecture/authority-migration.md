@@ -318,10 +318,10 @@ Slack source sync's purges of older message versions and of moved days run the s
 so they reach the copy too; a failed removal fails such a purge, whose ClickHouse deletes
 stand, and the sync logs it and keeps its queue for the next turn. A speaker erasure purges
 the versions below each document it rewrote, and the documents it removed, through the same
-purge, so the text it removes leaves the copy too, and its census counts the copy's rows of
-those documents (`versions:copy:loom.<table>`). A privacy purge's residue counts the copy's
-rows of its addresses below the purge's floors, a head below the revision floor, live or
-not, as the copy may hold a version from before the removal, and a catalog row below the
+purge, so the document text it removes leaves the copy too, and its census counts the copy's
+rows of those documents (`versions:copy:loom.<table>`). A privacy purge's residue counts the
+copy's rows of its addresses below the purge's floors, a head below the revision floor, live
+or not, as the copy may hold a version from before the removal, and a catalog row below the
 version floor, so a record stays `removed` while the copy holds a version the purge removes.
 A removal from the copy waits for its org's copy in flight, a scope's or the org's refusals,
 so the largest namespace, or the org's refusals, bound that wait too. A build before this

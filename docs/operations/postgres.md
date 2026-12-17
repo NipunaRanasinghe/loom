@@ -172,10 +172,11 @@ held documents also reaches a pre-copy
 document purge counts its residue there on one too. Its own writes have committed by then,
 so it waits for that place up to the statement timeout, as background work does. Past that
 wait a redaction answers 503 `OVERLOADED`, an erasure's saga fails at its
-`authority_copy.forget` step, which the recovery worker resumes, a document purge fails (the
-worker's batch, whose records stay `removed` for its next walk, or a Slack source sync's
-purge, whose queue stays for its next turn), and a release's runner fails, whose rows stay
-waiting for the release leg's next pass.
+`authority_copy.forget` step (a speaker erasure's at `speaker.purge_versions` or
+`verify.residue`), which the recovery worker resumes, a document purge fails (the worker's
+batch, whose records stay `removed` for its next walk, or a Slack source sync's purge, whose
+queue stays for its next turn), and a release's runner fails, whose rows stay waiting for
+the release leg's next pass.
 
 Every session sends TCP keepalives (30 s idle, then three probes 10 s apart) and sets
 `client_connection_check_interval` to 10 s, so Postgres ends the backends of a pod that

@@ -634,6 +634,48 @@ async def test_a_purge_takes_the_namespace_out_of_a_pre_copy_after_every_delete(
     assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
 
 
+async def test_a_floored_purge_takes_the_namespace_out_of_a_pre_copy_after_every_delete(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge of the versions below a live head (a speaker erasure's, a
+    release's or a Slack sync's) leaves them in a `loom authority migrate` pre-copy, or
+    removes the namespace before a ClickHouse delete."""
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+    )
+    assert result.done == ["a.md"]
+    assert world.log[-2:] == ["DELETE FROM loom.documents", "authority_copy.forget"]
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
+async def test_a_floored_purge_that_raised_after_a_delete_takes_the_namespace_out_of_a_pre_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge below a live head that raised after a ClickHouse delete leaves the
+    versions it deleted in a `loom authority migrate` pre-copy until it runs again."""
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    calls = _pre_copy(monkeypatch, world)
+    ch = _client(world)
+    execute = ch.execute
+
+    async def failing(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if sql.startswith("DELETE FROM loom.documents"):
+            raise RuntimeError("the documents delete failed")
+        await execute(sql, params, **kw)
+
+    ch.execute = failing  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="the documents delete failed"):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        )
+    assert any(e.startswith("DELETE FROM") for e in world.log)
+    assert world.log[-1] == "authority_copy.forget"
+    assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
+
+
 async def test_a_purge_without_a_pre_copy_reads_the_marker_and_removes_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -873,6 +915,20 @@ async def test_residue_counts_what_a_pre_copy_holds_of_each_address(
     # revision, and the version floor step 0 read, not the parse floor (none read: FULL)
     assert all(args[4] == [2] * len(args[3]) for args in counted)
     assert all(args[5] == [5] * len(args[3]) for args in counted)
+
+
+async def test_residue_of_a_floored_purge_counts_what_a_pre_copy_holds_below_the_floor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the residue of a purge below a live head (a speaker erasure's census)
+    leaves a pre-copy uncounted, or binds it floors other than the ClickHouse counts'."""
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    calls = _pre_copy(monkeypatch, world, held={"a.md": 1})
+    ch = _residue_client({}, vfloors={"a.md": 5})
+    left = await document_purge.residue_by_uri(ORG, NS, ["a.md"], below_revision={"a.md": 9}, ch=ch)
+    assert left == {"a.md": {"copy:loom.knowledge_heads": 1}}
+    # the floor lowered to the live head's revision, and the version floor step 0 read
+    assert calls == [("marker", ch), ("address_residue", (COPY, ORG, NS, ["a.md"], [3], [5]))]
 
 
 async def test_residue_without_a_pre_copy_counts_none(
