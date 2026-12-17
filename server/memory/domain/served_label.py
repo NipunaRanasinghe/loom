@@ -238,7 +238,8 @@ def set_aside_words(state: Any) -> str:
     if not aside:
         return ""
     words = record_kinds.REASON_WORDS.get(str(aside.get("reason") or ""), "")
-    note = _first_words(str(aside.get("note") or ""))
+    raw = str(aside.get("note") or "")
+    note = first_words(label_text(raw, len(raw)), NOTE_WORDS_CHARS)
     quoted = f'"{note}"' if note else ""
     return f"set aside: {_joined(words, quoted, _day(aside.get('on')))}".rstrip()
 
@@ -254,16 +255,15 @@ def not_current_of(hit: Any) -> str:
 NOTE_WORDS_CHARS: Final = 40
 
 
-def _first_words(note: str) -> str:
-    """`note` cleaned as a label prints it (`label_text`), cut at the last space within
-    `NOTE_WORDS_CHARS` characters (at that length when it holds none), ending in `…` when
-    cut."""
-    shown = label_text(note, len(note))
-    if len(shown) <= NOTE_WORDS_CHARS:
-        return shown
-    head = shown[: NOTE_WORDS_CHARS + 1]
+def first_words(text: str, limit: int) -> str:
+    """`text` on one line, cut at the last space within `limit` characters (at `limit` when
+    it holds none), ending in `…` when cut."""
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line
+    head = line[: limit + 1]
     space = head.rfind(" ")
-    return (head[:space] if space > 0 else head[:NOTE_WORDS_CHARS]).rstrip() + "…"
+    return (head[:space] if space > 0 else head[:limit]).rstrip() + "…"
 
 
 def _joined(*parts: str) -> str:

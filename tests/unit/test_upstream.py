@@ -28,6 +28,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
     reference_time,
     rows_at,
+    state_run_start,
     version_ref,
 )
 
@@ -271,6 +272,37 @@ def test_a_cut_dependent_history_answers_unknown() -> None:
     assert content_run(states, SameClaims(), dependent=True, cut=True) is None
     states, _ = event_times([dep(10, "d0"), dep(20)])
     assert content_run(states, SameClaims(), dependent=True, cut=True) is not None
+
+
+# --- who set a row's kind state: the start of its state run ----------------------------
+
+
+def test_the_state_run_starts_at_the_first_version_holding_the_heads_state() -> None:
+    # The refuting version, a tags-only restate holding the state, then a new claim.
+    states, _ = event_times(
+        [dep(0), dep(10, state="refuted"), dep(20, state="refuted"), dep(30, "d2", state="refuted")]
+    )
+    start = state_run_start(states)
+    assert start is not None and start.at == at(10)
+    # A list cut short whose oldest version holds the state may begin before it.
+    assert state_run_start(states[1:], cut=True) is None
+    assert state_run_start(states, cut=True) == start
+
+
+def test_a_break_in_the_state_starts_the_run_again() -> None:
+    states, _ = event_times([dep(10, state="refuted"), dep(20), dep(30, state="refuted")])
+    start = state_run_start(states)
+    assert start is not None and start.at == at(30)
+    # Another state is a break too.
+    states, _ = event_times([dep(10, state="set_aside"), dep(20, state="refuted")])
+    start = state_run_start(states)
+    assert start is not None and start.at == at(20)
+
+
+def test_a_head_holding_no_state_has_no_state_run() -> None:
+    states, _ = event_times([dep(10, state="refuted"), dep(20)])
+    assert state_run_start(states) is None
+    assert state_run_start([]) is None
 
 
 def test_a_moved_row_carries_its_source_history() -> None:

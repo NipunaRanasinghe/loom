@@ -542,6 +542,38 @@ def test_decision_chain_walks_only_its_four_relations(env) -> None:
     assert seen and all(only == sorted(svc.CHAIN_RELATIONS) for only in seen)
 
 
+def test_decision_chain_shares_one_node_cap_and_reads_past_a_full_leg(env, monkeypatch) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+    from server.memory.app import chain
+    from server.memory.store import operator_edges
+
+    ch, _, h = env
+    # seed rests on base, which rests on root; seed caused two incidents.
+    ch.edges += [
+        ("seed", "base", "depends_on"),
+        ("base", "root", "depends_on"),
+        ("seed", "inc:1", "caused"),
+        ("seed", "inc:2", "caused"),
+    ]
+
+    def walked(max_nodes: int) -> list[tuple[str, str]]:
+        monkeypatch.setattr(chain, "MAX_CHAIN_NODES", max_nodes)
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key="seed", direction="both")
+            )
+        )
+        return [(n.memory_key, n.direction) for n in out.nodes]
+
+    # A leg of one row reads full: the walk reads on past it to root all the same.
+    monkeypatch.setattr(operator_edges, "CHAIN_LEG_ROWS", 1)
+    up = [("base", "upstream"), ("root", "upstream")]
+    assert walked(200) == [*up, ("inc:1", "downstream"), ("inc:2", "downstream")]
+    # The downstream walk gets what the upstream walk left of the cap, none once it is spent.
+    assert walked(3) == [*up, ("inc:1", "downstream")]
+    assert walked(2) == up
+
+
 def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
     from server.memory.api.models_decision import DecisionOutcomeInput
 

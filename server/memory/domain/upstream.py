@@ -362,18 +362,19 @@ def content_run(
     return None if cut else run
 
 
-def state_run_start(states: Sequence[Version]) -> Version | None:
+def state_run_start(states: Sequence[Version], *, cut: bool = False) -> Version | None:
     """The first of the newest states (in version order) that hold the head's kind state
     without a break: when, and by whom, the row was refuted or set aside. None when the
-    head holds none. A list cut short can only start the run later."""
+    head holds none, and when the run reaches the oldest state and the list was `cut`: an
+    older version may hold the same state."""
     if not states or not states[-1].state:
         return None
     start = states[-1]
     for v in reversed(states[:-1]):
         if v.state != start.state:
-            break
+            return start
         start = v
-    return start
+    return None if cut else start
 
 
 def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:

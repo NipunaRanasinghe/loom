@@ -55,6 +55,11 @@ NOT_DECISION_ROWS: dict[str, str] = {
     "server.memory.api.models_admin.MemoryHealthTopRow": (
         "a health statistic of an admin report: counts and keys"
     ),
+    # `serves_rows` misses it (its key is its node's), so its reason is listed by hand.
+    "server.memory.api.models_chain.ChainRow": (
+        "a row of a chain node: its kind, status, label and a short excerpt; a decision seed's "
+        "trust fields come in seed_decision, and a node is read in full by its key"
+    ),
     "server.memory.api.models_conflicts._ConflictCandidateMemory": (
         "a write op's echo of the rows it proposes to revise"
     ),

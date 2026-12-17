@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from collections.abc import AsyncIterator, Callable
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -94,8 +94,9 @@ def _edge(answer: dict[str, Any], from_key: str, to_key: str) -> dict[str, Any]:
     return dict(edge)
 
 
-def _day(at: datetime | None = None) -> str:
-    at = at or datetime.now(UTC)
+def _day(iso: str) -> str:
+    """`14 Dec` for an ISO day or time the answer carries, as the server words it."""
+    at = date.fromisoformat(iso[:10])
     return f"{at.day} {at:%b}"
 
 
@@ -148,7 +149,7 @@ async def test_why_answers_the_hypothesis_its_experiments_and_what_it_rests_on(
     (seed,) = _node(out, HYP)["rows"]
     assert seed["memory_type"] == "hypothesis"
     assert (seed["kind_state"]["status"], seed["kind_state"]["status_by"]) == ("refuted", EXP)
-    assert seed["label"] == f"(refuted by {EXP}, {_day()})"
+    assert seed["label"] == f"(refuted by {EXP}, {_day(seed['kind_state']['status_on'])})"
     assert seed["written_by"] and seed["written_at"]
     # Refuted by an experiment: the state was set when the refuting version was written.
     assert seed["state_at"] and seed["state_by"]
@@ -173,10 +174,36 @@ async def test_why_answers_the_hypothesis_its_experiments_and_what_it_rests_on(
     assert exp_row["excerpt"].startswith(quote.removesuffix("…"))
     assert refutes["sentence"] == (
         f"{EXP} (experiment, done) refutes {HYP} (hypothesis, refuted): "
-        f'"{quote}" ({_day()}, {refutes["author"]}).'
+        f'"{quote}" ({_day(refutes["at"])}, {refutes["author"]}).'
     )
     rests = _edge(out, HYP, "trace:ledger")["sentence"]
     assert rests.startswith(f"{HYP} (hypothesis, refuted) rests on trace:ledger (semantic): ")
+
+
+async def test_state_by_names_the_version_that_refuted_the_row(ns: _Caller) -> None:
+    await ns.hypothesis()
+    await ns.experiment(result="p99 rose", tests=[{"key": HYP, "outcome": "refutes"}])
+
+    async def seed_row(ready: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+        row: dict[str, Any] = {}
+
+        async def read() -> bool:
+            nonlocal row
+            row = _node(await ns.chain(HYP), HYP)["rows"][0]
+            return ready(row)
+
+        await eventually(read, max_wait=20.0, description=f"{HYP}'s versions read")
+        return row
+
+    before = await seed_row(lambda r: bool(r["written_at"] and r["state_at"]))
+    # The claim was written before the experiment refuted it.
+    assert datetime.fromisoformat(before["state_at"]) > datetime.fromisoformat(before["written_at"])
+    # A new claim that keeps the row refuted moves who wrote it, not who refuted it.
+    await ns.hypothesis(rationale="Measured again with a warm cache")
+    after = await seed_row(lambda r: r["written_at"] not in ("", None, before["written_at"]))
+
+    assert after["kind_state"]["status"] == "refuted"
+    assert (after["state_by"], after["state_at"]) == (before["state_by"], before["state_at"])
 
 
 async def test_impact_answers_what_rests_on_a_hypothesis(ns: _Caller) -> None:

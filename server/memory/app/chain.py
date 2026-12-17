@@ -55,6 +55,7 @@ from server.memory.domain.upstream import (
 )
 from server.memory.store import KindRecord, kind_record_history, operator_edges
 from server.memory.store.operator_edges import ChainEdgeRead
+from server.memory.store.past_time import KeyId
 from server.memory.store.reads import kind_heads
 from server.memory.store.upstream_reads import ladder_versions, version_states
 from server.observability import degradations
@@ -72,7 +73,7 @@ UPSTREAM_AT_TO: Final = frozenset(
 UPSTREAM_AT_FROM: Final = frozenset(
     {"supports", "validates", "refutes", "tests", "caused", "influenced", "blocks", "precedes"}
 )
-MAX_CHAIN_NODES: Final = 200  # not a setting: the keys one walk reaches past its seed
+MAX_CHAIN_NODES: Final = 200  # not a setting: the keys one walk shows past its seed
 ROWS_SHOWN: Final = 5  # not a setting: the rows of one node an answer shows
 EXCERPT_CHARS: Final = 200  # not a setting: the characters of a row's text an answer shows
 
@@ -127,8 +128,9 @@ async def walk(
     `max_nodes` keys. Why reads a frontier's edges out but the `at_from` relations and its
     edges in but the `at_to` ones; impact swaps the two lists. An edge read out of a key
     reaches its to_key, one read into a key its from_key. The walk stops at the hop where
-    it reaches more than `max_nodes` keys past the seed, or where a read came back full,
-    and says it was cut."""
+    the keys it has shown and the new keys the hop reaches number more than `max_nodes`
+    (a key `shown` leaves out uses none of the room after its hop), or where a read came
+    back full, and says it was cut."""
     from_skip, to_skip = (at_from, at_to) if direction == "why" else (at_to, at_from)
     seen = {seed}
     hops: list[Hop] = []
@@ -165,6 +167,7 @@ def _triple(e: Edge) -> tuple[str, str, str]:
 
 
 async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
+    # Imported here: `decision` imports this module at load.
     from server.memory.app.decision import seed_decision
 
     if input.depth == 4:
@@ -232,9 +235,11 @@ def _newest(heads: Iterable[KindHead]) -> list[KindHead]:
 
 class _Facts(NamedTuple):
     """What the answer reads beside the rows: each row's versions in version order with
-    their event times and kind states, by id, and each hypothesis row's assessments, by id."""
+    their event times and kind states, by id; the identities whose versions were cut short;
+    and each hypothesis row's assessments, by id."""
 
     versions: Mapping[str, list[Version]]
+    cut: Collection[KeyId]
     assessments: Mapping[str, list[KindAssessment]]
 
 
@@ -247,7 +252,7 @@ async def _facts(
     shown = [h for at_key in rows.values() for h in at_key]
     held = sorted({h.memory_key for h in shown if record_kinds.state_value(h.memory_type, h.tags)})
     hypotheses = [h for h in shown if h.memory_type == "hypothesis"]
-    (ladder, _), states, assessed = await asyncio.gather(
+    (ladder, cut), states, assessed = await asyncio.gather(
         ladder_versions(org, namespace, keys, scope=scope),
         version_states(org, namespace, held, scope=scope),
         _assessments(org, namespace, hypotheses, scope),
@@ -257,7 +262,7 @@ async def _facts(
     for v in event_times([v for at_key in ladder.values() for v in at_key])[0]:
         state = states.get((v.memory_id, v.version))
         by_id.setdefault(v.memory_id, []).append(replace(v, state=state) if state else v)
-    return _Facts(by_id, assessed)
+    return _Facts(by_id, cut, assessed)
 
 
 async def _assessments(
@@ -343,9 +348,12 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
         ),
         pinned=head is not None and head.pinned,
     )
-    run = content_run(versions, SameClaims(), dependent=False) if versions else None
+    # A run reaching the oldest version of a list cut short names no writer: an older
+    # version may start it.
+    cut = h.identity in facts.cut
+    run = content_run(versions, SameClaims(), dependent=False, cut=cut)
     written = run[-1] if run else None
-    since = state_run_start(versions)
+    since = state_run_start(versions, cut=cut)
     return ChainRow(
         memory_id=h.memory_id,
         agent=h.agent,
@@ -419,7 +427,12 @@ def _suggestion(s: Suggestion) -> ChainSuggestion:
         from_key, to_key = s.target_key, s.memory_key
     else:
         from_key, to_key = s.memory_key, s.target_key
-    said_by = s.said_by_person or "the assistant"
+    person = s.said_by_person
+    said_by = (
+        f"{person} and the assistant"
+        if s.said_by == "mixed" and person
+        else person or "the assistant"
+    )
     return ChainSuggestion(
         suggestion_id=s.id,
         what=s.type,

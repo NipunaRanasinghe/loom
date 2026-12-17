@@ -54,7 +54,7 @@ class SuggestionFacts(NamedTuple):
     relation: str
     kind: str
     status: str
-    said_by: str  # a person's name, or "the assistant"
+    said_by: str  # a person's name, "the assistant", or "<person> and the assistant"
 
 
 def relation_words(relation: str) -> str:
@@ -74,17 +74,6 @@ def status_words(state: record_kinds.State | None, memory_type: str) -> str:
     return f"{words}, {aside}" if aside else words
 
 
-def _quoted(text: str) -> str:
-    """`text` on one line, cut at the last space within QUOTE_CHARS (at that length when
-    it holds none), ending in `…` when cut."""
-    line = " ".join(text.split())
-    if len(line) <= QUOTE_CHARS:
-        return line
-    head = line[: QUOTE_CHARS + 1]
-    space = head.rfind(" ")
-    return (head[:space] if space > 0 else head[:QUOTE_CHARS]).rstrip() + "…"
-
-
 def edge_at(edge: Edge) -> datetime:
     """When the edge was declared, else when it was written."""
     return edge.declared or edge.written_at
@@ -95,7 +84,7 @@ def sentence(edge: Edge, from_node: NodeFacts, to_node: NodeFacts) -> str:
     hyp:ledger-latency (hypothesis, refuted): "p99 rose to 80 ms with FINAL" (14 Dec,
     alice).` The from node's text is left out with its `: ` when it has none to show, and
     the author when the edge names none."""
-    quote = _quoted(from_node.excerpt)
+    quote = served_label.first_words(from_node.excerpt, QUOTE_CHARS)
     said = f': "{quote}"' if quote else ""
     when = ", ".join(p for p in (served_label.written_day(edge_at(edge)), edge.author) if p)
     return (

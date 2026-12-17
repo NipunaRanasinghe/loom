@@ -11,9 +11,8 @@ deciding run's memories.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -768,17 +767,29 @@ async def _every_key(keys: list[str]) -> list[str]:
 
 
 async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:
-    # Its four relations alone: `supersedes`, `contradicts` and the rest stay out of it.
-    fetch = functools.partial(
-        operator_edges.chain_edges, input.org, input.namespace, only=svc.CHAIN_RELATIONS
-    )
+    async def fetch(
+        keys: Sequence[str], *, from_skip: Collection[str], to_skip: Collection[str]
+    ) -> operator_edges.ChainEdgeRead:
+        # Its four relations alone: `supersedes`, `contradicts` and the rest stay out of it.
+        read = await operator_edges.chain_edges(
+            input.org, input.namespace, keys, from_skip, to_skip, only=svc.CHAIN_RELATIONS
+        )
+        # The answer has no `cut` to mark a hop read in part, so the walk reads on past a
+        # full leg rather than end there unmarked.
+        return read._replace(cut=False)
+
     directions: list[Direction] = (
         ["why", "impact"]
         if input.direction == "both"
         else ["why" if input.direction == "upstream" else "impact"]
     )
-    walks = [
-        await chain.walk(
+    # `both` shares one node cap between its two walks: the answer holds at most
+    # MAX_CHAIN_NODES nodes.
+    hops: list[chain.Hop] = []
+    for d in directions:
+        if len(hops) >= chain.MAX_CHAIN_NODES:
+            break
+        walked = await chain.walk(
             input.memory_key,
             fetch=fetch,
             shown=_every_key,
@@ -786,10 +797,9 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
             depth=input.max_hops,
             at_to=svc.UPSTREAM_IS_TO,
             at_from=frozenset(svc.CHAIN_RELATIONS) - svc.UPSTREAM_IS_TO,
+            max_nodes=chain.MAX_CHAIN_NODES - len(hops),
         )
-        for d in directions
-    ]
-    hops = [h for w in walks for h in w.hops]
+        hops += walked.hops
     records = await _decision_records(
         get_client(), input.org, input.namespace, [input.memory_key, *(h.key for h in hops)]
     )

@@ -350,7 +350,6 @@ server/memory/app/code_links.py::_MAX_LINKS
 server/memory/app/code_links.py::_MAX_MENTIONS
 server/memory/app/conflicts.py::_PEER_MAX_K
 server/memory/app/decisions.py::MAX_ALTERNATIVES
-server/memory/app/decisions.py::MAX_CHAIN_NODES
 server/memory/app/deep_evidence.py::_RAW_EVIDENCE_ROW_CAP
 server/memory/app/drops.py::_BUFFER_CAP
 server/memory/app/drops.py::_FLUSH_BATCH

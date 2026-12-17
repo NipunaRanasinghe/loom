@@ -42,10 +42,12 @@ class ChainRow(KindStateOptional):
     label: str = ""
     # The first 200 characters of its text; '' when the row reads high.
     excerpt: str = ""
-    # Who wrote its current claim, and when; '' and null when its history is not read yet.
+    # Who wrote its current claim, and when; '' and null when its history is not read yet,
+    # or is too long to read back to the claim's first version.
     written_by: str = ""
     written_at: datetime | None = None
-    # Who refuted it or set it aside, and when; '' and null for a row that is neither.
+    # Who refuted it or set it aside, and when; '' and null for a row that is neither, or
+    # whose history is too long to read back to that state's first version.
     state_by: str = ""
     state_at: datetime | None = None
     # A hypothesis's assessments, every one that counts for its status, newest first; []
@@ -87,7 +89,8 @@ class ChainSuggestion(BaseModel):
     relation: str = ""
     # The kind suggested; '' for a link.
     suggested_kind: str = ""
-    # Who said the rows it rests on: a person's name, or "the assistant".
+    # Who said the rows it rests on: a person's name, "the assistant", or "<person> and the
+    # assistant" when both did.
     said_by: str
     # The suggestion as one sentence, marked as not accepted.
     sentence: str

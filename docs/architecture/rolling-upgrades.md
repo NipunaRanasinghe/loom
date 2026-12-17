@@ -8283,12 +8283,13 @@ those tables in ClickHouse as before.
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
      it as an unknown operation; no caller in this release sends it, and a client that
      does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
-     over its four relations, so its answer is the one N-1 serves. Both read
-     `loom.operator_edges` through the sort key and the `to_key` index N-1 reads, and
-     write nothing. **Rollback**: nothing to undo; `decision.chain` is served by both
-     builds. `tests/unit/test_memory_chain_walk.py` and
-     `tests/integration/test_memory_chain.py` check N's side; the mixed-version gate does
-     not check this rule.
+     over its four relations, as N-1 does under one 200-key cap for both directions and
+     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
+     reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
+     by both builds. `tests/unit/test_memory_chain_walk.py`,
+     `tests/unit/test_decision_ops.py` and `tests/integration/test_memory_chain.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

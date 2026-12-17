@@ -33,9 +33,10 @@ adds to a built `notes` the memory `chain/seed`, which on its why side rests on 
 impact side holds the same `depends_on` edges the other way. The rows, each of random
 words, are written through the server, the edges straight into ClickHouse. A walk's last
 read takes a frontier of 197 keys, the most its cap of 200 keys leaves, and a walk four
-deep ends cut. `--run --scenario chain` sends memory.chain (`direction: both`) at depths 3 and 4 to `notes` alone and holds
-each p99 to the op's catalog budget (500 ms; the `depth_4` shape's 800 ms); an answer whose
-deepest node is short of the depth asked counts as untreated.
+deep ends cut. `--run --scenario chain` sends memory.chain (`direction: both`) at depths
+3 and 4 to `notes` alone and holds each p99 to the op's catalog budget (500 ms; the
+`depth_4` shape's 800 ms); an answer whose deepest node is short of the depth asked
+counts as untreated.
 
 Free: the server runs the fake embedder and the fake LLM, and `--build` refuses a
 ClickHouse that holds another org's memory, so point it only at one started for it.

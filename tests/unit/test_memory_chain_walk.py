@@ -4,7 +4,7 @@ places a suggestion's ends."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,7 +13,8 @@ from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import chain
 from server.memory.app.chain import UPSTREAM_AT_FROM, UPSTREAM_AT_TO, walk
 from server.memory.domain.edge_relations import CANONICAL_RELATIONS
-from server.memory.domain.upstream import Edge
+from server.memory.domain.record_kinds import KindHead
+from server.memory.domain.upstream import Edge, Version
 from server.memory.store import operator_edges
 from server.memory.store.operator_edges import CHAIN_LEG_ROWS, ChainEdgeRead, chain_edges
 
@@ -279,3 +280,61 @@ def test_a_suggested_link_runs_the_way_it_points() -> None:
         _suggestion(type="kind", suggested_kind="experiment", suggested_status="done")
     )
     assert (kind.what, kind.from_key, kind.to_key) == ("kind", "hyp:x", "")
+
+
+def test_a_suggestion_both_said_names_the_person_and_the_assistant() -> None:
+    out = chain._suggestion(
+        _suggestion(
+            type="link",
+            relation="depends_on",
+            direction="out",
+            target_key="dec:y",
+            said_by="mixed",
+            said_by_person="alice",
+        )
+    )
+    assert out.said_by == "alice and the assistant"
+    assert out.sentence.endswith("(suggested, said by alice and the assistant)")
+
+
+def _version(minutes: int, sha: str = "h1", state: str = "") -> Version:
+    """A version of row `m` stamped `minutes` after `_AT`, written by `w<minutes>`."""
+    stamp = _AT + timedelta(minutes=minutes)
+    return Version(
+        memory_key="hyp:x",
+        memory_id="m",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        version=int(stamp.timestamp() * 1e9),
+        stamped_at=stamp,
+        content_sha256=sha,
+        actor=f"w{minutes}",
+        state=state,
+        at=stamp,
+    )
+
+
+def test_a_row_cut_short_names_no_writer_its_run_may_start_before() -> None:
+    head = KindHead(
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="hyp:x",
+        memory_id="m",
+        memory_type="note",
+        tags=(),
+        actor="w20",
+        created_at=_AT,
+        version=1,
+        sensitivity="low",
+        text="t",
+    )
+    # A claim written at 0, rewritten at 10 and refuted there, then restated at 20.
+    versions = [_version(0, "h0"), _version(10, state="refuted"), _version(20, state="refuted")]
+    whole = chain._row("o", head, chain._Facts({"m": versions}, set(), {}))
+    assert (whole.written_by, whole.state_by) == ("w10", "w10")
+    # The oldest version read starts both runs: an older one may start them.
+    cut = chain._row("o", head, chain._Facts({"m": versions[1:]}, {head.identity}, {}))
+    assert (cut.written_by, cut.written_at, cut.state_by, cut.state_at) == ("", None, "", None)
