@@ -73,8 +73,8 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_uploaders"): "the Postgres upload records",
-    ("server/knowledge/store/pg_mirrors.py", "write"): "the Postgres mirror registry",
-    ("server/knowledge/store/pg_mirrors.py", "copy"): "the Postgres mirror registry",
+    ("server/knowledge/store/pg_knowledge_mirrors.py", "write"): "the Postgres mirror registry",
+    ("server/knowledge/store/pg_knowledge_mirrors.py", "copy"): "the Postgres mirror registry",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),

@@ -1353,8 +1353,8 @@ async def delete_pg_document_catalog_by_user(
 
 
 # The document-source registry, push setup and mirrors under the Postgres authority
-# (server/knowledge/store/pg_sources.py, pg_source_push.py, pg_mirrors.py). The ClickHouse
-# steps beside these reach the rows the first boot copied and left in ClickHouse.
+# (server/knowledge/store/pg_sources.py, pg_source_push.py, pg_knowledge_mirrors.py). The
+# ClickHouse steps beside these reach the rows the first boot copied and left in ClickHouse.
 _SOURCES = "loom.knowledge_sources"
 _PUSH = "loom.knowledge_source_push"
 _MIRRORS = "loom.knowledge_mirrors"
@@ -1408,7 +1408,7 @@ async def delete_pg_source_push_by_namespace(org: str, namespace: str | Sequence
     return total
 
 
-async def forget_pg_mirrors_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+async def forget_pg_knowledge_mirrors_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' live mirrors in Postgres written `deleted`, so the name registered
     again gets a new one; a mirror's own scope forgets none (it has no mirror)."""
     names = _storable(namespace)

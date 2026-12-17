@@ -2989,10 +2989,11 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     """Under the Postgres authority, the namespace erasure's ClickHouse leg, once
     `retire_sources_of` has retired the Postgres rows: the registry rows the first boot
     copied and left in ClickHouse retired (`store.retire_frozen`), then the retention
-    controls, changes and kept items of the namespaces' sources, which a ClickHouse restore
-    would bring back. How many rows were retired."""
+    controls, changes, kept items and exclusion rules of the namespaces' sources, which a
+    ClickHouse restore would bring back. How many rows were retired."""
     retired = await store.retire_frozen(org, namespaces)
     await controls_store.delete_namespaces(org, namespaces)
+    await rules_store.delete_namespaces(org, namespaces)
     return retired
 
 

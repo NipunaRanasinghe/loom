@@ -310,7 +310,7 @@ async def test_the_erasure_retires_deletes_and_forgets_the_rows(ch: Any) -> None
 
     assert await steps_pg.retire_pg_sources_by_namespace(org, NS) == 2
     assert await steps_pg.delete_pg_source_push_by_namespace(org, NS) == 1
-    assert await steps_pg.forget_pg_mirrors_by_namespace(org, [NS]) == 1
+    assert await steps_pg.forget_pg_knowledge_mirrors_by_namespace(org, [NS]) == 1
     assert await sources.retire_frozen(org, [NS], ch=ch) == 1
 
     rows = await pg.fetch(

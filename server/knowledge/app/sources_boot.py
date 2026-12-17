@@ -4,12 +4,12 @@ and `heads_copied:knowledge_mirrors` of the first boot under the Postgres author
 
 Under the Postgres authority the document-source registry, its push setup and its mirrors
 are Postgres rows (`server/knowledge/store/pg_sources.py`, `pg_source_push.py`,
-`pg_mirrors.py`). Each step walks its ClickHouse table in key order and writes each key's
-newest row to Postgres, retired sources and forgotten mirrors included: a retired name
-still holds its source id, and a forgotten mirror its name, until the namespace's erasure.
-A row holding text Postgres cannot store is left in ClickHouse and counted in the log. A
-copied mirror keeps its ClickHouse version's time as its `written_at`, so a restore's
-replay does not count it as written after an erasure.
+`pg_knowledge_mirrors.py`). Each step walks its ClickHouse table in key order and writes
+each key's newest row to Postgres, retired sources and forgotten mirrors included: a
+retired name still holds its source id, and a forgotten mirror its name, until the
+namespace's erasure. A row holding text Postgres cannot store is left in ClickHouse and
+counted in the log. A copied mirror keeps its ClickHouse version's time as its
+`written_at`, so a restore's replay does not count it as written after an erasure.
 
 Each step copies the rows of an unfinished erasure's scope too, an abandoned one's
 included: a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
@@ -32,7 +32,7 @@ from typing import Any
 
 from server.core import mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
-from server.knowledge.store import pg_mirrors, pg_source_push, pg_sources, registry_copies
+from server.knowledge.store import pg_knowledge_mirrors, pg_source_push, pg_sources, registry_copies
 
 log = logging.getLogger("loom.knowledge.sources_boot")
 
@@ -91,7 +91,7 @@ async def _copy_mirrors(conn: Any, rows: list[dict[str, Any]]) -> int:
         )
         for r in rows
     ]
-    return await pg_mirrors.copy(conn, found)
+    return await pg_knowledge_mirrors.copy(conn, found)
 
 
 def sources_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:

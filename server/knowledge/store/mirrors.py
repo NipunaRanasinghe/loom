@@ -1,8 +1,8 @@
 """The mirror registry, `loom.knowledge_mirrors`: which `acl-<24 hex>` namespaces hold a
 namespace's mirrored documents (docs/architecture/document-sources.md, The mirror). In
-Postgres mode it is the Postgres table of `pg_mirrors`; ClickHouse keeps the rows the first
-boot copied (`server/knowledge/app/sources_boot.py`), which only the namespace erasure still
-writes (`forget_frozen`). The listings stay in ClickHouse in both modes."""
+Postgres mode it is the Postgres table of `pg_knowledge_mirrors`; ClickHouse keeps the rows
+the first boot copied (`server/knowledge/app/sources_boot.py`), which only the namespace
+erasure still writes (`forget_frozen`). The listings stay in ClickHouse in both modes."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from datetime import datetime
 from server.core import pg
 from server.core.naming import mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.store import pg_mirrors
+from server.knowledge.store import pg_knowledge_mirrors
 
 TABLE = "loom.knowledge_mirrors"
 LISTINGS = "loom.knowledge_source_listings"
@@ -26,7 +26,7 @@ async def mirrors_of(
     if not namespaces:
         return {}
     if pg.enabled():
-        return await pg_mirrors.mirrors_of(org, namespaces, live_only=live_only)
+        return await pg_knowledge_mirrors.mirrors_of(org, namespaces, live_only=live_only)
     return await _ch_mirrors_of(org, namespaces, live_only=live_only, ch=ch)
 
 
@@ -49,7 +49,7 @@ async def any_live(*, ch: _CHClient | None = None) -> bool:
     Postgres mode a restore takes the registry back while ClickHouse keeps the documents
     written since, so a document under a mirror's name counts too."""
     if pg.enabled():
-        if await pg_mirrors.any_live():
+        if await pg_knowledge_mirrors.any_live():
             return True
         row = await (ch or _default_client()).query_one(
             f"SELECT 1 AS live FROM loom.documents WHERE {mirror_name_sql()} LIMIT 1"
@@ -64,7 +64,7 @@ async def any_live(*, ch: _CHClient | None = None) -> bool:
 async def forget_mirrors(org: str, mirrors: dict[str, str], *, ch: _CHClient | None = None) -> None:
     """Write each mirror `deleted`, so its namespace registered again gets a new one."""
     if mirrors and pg.enabled():
-        await pg_mirrors.write(org, mirrors, deleted=True)
+        await pg_knowledge_mirrors.write(org, mirrors, deleted=True)
     elif mirrors:
         rows = [
             {"org": org, "namespace": ns, "mirror": mirror, "deleted": True}
@@ -76,7 +76,7 @@ async def forget_mirrors(org: str, mirrors: dict[str, str], *, ch: _CHClient | N
 async def add_mirror(org: str, namespace: str, mirror: str, *, ch: _CHClient | None = None) -> None:
     """Register `mirror` as the namespace's live mirror."""
     if pg.enabled():
-        await pg_mirrors.write(org, {mirror: namespace}, deleted=False)
+        await pg_knowledge_mirrors.write(org, {mirror: namespace}, deleted=False)
         return
     await (ch or _default_client()).insert(
         TABLE, [{"org": org, "namespace": namespace, "mirror": mirror, "deleted": False}]

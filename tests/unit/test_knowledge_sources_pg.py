@@ -1,12 +1,13 @@
 """The document-source registry, its push setup and the mirrors under the Postgres
-authority (`server/knowledge/store/pg_sources.py`, `pg_source_push.py`, `pg_mirrors.py`):
-every read and write of theirs is a Postgres statement and no ClickHouse statement names
-the three tables but the legs that reach the rows the first boot left there; an add over
-an active source answers SOURCE_EXISTS from its upsert; text Postgres cannot store is
-refused before any statement; the first boot copies each table once; and the erasure
-retires, deletes and forgets the Postgres rows in Postgres-only steps. The ClickHouse
-authority's statements are pinned in tests/unit/test_knowledge_sources_ch_path.py, and the
-statements run on Postgres in tests/integration/test_knowledge_sources_pg.py."""
+authority (`server/knowledge/store/pg_sources.py`, `pg_source_push.py`,
+`pg_knowledge_mirrors.py`): every read and write of theirs is a Postgres statement and no
+ClickHouse statement names the three tables but the legs that reach the rows the first
+boot left there; an add over an active source answers SOURCE_EXISTS from its upsert;
+text Postgres cannot store is refused before any statement; the first boot copies each
+table once; and the erasure retires, deletes and forgets the Postgres rows in
+Postgres-only steps. The ClickHouse authority's statements are pinned in
+tests/unit/test_knowledge_sources_ch_path.py, and the statements run on Postgres in
+tests/integration/test_knowledge_sources_pg.py."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import pytest
 from server import boot
 from server.cli import instance_export, secrets
 from server.core import authority_copy, mode_steps, pg, pg_cursors
+from server.core import ch as ch_client
 from server.core.errors import ValidationError
 from server.erasure.app import saga_steps
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS
@@ -32,7 +34,13 @@ from server.erasure.store import census, mutations, org_scope, steps_pg
 from server.identity.store import namespace_census
 from server.knowledge.app import sources_boot
 from server.knowledge.domain.sources import SYNC_STATE_COPY
-from server.knowledge.store import pg_mirrors, pg_source_push, pg_sources, registry_copies, sources
+from server.knowledge.store import (
+    pg_knowledge_mirrors,
+    pg_source_push,
+    pg_sources,
+    registry_copies,
+    sources,
+)
 from tests.unit import test_knowledge_sources_ch_path as ch_path
 from tests.unit.ch_fake import RecordingCH
 
@@ -186,7 +194,7 @@ def test_text_postgres_cannot_store_is_refused_before_any_statement(fake_pg: Fak
     with pytest.raises(ValidationError):
         asyncio.run(sources.insert_source(unstorable))
     with pytest.raises(ValidationError):
-        asyncio.run(pg_mirrors.write(ORG, {"acl-1": "a\ud800"}, deleted=False))
+        asyncio.run(pg_knowledge_mirrors.write(ORG, {"acl-1": "a\ud800"}, deleted=False))
     assert asyncio.run(sources.get_source(ORG, NS, "a\x00b")) is None
     assert asyncio.run(sources.list_sources(ORG, "a\x00b")) == []
     assert fake_pg.calls == []
@@ -248,7 +256,7 @@ def test_the_copy_walks_from_its_cursor_and_leaves_what_postgres_cannot_store(
         return len(rows)
 
     monkeypatch.setattr(registry_copies, "page", page)
-    monkeypatch.setattr(pg_mirrors, "copy", copy)
+    monkeypatch.setattr(pg_knowledge_mirrors, "copy", copy)
 
     inserted, last = _run(sources_boot.mirrors_step(object(), Unfinished()))
 
@@ -355,6 +363,31 @@ def test_the_clickhouse_steps_reach_only_the_frozen_rows_under_postgres(
     assert fake_pg.calls == []
 
 
+@pytest.mark.source_controls  # the real deletes, not the unit stubs
+def test_the_clickhouse_retire_step_deletes_the_controls_and_rules_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG
+) -> None:
+    """A ClickHouse restore's replay runs `knowledge_sources.retire` alone, so its Postgres
+    leg deletes every table the census lists under it, the exclusion rules too."""
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(ch_client, "get_client", lambda: ch)
+
+    asyncio.run(saga_steps._step_retire_knowledge_sources_by_ns(ORG, NS))
+
+    deleted = {
+        table
+        for table in census.STEP_ONLY_TABLES["knowledge_sources.retire"]
+        if ch.statements(f"DELETE FROM {table} ")
+    }
+    assert deleted == {
+        "loom.knowledge_source_controls",
+        "loom.knowledge_source_changes",
+        "loom.knowledge_source_kept_items",
+        "loom.knowledge_source_rules",
+    }
+    assert fake_pg.calls == []
+
+
 def test_the_frozen_rows_are_retired_in_clickhouse_alone(fake_pg: FakePG) -> None:
     row = {
         "org": ORG,
@@ -395,7 +428,7 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
 
     assert asyncio.run(steps_pg.retire_pg_sources_by_namespace(ORG, NS)) == 2
     assert asyncio.run(steps_pg.delete_pg_source_push_by_namespace(ORG, NS)) == 1
-    assert asyncio.run(steps_pg.forget_pg_mirrors_by_namespace(ORG, [NS])) == 1
+    assert asyncio.run(steps_pg.forget_pg_knowledge_mirrors_by_namespace(ORG, [NS])) == 1
     marks = [sql for _, sql, _ in fake_pg.calls if "erasure_ledger" in sql]
     assert len(marks) == 3
 

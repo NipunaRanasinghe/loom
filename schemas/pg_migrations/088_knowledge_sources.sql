@@ -1,10 +1,10 @@
 -- Under the Postgres authority, the document-source registry, each source's push setup and
 -- each namespace's mirrors (server/knowledge/store/pg_sources.py, pg_source_push.py,
--- pg_mirrors.py): one row a key, rewritten in place where ClickHouse appends a version row.
--- The JSON columns hold the text the writer stores, not jsonb, and the sealed columns the
--- sealed text. The first boot under the Postgres authority copies each key's newest
--- ClickHouse row (server/knowledge/app/sources_boot.py) and leaves the ClickHouse rows in
--- place.
+-- pg_knowledge_mirrors.py): one row a key, rewritten in place where ClickHouse appends a
+-- version row. The JSON columns hold the text the writer stores, not jsonb, and the sealed
+-- columns the sealed text. The first boot under the Postgres authority copies each key's
+-- newest ClickHouse row (server/knowledge/app/sources_boot.py) and leaves the ClickHouse
+-- rows in place.
 --
 -- knowledge_sources: a sync never rewrites this row (its state is a loom.cursors head), so
 -- an update keeps room on the page. `version` keeps ClickHouse's order: a copied row keeps

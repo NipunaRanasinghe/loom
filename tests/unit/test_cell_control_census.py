@@ -307,7 +307,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
         ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
-        ("forget_pg_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
+        ("forget_pg_knowledge_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -437,7 +437,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("put", "INSERT INTO", "{TABLE}"): 1,
         ("copy", "INSERT INTO", "{TABLE}"): 1,
     },
-    "server/knowledge/store/pg_mirrors.py": {
+    "server/knowledge/store/pg_knowledge_mirrors.py": {
         ("write", "INSERT INTO", "{TABLE}"): 1,
         ("copy", "INSERT INTO", "{TABLE}"): 1,
     },
