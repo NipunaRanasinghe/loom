@@ -157,7 +157,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
-| `already_closed` | `bool` | True when the run's client had closed it already: `status` and `duration_ms` are that close's, which stand, and this call credited only the memories no close of the run had reported. |
+| `already_closed` | `bool` | True when the run's client had closed it already: `status` and `duration_ms` are that close's, which stand, and this call credited only the memories no close of the run had reported, as used. |
 | `used_applied` | `int` | memories_used keys that resolved to a live memory row (each got `used`). |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |

@@ -464,6 +464,10 @@ class RunReflection(BaseModel):
         )
 
 
+# The most memories one close may report, and the most a run's row holds.
+MEMORIES_USED_MAX = 500
+
+
 class RunCompleteInput(BaseModel):
     org: str
     namespace: str
@@ -483,7 +487,7 @@ class RunCompleteInput(BaseModel):
     # Each gets a `used` usage event; on a positive outcome, an `evidence`
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event.
-    memories_used: list[str] = Field(default_factory=list, max_length=500)
+    memories_used: list[str] = Field(default_factory=list, max_length=MEMORIES_USED_MAX)
     # The version of each `memories_used` key, in the same order, as memory.ask answered
     # it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a
     # JSON number rounds in some clients) or an integer; 0 for unknown. Empty: no version
@@ -563,7 +567,7 @@ class RunCompleteOutput(BaseModel):
     duration_ms: int
     # True when the run's client had closed it already: `status` and `duration_ms` are
     # that close's, which stand, and this call credited only the memories no close of the
-    # run had reported. A run the server closed (`metadata.closed_by`) is not one.
+    # run had reported, as used. A run the server closed (`metadata.closed_by`) is not one.
     already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0
@@ -908,9 +912,8 @@ class RunRow(ProjectedRow):
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version.
     used_versions: list[str] = Field(default_factory=list)
-    # The memory_keys written under the run's id, read live from `loom.memory` by run.get
-    # and, while the run is active, by run.list; a closed run's run.list row has those its
-    # close counted.
+    # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
+    # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
@@ -1494,8 +1497,8 @@ class RunListInput(BaseModel):
     # The Runs page folds runs that neither relied on nor wrote a memory, unless they
     # went off the record. Folding on the client, after `limit`, can leave a chatty
     # consumer's page empty: its newest runs are all hollow while filled runs sit
-    # further back. `with` keeps only runs with a relied-on or written memory (as
-    # `memories_written` counts it: live while the run is active) or an
+    # further back. `with` keeps only active runs, whose lists their close writes, and
+    # runs with a relied-on or written memory or an
     # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
     # (default) every run. It is a WHERE clause, so `limit` counts the rows the
     # caller will actually see.

@@ -138,9 +138,12 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_active_runs_writes_count_before_its_close(control_plane_url: str) -> None:
-    """An active run's `memories_written` is read live, so run.get, run.list and the
-    memory-activity fold see its writes before the close stores them."""
+async def test_an_active_run_is_listed_with_memory_activity_until_its_close(
+    control_plane_url: str,
+) -> None:
+    """run.get reads an active run's writes live; run.list lists an active run with the
+    runs that have memory activity, since its close writes its lists, and folds it by
+    those lists once it closes."""
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
@@ -155,18 +158,17 @@ async def test_an_active_runs_writes_count_before_its_close(control_plane_url: s
         assert got["run"]["status"] == "active"
         assert got["run"]["memories_written"] == ["dash.slow.cause"]
         listed = await a.run.list(memory_activity="with")
+        assert {r["run_id"] for r in listed["runs"]} == {run_id, quiet} and listed["total"] == 2
+        hollow = await a.run.list(memory_activity="without")
+        assert hollow["runs"] == [] and hollow["total"] == 0
+
+        await a.run.complete(run_id)
+        await a.run.complete(quiet)
+        listed = await a.run.list(memory_activity="with")
         assert [(r["run_id"], r["memories_written"]) for r in listed["runs"]] == [
             (run_id, ["dash.slow.cause"])
         ]
         assert listed["total"] == 1
-        hollow = await a.run.list(memory_activity="without")
-        assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
-
-        # With no active run left, the fold reads the column each close stored.
-        await a.run.complete(run_id)
-        await a.run.complete(quiet)
-        listed = await a.run.list(memory_activity="with")
-        assert [r["run_id"] for r in listed["runs"]] == [run_id] and listed["total"] == 1
         hollow = await a.run.list(memory_activity="without")
         assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
 

@@ -439,42 +439,17 @@ NOT_A_REQUEST = "NOT match(run_id, '^curq-[0-9]{10}$')"
 # everything else out of Loom, so the run relies on and writes nothing, and the memory
 # fold below never hides it.
 OFF_RECORD = "JSONExtractBool(metadata, 'off_record')"
-# A `loom.memory` row a run wrote, as `memories_written` counts one: neither an episodic
-# observation nor the run's reflection, which are no fact the run produced, and live.
-_WRITTEN = "memory_type NOT IN ('episodic', 'reflection') AND tombstoned_at IS NULL"
-# The namespace's active runs.
-_ACTIVE = (
-    "SELECT run_id FROM loom.agent_runs FINAL"
-    " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'active'"
-)
-# An active run that wrote a memory. The stored `memories_written` is written at the
-# close, so an active run's writes are read from `loom.memory`, as run.get reads them,
-# for the namespace's active runs alone.
-_WRITING = (
-    "(status = 'active' AND run_id IN (SELECT run_id FROM loom.memory FINAL"
-    " WHERE org = {org:String} AND namespace = {ns:String}"
-    f" AND run_id IN ({_ACTIVE}) AND {_WRITTEN}))"
-)
 # run.list's memory-activity fold: the runs that relied on or wrote a memory or went off
-# the record (`with`), and the rest (`without`). `memory_fold` picks the pair.
+# the record (`with`), and the rest (`without`). A run's lists are written at its close, so
+# an active run is listed with the first until then: reading its writes from `loom.memory`
+# would read the namespace's rows, which hold no index on `run_id`.
 MEMORY_ACTIVE = (
-    f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {_WRITING} OR {OFF_RECORD})"
+    f"(status = 'active' OR notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
 )
 HOLLOW = (
-    f"(empty(memories_used) AND empty(memories_written) AND NOT {_WRITING} AND NOT {OFF_RECORD})"
+    f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
+    f" AND NOT {OFF_RECORD})"
 )
-# The fold of a namespace that holds no active run: it reads no `loom.memory` row.
-_MEMORY_ACTIVE_CLOSED = f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
-_HOLLOW_CLOSED = f"(empty(memories_used) AND empty(memories_written) AND NOT {OFF_RECORD})"
-
-
-async def memory_fold(ch: Any, org: str, ns: str, activity: str) -> str:
-    """run.list's memory-activity fold for `activity` (`with` or `without`). An active
-    run's writes are read from `loom.memory` only while the namespace holds an active run."""
-    active = await ch.query_one(f"{_ACTIVE} LIMIT 1", {"org": org, "ns": ns})
-    if activity == "with":
-        return MEMORY_ACTIVE if active else _MEMORY_ACTIVE_CLOSED
-    return HOLLOW if active else _HOLLOW_CLOSED
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -674,50 +649,14 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND run_id = {{rid:String}}
-          AND {_WRITTEN}{in_scope}
+          AND memory_type NOT IN ('episodic', 'reflection')
+          AND tombstoned_at IS NULL{in_scope}
         ORDER BY memory_key
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
     return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
-
-
-async def written_by_runs(
-    ch: Any, org: str, ns: str, run_ids: Sequence[str], *, scope: ReadFilters
-) -> dict[str, list[str]]:
-    """The memory_keys written under each of `run_ids` inside `scope`, as `written_keys`
-    counts them for one run: at most `DERIVED_LIMIT` a run, in key order. A run that wrote
-    none is absent. The caller binds a list that fits one parameter."""
-    if not run_ids:
-        return {}
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "rids": list(run_ids),
-        "lim": DERIVED_LIMIT,
-        "all": DERIVED_LIMIT * len(run_ids),
-    }
-    in_scope = scope_and(scope, params)
-    rows = await ch.query_all(
-        f"""
-        SELECT run_id, memory_key
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND run_id IN {{rids:Array(String)}}
-          AND {_WRITTEN}{in_scope}
-        GROUP BY run_id, memory_key
-        ORDER BY run_id, memory_key
-        LIMIT {{lim:UInt32}} BY run_id
-        LIMIT {{all:UInt32}}
-        """,
-        params=params,
-    )
-    written: dict[str, list[str]] = {}
-    for r in rows:
-        if r.get("memory_key"):
-            written.setdefault(str(r["run_id"]), []).append(str(r["memory_key"]))
-    return written
 
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
@@ -1229,7 +1168,6 @@ __all__ = [
     "last_request_at",
     "list_runs",
     "live_memories_by_key",
-    "memory_fold",
     "observation_count",
     "receipted_items",
     "receipted_passages",
@@ -1243,6 +1181,5 @@ __all__ = [
     "runs_served",
     "runs_to_grade",
     "traced_recall_keys",
-    "written_by_runs",
     "written_keys",
 ]

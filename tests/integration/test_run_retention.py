@@ -82,7 +82,9 @@ async def test_demote_counts_the_rows_and_lowers_the_confidence_search_reads(
     writer: tuple[httpx.AsyncClient, dict[str, str]], ch_client: Any
 ) -> None:
     """Fails when the embeddings mirror does not run (the embeddings rows keep the
-    confidence the run wrote) or when the answer reports fewer rows than were revised."""
+    confidence the run wrote), when the answer reports fewer rows than were revised, or
+    when a close after it that names no mode, as a coding plugin's session end sends,
+    demotes the rows again."""
     c, ident = writer
     before, done = await _close_a_run_of_two_memories(
         c, ch_client, ident, retain="demote", column="confidence"
@@ -100,6 +102,10 @@ async def test_demote_counts_the_rows_and_lowers_the_confidence_search_reads(
         (confidence,) = values
         assert 0.0 < confidence < 1.0, key
     assert _stored(ch_client, "memory_embeddings", "confidence", ident["org"]) == memory
+
+    again = await _ok(c, "run.complete", {**ident, "run_id": done["run_id"], "status": "completed"})
+    assert (again["already_closed"], again["retain"], again["demoted"]) == (True, "demote", 0)
+    assert _stored(ch_client, "memory", "confidence", ident["org"]) == memory
 
 
 @pytest.mark.asyncio

@@ -1278,10 +1278,12 @@ def test_list_filters_and_orders_newest_first(env) -> None:
 
 def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     """The Runs page's fold runs inside the query so LIMIT counts visible
-    runs — otherwise the newest 100 of a chatty consumer can all be hollow."""
+    runs — otherwise the newest 100 of a chatty consumer can all be hollow. It reads the
+    run rows alone: `loom.memory` holds no index on `run_id`, so reading a run's writes
+    there reads the namespace's rows."""
     fake, _, h = env
-    fake.all.append([_run_row(run_id="r9", status="completed", memories_used=["k"])])
-    fake.one += [{"run_id": "r1"}, {"n": 1}]  # an active run, then the count
+    fake.all.append([_run_row(run_id="r9", memories_used=["k"])])
+    fake.one.append({"n": 1})
     out = asyncio.run(
         h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="with", limit=100))
     )
@@ -1297,52 +1299,43 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     assert runs_store.MEMORY_ACTIVE in count
 
     fake.all.append([])
-    fake.one += [{"run_id": "r1"}, {"n": 0}]
+    fake.one.append({"n": 0})
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="without")))
     pages = [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
     assert len(pages) == 2
     sql = pages[1]
     assert runs_store.HOLLOW in sql.split("WHERE", 1)[1]
-
-    # With no active run in the namespace the fold reads no `loom.memory` row.
-    for activity in ("with", "without"):
-        fake.calls.clear()
-        fake.one += [None, {"n": 0}]
-        asyncio.run(
-            h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity=activity))
-        )
-        listed = [sql for _, sql, _ in fake.calls if "FROM loom.agent_runs FINAL" in sql]
-        assert len(listed) == 3 and not any("loom.memory" in sql for sql in listed)
+    assert not [sql for _, sql, _ in fake.calls if "loom.memory" in sql]
 
     with pytest.raises(ValidationError):
         RunListInput(org="o", namespace="n", memory_activity="hollow")  # type: ignore[arg-type]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_list_memory_activity_keeps_off_record_runs() -> None:
+def test_list_memory_activity_keeps_off_record_and_active_runs() -> None:
     """The fold on the production table: `with` keeps a run that relied on or wrote a
-    memory and one a coding plugin marked off the record, also in a cut marker; `without`
-    keeps the rest, a mark that is not `true` included. The page and its count agree."""
+    memory, one a coding plugin marked off the record, also in a cut marker, and an active
+    run, whose lists its close writes; `without` keeps the rest, a mark that is not `true`
+    included. The page and its count agree."""
     rows = [
-        # run_id, memories_used, memories_written, metadata
-        ("used", "['k']", "[]", "{}"),
-        ("written", "[]", "['k']", "{}"),
-        ("off", "[]", "[]", '{"off_record":true,"off_record_spans":1}'),
-        ("cut", "[]", "[]", '{"_truncated":true,"_bytes":9000,"off_record":true}'),
-        ("hollow", "[]", "[]", '{"session_end_reason":"exit"}'),
-        ("not-off", "[]", "[]", '{"off_record":false}'),
-        ("said-off", "[]", "[]", '{"off_record":"true"}'),
+        # run_id, status, memories_used, memories_written, metadata
+        ("used", "completed", "['k']", "[]", "{}"),
+        ("written", "failed", "[]", "['k']", "{}"),
+        ("off", "completed", "[]", "[]", '{"off_record":true,"off_record_spans":1}'),
+        ("cut", "completed", "[]", "[]", '{"_truncated":true,"_bytes":9000,"off_record":true}'),
+        ("open", "active", "[]", "[]", "{}"),
+        ("hollow", "completed", "[]", "[]", '{"session_end_reason":"exit"}'),
+        ("not-off", "cancelled", "[]", "[]", '{"off_record":false}'),
+        ("said-off", "completed", "[]", "[]", '{"off_record":"true"}'),
     ]
     values = ", ".join(
-        f"('o', 'n', 'a', '{run_id}', 'g', {used}, {written}, '{meta}')"
-        for run_id, used, written, meta in rows
+        f"('o', 'n', 'a', '{run_id}', 'g', '{status}', {used}, {written}, '{meta}')"
+        for run_id, status, used, written, meta in rows
     )
     ch = LocalCH(
         ddl("agent_runs"),
-        ddl("memory"),
-        "INSERT INTO loom.agent_runs "
-        "(org, namespace, agent, run_id, goal, memories_used, memories_written, metadata) "
-        f"VALUES {values}",
+        "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status,"
+        f" memories_used, memories_written, metadata) VALUES {values}",
     )
 
     def listed(fold: str) -> tuple[list[str], int]:
@@ -1354,121 +1347,8 @@ def test_list_memory_activity_keeps_off_record_runs() -> None:
         n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
         return sorted(r["run_id"] for r in page), n
 
-    assert listed(runs_store.MEMORY_ACTIVE) == (["cut", "off", "used", "written"], 4)
+    assert listed(runs_store.MEMORY_ACTIVE) == (["cut", "off", "open", "used", "written"], 5)
     assert listed(runs_store.HOLLOW) == (["hollow", "not-off", "said-off"], 3)
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_list_memory_activity_reads_an_active_runs_writes_live() -> None:
-    """Fails when the fold reads an active run's writes from the stored column, which
-    stays empty until the close: an active run that wrote a memory is `with`, as run.get
-    counts it; one whose rows are an observation, a reflection, a deleted memory or a
-    memory of another namespace is `without`. The page and its count agree."""
-    runs = ["writing", "observing", "reflecting", "deleted", "elsewhere", "quiet"]
-    memories = [
-        # namespace, memory_key, run_id, memory_type, version, tombstoned
-        ("n", "dash.slow.cause", "writing", "semantic", 1, "NULL"),
-        ("n", "obs", "observing", "episodic", 1, "NULL"),
-        ("n", "refl", "reflecting", "reflection", 1, "NULL"),
-        ("n", "gone", "deleted", "semantic", 1, "NULL"),
-        ("n", "gone", "deleted", "semantic", 2, "now()"),
-        ("other", "far", "elsewhere", "semantic", 1, "NULL"),
-    ]
-    run_values = ", ".join(f"('o', 'n', 'a', '{run_id}', 'g')" for run_id in runs)
-    memory_values = ", ".join(
-        f"('o', '{ns}', 'a', '-', '-', '{key}', '{kind}', 'v', {version}, {gone}, '{run_id}')"
-        for ns, key, run_id, kind, version, gone in memories
-    )
-    ch = LocalCH(
-        ddl("agent_runs"),
-        ddl("memory"),
-        f"INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal) VALUES {run_values}",
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, version, tombstoned_at, run_id) VALUES {memory_values}",
-    )
-
-    def listed(fold: str) -> tuple[list[str], int]:
-        page = asyncio.run(
-            runs_store.list_runs(
-                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
-            )
-        )
-        n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
-        return sorted(r["run_id"] for r in page), n
-
-    assert listed(runs_store.MEMORY_ACTIVE) == (["writing"], 1)
-    assert listed(runs_store.HOLLOW) == (
-        ["deleted", "elsewhere", "observing", "quiet", "reflecting"],
-        5,
-    )
-    # The namespace holds active runs, so the fold reads their writes; one that holds
-    # none reads no `loom.memory` row.
-    assert asyncio.run(runs_store.memory_fold(ch, "o", "n", "with")) == runs_store.MEMORY_ACTIVE
-    assert asyncio.run(runs_store.memory_fold(ch, "o", "n", "without")) == runs_store.HOLLOW
-    for activity in ("with", "without"):
-        assert "loom.memory" not in asyncio.run(runs_store.memory_fold(ch, "o", "other", activity))
-
-
-def test_list_reads_an_active_runs_writes_live(env) -> None:
-    """Fails when run.list answers an active run's `memories_written` from the stored
-    column, empty until the close: the page's active runs take the keys written under
-    them, read live in one statement; a closed run keeps the keys its close counted."""
-    fake, _, h = env
-    fake.all.append(
-        [
-            _run_row(run_id="r2"),
-            _run_row(run_id="r1", status="completed", memories_written=["closed.key"]),
-        ]
-    )
-    fake.one.append({"n": 2})
-    fake.all.append([{"run_id": "r2", "memory_key": "dash.slow.cause"}])
-    out = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
-    assert [(r.run_id, r.memories_written) for r in out.runs] == [
-        ("r2", ["dash.slow.cause"]),
-        ("r1", ["closed.key"]),
-    ]
-    (live,) = [(sql, p) for _, sql, p in fake.calls if "FROM loom.memory" in sql]
-    assert live[1]["rids"] == ["r2"]
-
-    # A page that asks for no `memories_written`, or holds no active run, reads nothing more.
-    for fields, rows in (
-        (["run_id"], [_run_row(run_id="r2")]),
-        (None, [_run_row(status="failed")]),
-    ):
-        fake.calls.clear()
-        fake.all.append(rows)
-        fake.one.append({"n": 1})
-        asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=fields)))
-        assert not [sql for _, sql, _ in fake.calls if "FROM loom.memory" in sql]
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_written_by_runs_counts_as_written_keys_does() -> None:
-    """The page's live read on the production tables: each run's keys in key order, at
-    most `DERIVED_LIMIT`, with no observation, reflection or deleted memory; a run that
-    wrote none is absent."""
-    memories = [
-        ("b", "r1", "semantic", 1, "NULL"),
-        ("a", "r1", "semantic", 1, "NULL"),
-        ("a", "r1", "semantic", 2, "NULL"),
-        ("obs", "r1", "episodic", 1, "NULL"),
-        ("gone", "r2", "semantic", 1, "NULL"),
-        ("gone", "r2", "semantic", 2, "now()"),
-        ("c", "r3", "procedural", 1, "NULL"),
-    ]
-    values = ", ".join(
-        f"('o', 'n', 'a', '-', '-', '{key}', '{kind}', 'v', {version}, {gone}, '{run_id}')"
-        for key, run_id, kind, version, gone in memories
-    )
-    ch = LocalCH(
-        ddl("memory"),
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, version, tombstoned_at, run_id) VALUES {values}",
-    )
-    written = asyncio.run(
-        runs_store.written_by_runs(ch, "o", "n", ["r1", "r2", "r3"], scope=WHOLE_NAMESPACE)
-    )
-    assert written == {"r1": ["a", "b"], "r3": ["c"]}
 
 
 def test_run_ops_are_registered_and_run_list_is_mcp_hidden() -> None:
@@ -1784,7 +1664,8 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
 
 def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> None:
     """Fails when a close sent after the client's own credits a memory that close
-    reported again, writes over how it said the run ended, or drops what it adds: the
+    reported again, judges the run again (an outcome on what it adds, the live state's
+    close time), writes over how it said the run ended, or drops what it adds: the
     memories no close reported, its retain, metadata and recalled keys, as a coding
     plugin's session-end close sends them after the agent's."""
     fake, events, h = env
@@ -1818,13 +1699,12 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
     )
     assert out.already_closed is True
     assert (out.status, out.duration_ms, out.retain) == ("completed", 5, "demote")
-    # Only the memory no close reported is credited, with this close's outcome.
+    # Only the memory no close reported is credited, as used: the first close said how
+    # the run ended, and the live state keeps the close time it set.
     (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
     assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
-    assert [(e["memory_id"], e["event_type"]) for e in events] == [
-        ("id-b", "used"),
-        ("id-b", "harm"),
-    ]
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
+    assert not [sql for _, sql, _ in fake.calls if "loom.run_state" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert (written["status"], written["completed_at"], written["duration_ms"]) == (
         "completed",
@@ -1874,6 +1754,66 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
     assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
+
+
+def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
+    """Fails when a close after the client's applies the mode the first close applied
+    again, which compounds a demotion, or the deployment's default when it names none; a
+    mode it names that differs applies."""
+    from server.memory.app import run_retention
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "memory_run_complete_retain", "keep")
+    applied: list[str] = []
+
+    async def retain(ch, org, namespace, run_id, mode, now, **_):
+        applied.append(mode)
+        return run_retention.Counts()
+
+    monkeypatch.setattr(h, "_retain", retain)
+    for sent, mode, ran in (
+        ("", "demote", []),
+        ("demote", "demote", []),
+        ("expire", "expire", ["expire"]),
+    ):
+        applied.clear()
+        fake.one.append(
+            _run_row(status="completed", completed_at=T0, metadata='{"retain":"demote"}')
+        )
+        out = asyncio.run(
+            h.handle_run_complete(
+                RunCompleteInput(
+                    org="o", namespace="n", run_id="r1", status="completed", retain=sent
+                )
+            )
+        )
+        written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+        assert (out.retain, json.loads(written["metadata"])["retain"], applied) == (mode, mode, ran)
+
+
+def test_a_later_close_keeps_a_runs_memories_used_to_one_reports_limit(env) -> None:
+    """Fails when closes after the client's grow a run's `memories_used` past what one
+    report may name."""
+    fake, _, h = env
+    held = [f"k{i}" for i in range(499)]
+    fake.one.append(_run_row(status="completed", completed_at=T0, memories_used=held))
+    fake.all.append([{"memory_id": "id-a", "memory_key": "new.a"}])
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                memories_used=["k0", "new.a", "new.b", "new.c"],
+            )
+        )
+    )
+    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
+    assert "new.a" in str(credit) and "new.b" not in str(credit)
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert written["memories_used"] == [*held, "new.a"]
 
 
 @pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])
