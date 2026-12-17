@@ -172,8 +172,8 @@ Request counts come from `loom_telemetry.sli_minute`, which trails the calls by 
 minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
 client polling it through an outage does not dilute the failures it asks about. They are
 read for the org the call acts in, and only by a caller that reads that org whole, as the
-org-wide rollups have it: a platform admin, or an org admin of the org whose claim is
-`*`, reading whole namespaces, with no restricted namespace of the org hidden from it. The
+org-wide rollups have it: a platform admin, or an org admin of the org on its own
+sign-in or with a `*` claim, reading whole namespaces, with no restricted namespace of the org hidden from it. The
 counts include calls to collections the caller cannot read: they name no collection. A
 member's token, an admin narrowed to some namespaces or pinned to one user, a delegated
 token (never an org admin) and a `*` token that names no org read none. The other kinds

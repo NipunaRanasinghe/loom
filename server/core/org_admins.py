@@ -26,7 +26,7 @@ from typing import Any
 from server.core import leases, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.settings import settings
 
 _KEY_LABEL = b"loom.org_owner_claim"
@@ -50,11 +50,17 @@ _LIVE = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_admins "
     "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL)"
 )
+# Locks the org's live admin rows, so two removals that would each leave the other the
+# last one run one after the other.
+_ADMINS = "SELECT subject FROM loom.org_admins WHERE org = $1 AND revoked_at IS NULL"
 # Every column of ClickHouse's loom.org_admins: each write inserts the whole row.
 CH_COLUMNS = ("org", "subject", "granted_at", "revoked_at", "version")
 _CH_ADMIN = (
     "SELECT granted_at, revoked_at, version FROM loom.org_admins FINAL "
     "WHERE org = {org:String} AND subject = {subject:String}"
+)
+_CH_ADMINS = (
+    "SELECT subject FROM loom.org_admins FINAL WHERE org = {org:String} AND revoked_at IS NULL"
 )
 
 
@@ -63,6 +69,20 @@ def local() -> bool:
     router (LOOM_CELL unset) under the ClickHouse authority. A cell keeps them in Postgres,
     and a Postgres deployment with no router has none."""
     return not settings.cell and not pg.enabled()
+
+
+def kept() -> bool:
+    """Whether this deployment keeps org admin rows at all: on a cell, or with no router
+    under the ClickHouse authority (`local`)."""
+    return bool(settings.cell) or local()
+
+
+def last_admin(org: str, subject: str) -> PreconditionFailedError:
+    """The refusal of a removal that would leave `org` with no org admin row."""
+    return PreconditionFailedError(
+        f"{subject!r} is the last org admin of org {org!r}: make another one first",
+        reason="last_org_admin",
+    )
 
 
 def lease_name(org: str) -> str:
@@ -151,13 +171,21 @@ async def grant(org: str, subject: str) -> None:
         await _insert_admin(org, subject, now, None, _next_version(row))
 
 
-async def revoke(org: str, subject: str) -> datetime | None:
+async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime | None:
     """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
-    call), or None when the subject never held one. With no router, LeaseRefused when the
-    org's lease was not taken."""
-    if not local():
+    call), or None when the subject never held one. `keep_one`: refuse (`last_admin`) when
+    its live row is the org's last one. With no router, LeaseRefused when the org's lease
+    was not taken."""
+    if not local() and not keep_one:
         revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
         return revoked_at
+    if not local():
+        async with pg.transaction() as conn:
+            live = {str(r["subject"]) for r in await conn.fetch(f"{_ADMINS} FOR UPDATE", org)}
+            if live == {subject}:
+                raise last_admin(org, subject)
+            revoked_at = await conn.fetchval(_REVOKE, org, subject)
+            return revoked_at
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
         if row is None:
@@ -165,6 +193,8 @@ async def revoke(org: str, subject: str) -> datetime | None:
         earlier: datetime | None = as_aware_utc(row["revoked_at"])
         if earlier is not None:
             return earlier
+        if keep_one and await _ch_admins(org) == {subject}:
+            raise last_admin(org, subject)
         now = datetime.now(UTC)
         revoked = now.replace(tzinfo=None)
         await _insert_admin(org, subject, row["granted_at"], revoked, _next_version(row))
@@ -212,11 +242,18 @@ async def _insert_admin(
     await get_client().insert("loom.org_admins", [dict(zip(CH_COLUMNS, row, strict=True))])
 
 
-async def cell_admins(org: str) -> set[str]:
-    """The subjects holding a live org admin row of `org`, on a cell."""
-    rows = await pg.fetch(
-        "SELECT subject FROM loom.org_admins WHERE org = $1 AND revoked_at IS NULL", org
-    )
+async def admins(org: str) -> set[str]:
+    """The subjects holding a live org admin row of `org`; none on a Postgres deployment
+    with no router (`kept`)."""
+    if settings.cell:
+        return {str(r["subject"]) for r in await pg.fetch(_ADMINS, org)}
+    return await _ch_admins(org) if local() else set()
+
+
+async def _ch_admins(org: str) -> set[str]:
+    # A write made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_CH_ADMINS, params={"org": org})
     return {str(r["subject"]) for r in rows}
 
 

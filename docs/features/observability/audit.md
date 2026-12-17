@@ -243,11 +243,12 @@ names `actor` in `ignored_args`.
 
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org
-admin whose token claims `*` reads the org except the restricted namespaces and collections
-it cannot read, and a platform admin reads the org except the restricted namespaces it
-cannot read, whatever its claim (a dashboard session names only the person's own
-namespaces). Any other caller, an org admin whose token lists namespaces included, reads the
-namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one minted
+admin of the org, on its own sign-in or with a token that claims `*`, reads the org except
+the restricted namespaces and collections it cannot read, and a platform admin reads the
+org except the restricted namespaces it cannot read, whatever its claim (a dashboard
+session names only the person's own namespaces). Any other caller, an org admin's
+third-party client session or delegated token included, reads the namespaces its token or
+grants reach. A token scoped to namespaces (a bot's, or one minted
 with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
 namespaces its token names that the gate admits at viewer, and its subject's grants add
 none. Naming a namespace its token does not name returns the empty page, except a

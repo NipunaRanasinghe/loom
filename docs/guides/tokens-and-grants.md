@@ -192,13 +192,45 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
 | `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
-| `org_admin`      | Org-wide views (for example `cost.summary` without a namespace). A recognised gate with no in-product assignment path.                                                                                                                                                                                                                                                                                             |
+| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org.
+
+### Org admins
+
+An org admin administers one org: every standard namespace of it, as if it held an admin
+grant on each, the accounts on the dashboard's **Users** page and the org-wide views and
+settings. A restricted namespace stays out of its reach unless it holds a direct grant
+there and its token names it, as for anyone; so do repositories, which their maintainers
+administer, collections and every other org. A platform admin administers every org.
+
+An account becomes an org admin, from its next sign-in, when:
+
+- it redeems its org's owner claim, the first org admin of an org that `org.create` or a
+  self-service sign-up made;
+- it signs in through the org's own
+  [sign-in connection](../architecture/security.md#an-orgs-own-sign-in-connection) as a
+  member of the connection's `admin_group`;
+- an org admin of the org makes it one: **Make org admin** on the **Users** page, or
+  `org.admin.add` with `org` and `subject`;
+- a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
+
+The account must already exist in the org. Removing one (**Remove org admin**,
+`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends at once
+its tokens that carry the role, and its next sign-in carries only its own grants.
+`org.admin.remove` refuses the org's last org admin (409 `PRECONDITION_FAILED`,
+`reason: "last_org_admin"`); a platform admin's `remove_org_admin` does not. Each change is
+audited.
+
+The reach holds on the token its principal uses itself: a password, dashboard or
+`loom login` sign-in. A delegated or scoped token minted from it, a token used for another
+subject, and a third-party MCP client's OAuth session keep their claim and grants and
+nothing more. The account menu names the role a token carries, **Org admin** or
+**Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access
 
@@ -224,7 +256,9 @@ A call on `(org, namespace)` is allowed when:
    from Loom's own (the dashboard, `loom login`). On any other token, a third-party MCP
    client's OAuth session included, the role counts as `writer` at every check: the token
    keeps its claim and grants and nothing more
-   ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
+   ([who wields the role](../architecture/security.md#who-wields-platform_admin)). A token
+   of an org admin covers every namespace of its own org but a repository the same way,
+   under the same conditions ([org admins](#org-admins)).
 
 A repository's members also write its team rows with a viewer grant: `memory.set`, and
 `memory.update` and `memory.delete` of their own rows. The token's own claim must reach
@@ -612,9 +646,8 @@ their account was erased. A request there waits on the org's admins instead, who
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
 `has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
 token with no per-namespace roles, whom the gate admits as an admin of that namespace, and
-their `grants.approve` decides it. An org admin's token admits them where its claim covers
-the namespace (`*` covers every one); a platform admin's own authority covers every
-namespace but a repository. Nobody is emailed: `org_admin` is a token's role, not an
+their `grants.approve` decides it. An org admin's own authority covers every namespace of
+its org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin` is a token's role, not an
 account with an address. No org authority reaches a restricted namespace, so a request
 there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
 `reason: "no_admin"`, rather than filed where no one can see it.

@@ -1808,6 +1808,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.add_org_admin": "a subject, not an org: the field's name says what it adds",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
     "rows alone, so an org with none here answers an empty month",

@@ -87,7 +87,7 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     """One org's pass, its router calls through `client` when given; the rows its finish
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
-    admins = await org_admins.cell_admins(org)
+    admins = await org_admins.admins(org)
     async for rows in _pages(_ACCOUNTS, org, "namespace"):
         page = [
             {

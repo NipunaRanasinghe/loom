@@ -317,6 +317,21 @@ it("names the account menu after the signed-in subject and org", async () => {
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
 });
 
+// The menu names the admin role the token wields: a platform_admin it does not wield names none.
+it.each([
+  [["org_admin"], undefined, ", Org admin"],
+  [["platform_admin"], undefined, ", Platform admin"],
+  [["platform_admin"], ["writer"], ""],
+])("names the admin role of %j (wielded %j) in the account menu", async (roles, wielded, said) => {
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({
+    whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles, wielded_roles: wielded },
+  });
+  render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await screen.findByRole("menu", { name: `Signed in as w@example.com, org dev${said}` });
+});
+
 // With auth off nobody signs in: the menu says the page acts as the single user, and has
 // no Sign out, which would end no session, even with a token stored here (boot signs it out).
 it("says sign-in is off and offers no Sign out, with auth off", async () => {

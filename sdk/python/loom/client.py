@@ -3936,6 +3936,22 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def admin_add(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.add`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.add", body, **options)
+        )
+
+    async def admin_remove(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.remove`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.remove", body, **options)
+        )
+
     async def create(
         self, body: _ops.OrgCreateBody | None = None, /, **options: Any
     ) -> _ops.OrgClaimed:

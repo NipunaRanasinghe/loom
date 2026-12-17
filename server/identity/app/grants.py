@@ -392,14 +392,14 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*`, and for a token whose platform authority reaches past its claim
-    (`authz.platform_reach`) unless it names `write_namespaces`, which hold even that
+    for a claim of `*`, and for a token whose platform or org admin authority reaches past
+    its claim (`authz.own_reach`) unless it names `write_namespaces`, which hold even that
     authority; [] for a claim of no namespace, or a token of another org that no such
     authority carries, which admit nothing. The statement then reads no namespace the
     gate would refuse for the claim alone."""
     from server.auth import authz
 
-    platform = not auth.write_namespaces and authz.platform_reach(auth, org)
+    platform = not auth.write_namespaces and authz.own_reach(auth, org)
     if auth.org not in ("*", org) and not platform:
         return []
     names = list(auth.write_namespaces or auth.namespaces)

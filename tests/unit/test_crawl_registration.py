@@ -124,12 +124,19 @@ async def test_namespace_demotion_refuses_retained_named_claim_using_fresh_real_
     world: Any,
     key_view: list[str],
 ) -> None:
+    """A demoted grant caps a retained claim that names the namespace. Only an org admin's
+    token its principal does not use itself, such as a third-party client's sign-in
+    session, is held to it: its own token administers every standard namespace of its org
+    (`authz.org_reach`)."""
     state, _http = world
-    _auth, registrant, encoded, _raw = await _approval(state)
+    _auth, registrant, encoded, _raw = await _approval(state, sid="client-session")
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     state.grant = Role.WRITER
     with pytest.raises(PermissionError):
         await approval.validate()
+    _auth, registrant, encoded, _raw = await _approval(state)
+    state.grant = Role.WRITER
+    await registration.load(encoded, _SCOPE, registrant=registrant).validate()
 
 
 async def test_flat_wildcard_org_role_keeps_existing_additive_claim_semantics(

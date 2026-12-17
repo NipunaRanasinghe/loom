@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `admin.users`
 
-Aggregate subjects from namespace_grants + namespaces.owner_email, join in last-active from the audit log, mark configured platform admins.
+Aggregate subjects from namespace_grants + namespaces.owner_email, join in last-active from the audit log, mark configured platform admins and the org's org admins.
 
 `POST /v1/admin.users` · MCP `loom_admin_users` · role `org_admin` · idempotent, no replay · not listed under the MCP `all` toolset
 

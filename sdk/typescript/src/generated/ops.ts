@@ -16,6 +16,7 @@ export interface UserSummary {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
+  is_org_admin?: boolean;
   last_active?: string | null;
   has_password_auth?: boolean;
 }
@@ -17017,6 +17018,22 @@ export interface OpsProjectionFailuresRetryOutput {
   abandoned?: number;
 }
 
+export interface OrgAdminChangeInput {
+  /** The org whose org admins change: the caller's own, unless a platform admin calls. */
+  org: string;
+  /** The account, by its subject as admin.users lists it, that becomes or stops being an org admin. */
+  subject: string;
+}
+
+export interface OrgAdminChangeOutput {
+  /** The org. */
+  org: string;
+  /** The account. */
+  subject: string;
+  /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it at once. */
+  is_org_admin: boolean;
+}
+
 export interface OrgCreateInput {
   /** The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. */
   name: string;
@@ -17381,7 +17398,9 @@ export interface OrgUpdateInput {
   reissue_owner_claim?: boolean;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
-  /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
+  /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
+  add_org_admin?: string;
+  /** An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in aga */
   remove_org_admin?: string;
 }
 
@@ -20903,6 +20922,8 @@ export type OpName =
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
+  | "org.admin.add"
+  | "org.admin.remove"
   | "org.create"
   | "org.delete"
   | "org.domain.add"
@@ -21451,6 +21472,8 @@ export interface OpMap {
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
+  "org.admin.add": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
+  "org.admin.remove": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
@@ -21999,6 +22022,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "org.admin.add", group: "org", method: "adminAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.admin.remove", group: "org", method: "adminRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },

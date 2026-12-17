@@ -1191,7 +1191,7 @@ def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
     async def _elsewhere(self: Any, namespace: str, role: Role) -> bool:
         raise WrongCellError("o", cell="us-1")
 
-    monkeypatch.setattr(authz.CachedGate, "admits_without_platform_reach", _elsewhere)
+    monkeypatch.setattr(authz.CachedGate, "admits_without_reach", _elsewhere)
     _grants(monkeypatch, {})
     defaults = asyncio.run(mcp_identity._caller_defaults(_platform_admin(), assistant=True))
     assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
@@ -1288,7 +1288,7 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
     _inputs["saved"] = "team"
     gate = CachedGate(_platform_admin(), "o")
     with pytest.raises(BackendUnavailableError):
-        asyncio.run(gate.admits_without_platform_reach("team", Role.WRITER))
+        asyncio.run(gate.admits_without_reach("team", Role.WRITER))
     # The first subject check is the real token's, before the role is lowered.
     assert Role.PLATFORM_ADMIN in checked[0].roles
     with pytest.raises(BackendUnavailableError):
@@ -1315,7 +1315,7 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
         raise OverloadedError("the collection tree read was shed")
 
     monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
-    monkeypatch.setattr(CachedGate, "admits_without_platform_reach", _shed)
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _shed)
     token = dataclasses.replace(
         _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
     )

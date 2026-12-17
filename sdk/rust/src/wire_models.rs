@@ -1644,6 +1644,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.list", true, false, &[], &[]),
     ("org.update", true, false, &[], &[]),
     ("org.delete", true, false, &[], &[]),
+    ("org.admin.add", true, false, &["org"], &[]),
+    ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
@@ -10369,6 +10371,8 @@ pub struct UserSummary {
     pub contact_email: String,
     pub grants: Vec<UserNamespaceGrant>,
     pub is_platform_admin: bool,
+    #[serde(default = "default_user_summary_is_org_admin")]
+    pub is_org_admin: bool,
     #[serde(default = "default_user_summary_last_active")]
     pub last_active: Option<String>,
     #[serde(default = "default_user_summary_has_password_auth")]
@@ -82430,6 +82434,76 @@ impl ProjectionFailureRetryInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgAdminChangeOutput {
+    pub org: String,
+    pub subject: String,
+    pub is_org_admin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgAdminChangeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+}
+impl OrgAdminChangeInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgAdminChangeOutput>, crate::CallFailure> {
+        client.call("org.admin.add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgAdminRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+}
+impl OrgAdminRemoveInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgAdminChangeOutput>, crate::CallFailure> {
+        client.call("org.admin.remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgClaimed {
     pub name: String,
     pub state: String,
@@ -83541,6 +83615,12 @@ pub struct OrgUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub add_org_admin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub remove_org_admin: Option<String>,
 }
 impl OrgUpdateInput {
@@ -83551,6 +83631,7 @@ impl OrgUpdateInput {
             display_name: None,
             reissue_owner_claim: None,
             state: None,
+            add_org_admin: None,
             remove_org_admin: None,
         }
     }
@@ -83572,6 +83653,10 @@ impl OrgUpdateInput {
     }
     pub fn state_null(mut self) -> Self {
         self.state = Some(None);
+        self
+    }
+    pub fn add_org_admin(mut self, add_org_admin: impl Into<String>) -> Self {
+        self.add_org_admin = Some(add_org_admin.into());
         self
     }
     pub fn remove_org_admin(mut self, remove_org_admin: impl Into<String>) -> Self {
@@ -101954,6 +102039,9 @@ fn default_user_namespace_grant_granted_at() -> Option<String> {
 }
 fn default_user_namespace_grant_pending_role() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_user_summary_is_org_admin() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_user_summary_last_active() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

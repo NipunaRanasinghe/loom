@@ -61,7 +61,7 @@ async def test_an_org_admins_rollup_leaves_out_what_it_cannot_read(ch: _CH) -> N
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_whose_claim_lists_namespaces_gets_the_member_rollup(
+async def test_an_org_admin_session_of_a_third_party_client_gets_the_member_rollup(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.memory.app.learnings import handle_learnings_quality
@@ -72,6 +72,8 @@ async def test_an_org_admin_whose_claim_lists_namespaces_gets_the_member_rollup(
         namespaces=("own-ns",),
         roles=(Role.ORG_ADMIN,),
         is_service_account=False,
+        # A third-party client's sign-in session: no org admin reach (`authz.org_reach`).
+        session_id="client-session",
     )
 
     async def mine(org: str, subject: str | None = None) -> list[str]:

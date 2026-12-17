@@ -25,6 +25,7 @@ import { IconButton } from "../components/IconButton";
 import { Unavailable } from "../components/ui";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
+import { adminRoleLabel } from "../lib/role";
 import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { isMemoryNamespace } from "../lib/namespace";
 import { MenuTrigger } from "../components/ui/Menu";
@@ -89,6 +90,7 @@ export function Header() {
   const authOff = isAuthDisabled();
   // With auth off nobody signs in: the page acts as the server's single user.
   const who = authOff ? "Sign-in is off. Acting as" : "Signed in as";
+  const adminRole = authOff ? null : adminRoleLabel(whoami);
 
   const onLogout = () => {
     const out = signOut();
@@ -205,7 +207,7 @@ export function Header() {
 
         {whoami && (
           <Menu
-            label={`${who} ${whoami.subject}, org ${whoami.org}`}
+            label={`${who} ${whoami.subject}, org ${whoami.org}${adminRole ? `, ${adminRole}` : ""}`}
             trigger={
               <button
                 type="button"
@@ -226,6 +228,7 @@ export function Header() {
                 <div className="text-xs text-text-muted">{who}</div>
                 <div className="text-sm font-medium text-text truncate">{whoami.subject}</div>
                 <div className="text-xs text-text-muted mt-0.5 truncate">{whoami.org}</div>
+                {adminRole && <div className="text-xs font-medium text-text mt-0.5">{adminRole}</div>}
               </div>
             </Dropdown.Group>
             <Dropdown.Item onSelect={() => useStore.getState().setView("setup")}>

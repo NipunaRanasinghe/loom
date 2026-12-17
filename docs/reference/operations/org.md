@@ -8,6 +8,40 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `org.admin.add`
+
+Make an account of the org an org admin: it administers every standard namespace of the org and its org-wide settings from its next sign-in.
+
+`POST /v1/org.admin.add` · not served over MCP · role `org_admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose org admins change: the caller's own, unless a platform admin calls. |
+| `subject` | `str` | required | The account, by its subject as admin.users lists it, that becomes or stops being an org admin. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `subject` | `str` | The account. |
+| `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+
+## `org.admin.remove`
+
+Remove an org admin of the org, ending its tokens that carry the role; the org's last org admin is refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`).
+
+`POST /v1/org.admin.remove` · not served over MCP · role `org_admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose org admins change: the caller's own, unless a platform admin calls. |
+| `subject` | `str` | required | The account, by its subject as admin.users lists it, that becomes or stops being an org admin. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `subject` | `str` | The account. |
+| `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+
 ## `org.create`
 
 Create an active org with a one-time owner claim, under a router on the open cell with the most room.
@@ -367,7 +401,7 @@ A field left out keeps its stored value on a change, or takes its default on a c
 
 ## `org.update`
 
-At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org.
+At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate…
 
 `POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
@@ -378,7 +412,8 @@ At its version: rename an org's display name, reissue its owner claim, revoke an
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
 | `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
-| `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
+| `add_org_admin` | `str` | `''` | An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. |
+| `remove_org_admin` | `str` | `''` | An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

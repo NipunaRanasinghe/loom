@@ -22,7 +22,7 @@ import server.auth.bearer as bearer_mod
 from server.auth import authz, context, fail_closed
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import org_admins, request_work
 from server.identity.api.models_admin_users import AdminUsersInput, AdminUsersOutput
 from server.identity.api.ops_admin_users import admin_users as admin_users_op
 from server.identity.app import admin_users
@@ -96,6 +96,12 @@ class _Recording(LocalCH):
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         self.sent.append((sql, dict(params or {})))
         return await super().query_all(sql, params, **kw)
+
+
+@pytest.fixture(autouse=True)
+def _no_org_admins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org holds no org admin row; the rows here hold no `loom.org_admins`."""
+    monkeypatch.setattr(org_admins, "admins", AsyncMock(return_value=set()))
 
 
 @pytest.fixture

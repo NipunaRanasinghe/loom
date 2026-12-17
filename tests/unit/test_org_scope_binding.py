@@ -75,10 +75,34 @@ def test_a_wildcard_org_admin_spans_orgs_but_their_unread_collections() -> None:
     assert _scope("*", Role.ORG_ADMIN, "b").where == _UNREAD_COLLECTIONS
 
 
-def test_an_org_admin_whose_claim_lists_namespaces_reads_as_a_member() -> None:
-    """The gate admits such a token to no other namespace by name, so the org-wide
-    rollup does not reach one either."""
+def test_an_org_admin_whose_claim_lists_namespaces_reads_its_own_org_whole() -> None:
+    """The gate admits an org admin's own token to every standard namespace of its org
+    (`authz.org_reach`), whatever its claim names, so the org-wide rollup reads the org
+    but the collections it cannot read. Another org's rollup is the member filter."""
     out = _scope("a", Role.ORG_ADMIN, "a", namespaces=("own-ns",))
+    assert out.where == _UNREAD_COLLECTIONS
+    assert out.params == {"col_prefix": "col-", "col_readable": []}
+    assert _scope("a", Role.ORG_ADMIN, "b", namespaces=("own-ns",)).accessible is False
+
+
+def test_an_org_admin_session_of_a_third_party_client_reads_as_a_member() -> None:
+    """A token its principal does not use itself carries no org admin reach, so the gate
+    admits it to no other namespace by name and the rollup does not reach one either."""
+    import dataclasses
+
+    context.set_current_auth(
+        dataclasses.replace(
+            AuthInfo(
+                subject="op",
+                org="a",
+                namespaces=("own-ns",),
+                roles=(Role.ORG_ADMIN,),
+                is_service_account=False,
+            ),
+            session_id="client-session",
+        )
+    )
+    out = asyncio.run(context.resolve_org_scope("a"))
     assert out.where == " AND namespace IN {ns_list:Array(String)}"
     assert out.params == {"ns_list": ["own-ns"]}
 

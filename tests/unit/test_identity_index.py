@@ -634,7 +634,7 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     monkeypatch.setattr(identity_index, "reconcile_begin", AsyncMock(return_value="t0"))
     monkeypatch.setattr(identity_index, "reconcile_finish", finish)
     monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=held))
-    monkeypatch.setattr(org_admins, "cell_admins", AsyncMock(return_value=set()))
+    monkeypatch.setattr(org_admins, "admins", AsyncMock(return_value=set()))
     monkeypatch.setattr(identity_reindex, "_pages", no_rows)
     await identity_reindex.reconcile_org("u-abcdefghijkl")
     assert finish.await_args is not None

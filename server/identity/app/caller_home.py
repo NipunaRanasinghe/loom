@@ -64,7 +64,7 @@ async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> s
     pick = home_namespace(fanout, str(getattr(auth, "subject", "") or ""), default)
     if pick == default or auth is None or not auth.has_role(Role.PLATFORM_ADMIN):
         return pick
-    reads = await CachedGate(auth, org).admits_without_platform_reach(pick, Role.VIEWER)
+    reads = await CachedGate(auth, org).admits_without_reach(pick, Role.VIEWER)
     return pick if reads else default
 
 
@@ -294,7 +294,7 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
     gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
     if not auth.creator:
         fallback = [gate.provisioned or derive_personal_slug(auth.subject)]
-        return gate.admits_without_platform_reach, fallback
+        return gate.admits_without_reach, fallback
     writable, readable = await delegated_reach(auth, org, gate)
 
     async def _reached(ns: str, role: Role) -> bool:

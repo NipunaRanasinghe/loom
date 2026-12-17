@@ -1,10 +1,10 @@
 """Handlers of the `org.*` operations: a platform admin's org administration. The first cell
 of a router serves them from the router's org directory with its own router credential
 (docs/architecture/cells.md, "The org directory"), and an org's own cell serves
-`remove_org_admin` for it; with the router unreachable they answer 503 and the cell keeps
-serving from its loom.orgs. With no router under the ClickHouse authority, the
-ClickHouse-only default, every process serves them from the deployment's own directory in
-ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
+`add_org_admin` and `remove_org_admin` for it; with the router unreachable they answer 503
+and the cell keeps serving from its loom.orgs. With no router under the ClickHouse
+authority, the ClickHouse-only default, every process serves them from the deployment's own
+directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
 directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
 
 from __future__ import annotations
@@ -13,12 +13,11 @@ import contextlib
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, org_claims, revocation, subject_revocation
+from server.auth import authz, org_claims
 from server.auth.context import current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
     BackendUnavailableError,
-    NotFoundError,
     OrgRegistryRequiredError,
     OrgRegistryUnavailableError,
     PreconditionFailedError,
@@ -34,6 +33,7 @@ from server.identity.api.models_org import (
     OrgListOutput,
     OrgUpdateInput,
 )
+from server.identity.app import org_admin_changes
 from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -42,9 +42,9 @@ from server.settings import settings
 def _admin(*, any_cell: bool = False) -> str:
     """The calling platform admin's actor: a token that wields `platform_admin`; refused for
     anyone else, with auth off, and on a cell that is not a router's first (unless
-    `any_cell`: `remove_org_admin`, which the org's own cell serves) or a Postgres
-    deployment with no router (503, retryable while this cell has not read its cell
-    state)."""
+    `any_cell`: `add_org_admin` and `remove_org_admin`, which the org's own cell serves) or a
+    Postgres deployment with no router (503, retryable while this cell has not read its
+    cell state)."""
     authz.require_platform_admin(
         "the org ops need a token that wields platform_admin, on a server with auth on"
     )
@@ -106,20 +106,22 @@ async def handle_get(inp: OrgGetInput) -> Org:
 
 
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
-    """At its version: rename an org's display name, reissue its owner claim, revoke an
-    org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate
-    the org. One change a call."""
-    actor = _admin(any_cell=bool(inp.remove_org_admin))
+    """At its version: rename an org's display name, reissue its owner claim, make an
+    account of the org an org admin, revoke an org admin, ending its org admin tokens in the
+    org, or suspend or reactivate the org. One change a call."""
+    admin_change = bool(inp.add_org_admin or inp.remove_org_admin)
+    actor = _admin(any_cell=admin_change)
     changes = [
         inp.display_name is not None,
         inp.reissue_owner_claim,
+        bool(inp.add_org_admin),
         bool(inp.remove_org_admin),
         inp.state is not None,
     ]
     if sum(changes) != 1:
         raise ValidationError(
-            "an update makes one change: display_name, reissue_owner_claim, remove_org_admin "
-            "or state"
+            "an update makes one change: display_name, reissue_owner_claim, add_org_admin, "
+            "remove_org_admin or state"
         )
     if inp.state is not None:
         _, token_org = current_caller()
@@ -130,9 +132,19 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
             )
         changed = await org_claims.update_row(inp.name, inp.version, actor, state=inp.state)
         return _with_claim(changed, "")
-    if inp.remove_org_admin:
-        removed = await _remove_admin(inp.name, inp.version, inp.remove_org_admin, actor)
-        return _with_claim(removed, "")
+    if admin_change:
+        row = await org_admin_changes.org_here(inp.name)
+        if row["version"] != inp.version:
+            raise PreconditionFailedError(
+                f"org {inp.name!r} is at version {row['version']}, not {inp.version}: read it "
+                "again",
+                reason="version",
+            )
+        if inp.add_org_admin:
+            await org_admin_changes.add(inp.name, inp.add_org_admin, actor)
+        else:
+            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=False)
+        return _with_claim(row, "")
     if inp.reissue_owner_claim:
         return _with_claim(*await org_claims.reissue(inp.name, inp.version, actor))
     shown = inp.display_name or ""
@@ -164,55 +176,6 @@ async def handle_delete(inp: OrgDeleteInput) -> Org:
         inp.name, actor, grace_s=grace_s, immediate=inp.immediate, reason=reason
     )
     return _org(row)
-
-
-async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:
-    """Revoke `subject`'s org admin row of org `name`, which only the org's own cell holds,
-    and end the tokens carrying org_admin in `name` that were issued to the subject before
-    it, also when the revoke raised. A repeat answers the same."""
-    row = await org_claims.directory_row(name)
-    if row["version"] != version:
-        raise PreconditionFailedError(
-            f"org {name!r} is at version {row['version']}, not {version}: read it again",
-            reason="version",
-        )
-    if row["cell"] != settings.cell:
-        at = f" at {row['host']}" if row.get("host") else ""
-        raise PreconditionFailedError(
-            f"org {name!r} is placed on cell {row['cell']!r}, which holds its org admins: "
-            f"send the update to that cell{at}",
-            reason="cell",
-        )
-    try:
-        revoked_at = await org_admins.revoke(name, subject)
-    except Exception:
-        # The revoke may have landed though it raised, so its tokens end anyway; a row still
-        # live gives org_admin back at the next sign-in. The retry revokes it.
-        await _end_org_admin_tokens(name, subject, actor)
-        raise
-    if revoked_at is None:
-        raise NotFoundError(f"{subject!r} is not an org admin of org {name!r}")
-    await _end_org_admin_tokens(name, subject, actor)
-    return row
-
-
-async def _end_org_admin_tokens(org: str, subject: str, actor: str) -> None:
-    """Write the cutoff that ends the tokens carrying org_admin in `org` that were issued to
-    `subject` so far. Sign-in writes org_admin into the token, and a password sign-in's token
-    lives a year and never refreshes. One subject name in another org is another account.
-
-    Taken from the clock once the revoke returned, when every later read sees it: a token
-    whose role was read before that was issued before it (`login.roles_at_issue`). The
-    stored revocation time is earlier than that on both stores."""
-    cutoff, _ = await revocation.record_cutoff(
-        revocation.org_admin_key(org, subject),
-        issued_before=revocation.from_now_on(),
-        reason="org admin removed",
-        revoked_by=actor,
-    )
-    await subject_revocation.audit_revocation(
-        cutoff, token_id=subject, kind="org_admin", by=actor, org=org
-    )
 
 
 async def handle_list(inp: OrgListInput) -> OrgListOutput:

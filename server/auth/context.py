@@ -373,22 +373,27 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
-    grant for (`every_namespace_scope`): a platform admin, or an org admin of `org`
-    whose claim is `*`.
+    grant for (`every_namespace_scope`): a platform admin, an org admin whose own
+    authority reaches past its claim in `org` (`authz.org_reach`), or an org admin of
+    `org` whose claim is `*`.
 
-    An org admin administers its own org; only a platform admin spans orgs. An org
-    admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A token scoped to namespaces reads as a member does,
-    whatever its flat roles and claim, as the gate reads its role on a namespace from
-    its map. A platform admin reads the org whole whatever its claim: its dashboard
-    session lists only the person's own namespaces (`login._identity_from_rows`)."""
+    An org admin administers its own org; only a platform admin spans orgs. Both read
+    the org whole whatever their claim, as the gate admits them: a dashboard session
+    lists only the person's own namespaces (`login._identity_from_rows`). A token scoped
+    to namespaces reads as a member does, whatever its flat roles and claim, as the gate
+    reads its role on a namespace from its map."""
+    from server.auth.authz import org_reach
     from server.operations.base import Role
 
-    return auth.has_role(Role.PLATFORM_ADMIN) or (
-        not auth.has_ns_roles()
-        and auth.has_role(Role.ORG_ADMIN)
-        and auth.org in ("*", org)
-        and "*" in auth.namespaces
+    return (
+        auth.has_role(Role.PLATFORM_ADMIN)
+        or org_reach(auth, org)
+        or (
+            not auth.has_ns_roles()
+            and auth.has_role(Role.ORG_ADMIN)
+            and auth.org in ("*", org)
+            and "*" in auth.namespaces
+        )
     )
 
 

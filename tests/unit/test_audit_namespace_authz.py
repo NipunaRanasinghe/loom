@@ -297,16 +297,30 @@ async def test_restricted_namespace_reads_for_a_named_token_with_a_grant(monkeyp
 async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(
     monkeypatch, member_of_own_ns
 ) -> None:
-    """An org admin whose claim lists namespaces reads, org-wide, the namespaces its
-    claim and grants reach, the span naming one admits it to; a `*` claim reads
-    the org."""
+    """An org admin whose claim lists namespaces reads its org whole, as the gate admits it
+    to every standard namespace there (`authz.org_reach`), and so does a `*` claim. On a
+    token its principal does not use itself, a third-party client's sign-in session, it
+    reads, org-wide, the namespaces its claim and grants reach, the span naming one admits
+    it to."""
+    import dataclasses
+
     import server.auth.context as ctx
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
     ch = member_of_own_ns
-    listed = _auth("ops", ("own-ns",), (Role.ORG_ADMIN,))
-    monkeypatch.setattr(ctx, "current_auth", lambda: listed)
+    for claim in (("own-ns",), ("*",)):
+        admin = _auth("ops", claim, (Role.ORG_ADMIN,))
+        monkeypatch.setattr(ctx, "current_auth", lambda admin=admin: admin)
+        # Org-wide: the whole org, no member list.
+        await h.handle_audit_list(AuditListInput(org="dev"))
+        assert "ns_list" not in ch.params and "{ns_list:Array(String)}" not in ch.sql
+        # Named: another namespace is read too.
+        ch.sql = ""
+        await h.handle_audit_list(AuditListInput(org="dev", namespace="other-ns"))
+        assert ch.params.get("ns") == "other-ns"
+    session = dataclasses.replace(_auth("ops", ("own-ns",), (Role.ORG_ADMIN,)), session_id="s1")
+    monkeypatch.setattr(ctx, "current_auth", lambda: session)
     # Org-wide: the member span.
     await h.handle_audit_list(AuditListInput(org="dev"))
     assert "namespace IN {ns_list:Array(String)}" in ch.sql and ch.params["ns_list"] == ["own-ns"]
@@ -317,11 +331,6 @@ async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(
     ch.sql = ""
     out = await h.handle_audit_list(AuditListInput(org="dev", namespace="other-ns"))
     assert out.rows == [] and ch.sql == ""
-    # A `*` claim: the whole org, no member list.
-    wildcard = _auth("ops", ("*",), (Role.ORG_ADMIN,))
-    monkeypatch.setattr(ctx, "current_auth", lambda: wildcard)
-    await h.handle_audit_list(AuditListInput(org="dev"))
-    assert "ns_list" not in ch.params and "{ns_list:Array(String)}" not in ch.sql
 
 
 @pytest.mark.asyncio

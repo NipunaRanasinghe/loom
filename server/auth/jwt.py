@@ -255,9 +255,17 @@ class AuthorizationClaims:
     def wields_platform_admin(self) -> bool:
         """Whether a `platform_admin` this token holds counts off an org host: its
         principal wields it itself (`wielded_roles`)."""
-        return Role.PLATFORM_ADMIN in self.roles and (
-            not (self.ns_roles or self.impersonated_by or self.creator or self.parents)
-            and (not self.session_id or self.first_party)
+        return Role.PLATFORM_ADMIN in self.roles and self.principal_own
+
+    @property
+    def principal_own(self) -> bool:
+        """Whether its principal uses this token itself, the condition for an authority
+        over other people's namespaces (platform reach, an org admin's reach): no
+        `ns_roles`, acting for no other subject, made from no other token (no `creator`
+        or `parents`), and minted outside a sign-in session or in one of Loom's own
+        (`first_party`: the dashboard, `loom login`)."""
+        return not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
+            not self.session_id or self.first_party
         )
 
     def has_ns_roles(self) -> bool:

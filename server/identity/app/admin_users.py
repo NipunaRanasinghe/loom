@@ -7,6 +7,7 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
+from server.core import org_admins
 from server.core.ch import get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -90,8 +91,9 @@ async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]]
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     """Aggregate subjects from namespace_grants + namespaces.owner_email,
     join in last-active from the audit log, mark configured platform
-    admins. ORG_ADMIN at the wire surface; the deployment's platform-admin
-    list (operator identities across every org) goes only to a platform admin.
+    admins and the org's org admins. ORG_ADMIN at the wire surface; the
+    deployment's platform-admin list (operator identities across every org)
+    goes only to a platform admin.
 
     Pages in subject order: a page reads only its own subjects' rows, and
     `next_cursor` resumes after the last one.
@@ -196,6 +198,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
             for r in contact_rows
         }
 
+    org_admin_subjects = await org_admins.admins(input.org) if subjects else set()
     users: list[UserSummary] = []
     for subj in sorted(by_subject.keys()):
         grants = by_subject[subj]
@@ -223,6 +226,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                     for g in sorted(grants.values(), key=lambda x: x["namespace"])
                 ],
                 is_platform_admin=is_admin,
+                is_org_admin=subj in org_admin_subjects,
                 last_active=last_active_map.get(subj),
                 has_password_auth=bool(info.get("has_pw")),
             )

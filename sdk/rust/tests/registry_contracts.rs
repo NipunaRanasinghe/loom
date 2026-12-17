@@ -11312,6 +11312,30 @@ fn org_delete() {
     );
 }
 #[test]
+fn org_admin_add() {
+    let value: clickhouse_loom::OrgAdminChangeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_admin_remove() {
+    let value: clickhouse_loom::OrgAdminRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_set_model_calls() {
     let value: clickhouse_loom::OrgSetModelCallsInput =
         serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();

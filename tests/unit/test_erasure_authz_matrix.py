@@ -229,11 +229,12 @@ REQUEST: dict[str, dict[str, str]] = {
     "writer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
 }
 # A namespace export is checked against the namespace; a subject export needs
-# the org-wide view. A platform admin, of any org, reaches every standard namespace.
+# the org-wide view. A platform admin, of any org, reaches every standard namespace, and
+# an org admin every one of its own org (`authz.org_reach`), never on a token of `*`.
 EXPORT: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
@@ -249,7 +250,7 @@ EXPORT: dict[str, dict[str, str]] = {
 STATUS: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
     "empty_subject": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "org_admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "ok", "ns_list": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
     "org_admin_other_org": {
         "ns_own": "hidden",
         "ns_other": "hidden",

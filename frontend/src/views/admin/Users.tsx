@@ -9,8 +9,8 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { hasOrgAdminClaim } from "../../lib/role";
-import { adminListUsers, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
+import { canChangeOrgAdmins, hasOrgAdminClaim } from "../../lib/role";
+import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
 import { parseChTime } from "../../lib/chTime";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
@@ -274,7 +274,12 @@ export function Users() {
             </div>
           )}
 
-          <UserListTable rows={pageRows} filter={filter} />
+          <UserListTable
+            rows={pageRows}
+            filter={filter}
+            adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+            onAdminsChanged={() => setReads((n) => n + 1)}
+          />
           <ListPager
             label="Users pages"
             page={page}
@@ -301,6 +306,12 @@ export function Users() {
             and they sign in again. With SSO, members of the identity provider's group named by{" "}
             <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins too;
             Loom does not record who is in that group, so they carry no badge here.
+          </div>
+          <div className="text-xs text-text-muted">
+            An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
+            namespaces and repositories stay out of their reach unless they hold a grant there. A platform admin or an
+            org admin of this org makes one here. Members of the admin group of the org's own single sign-on sign in as
+            org admins too, and carry no badge.
           </div>
         </div>
       )}
@@ -422,9 +433,72 @@ function FilterLabel({ label, count, icon }: { label: string; count: number | nu
 }
 
 const USER_HEADERS = [{ label: "Subject" }, { label: "Grants" }, { label: "Auth" }, { label: "Last active" }];
+const ADMIN_HEADERS = [...USER_HEADERS, { label: <span className="sr-only">Actions</span> }];
+
+/** Make an account an org admin of `org`, or remove one, after a confirm that says what the
+ *  role does. True when the server took it. */
+async function changeAdmin(org: string, u: AdminUserRow): Promise<boolean> {
+  const add = !u.is_org_admin;
+  const confirmed = await confirmAction(
+    add
+      ? {
+          title: `Make ${u.subject} an org admin?`,
+          message: `From their next sign-in they administer every standard namespace of ${org}: its grants, settings and memories, with the org's accounts and settings. Restricted namespaces and repositories stay out of their reach unless they hold a grant there.`,
+          confirmLabel: "Make org admin",
+        }
+      : {
+          title: `Remove ${u.subject} as org admin?`,
+          message: `Their sessions that carry the role end now, and their next sign-in carries only their own grants. The last org admin of ${org} can't be removed here.`,
+          confirmLabel: "Remove org admin",
+          danger: true,
+        },
+  );
+  if (!confirmed) return false;
+  try {
+    await changeOrgAdmin(org, u.subject, add);
+    return true;
+  } catch (e) {
+    toastError(add ? "Making an org admin failed" : "Removing an org admin failed", e);
+    return false;
+  }
+}
+
+/** The row's Make org admin or Remove org admin; none from a server that does not say. */
+function OrgAdminAction({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  if (user.is_org_admin === undefined) return null;
+  const label = user.is_org_admin ? "Remove org admin" : "Make org admin";
+  return (
+    <BusyButton
+      type="secondary"
+      htmlType="button"
+      aria-label={`${label}: ${user.subject}`}
+      busy={busy}
+      onClick={() => {
+        setBusy(true);
+        void changeAdmin(org, user)
+          .then((changed) => changed && onChanged())
+          .finally(() => setBusy(false));
+      }}
+    >
+      {label}
+    </BusyButton>
+  );
+}
 
 // A new page scrolls to the table and gives it focus.
-function UserListTable({ rows, filter }: { rows: AdminUserRow[]; filter: Filter }) {
+function UserListTable({
+  rows,
+  filter,
+  adminsOf,
+  onAdminsChanged,
+}: {
+  rows: AdminUserRow[];
+  filter: Filter;
+  /** The org whose org admins the reader may change, or null. */
+  adminsOf: string | null;
+  onAdminsChanged: () => void;
+}) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
   const collectionsRead = useSharedCollectionsRead(
@@ -443,7 +517,7 @@ function UserListTable({ rows, filter }: { rows: AdminUserRow[]; filter: Filter 
             ? "No users active in the last 7 days."
             : "No users to show."
       }
-      headers={USER_HEADERS}
+      headers={adminsOf ? ADMIN_HEADERS : USER_HEADERS}
       rows={rows.map((u: AdminUserRow) => ({
         id: u.subject,
         items: [
@@ -453,6 +527,7 @@ function UserListTable({ rows, filter }: { rows: AdminUserRow[]; filter: Filter 
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-mono text-sm">{u.subject}</span>
                   {u.is_platform_admin && <Badge text="Platform admin" state="info" size="sm" />}
+                  {u.is_org_admin && <Badge text="Org admin" state="info" size="sm" />}
                   {u.grants.some((g) => g.pending_role) && (
                     <Badge
                       text={
@@ -482,6 +557,7 @@ function UserListTable({ rows, filter }: { rows: AdminUserRow[]; filter: Filter 
               </span>
             ),
           },
+          ...(adminsOf ? [{ label: <OrgAdminAction org={adminsOf} user={u} onChanged={onAdminsChanged} /> }] : []),
         ],
       }))}
     />

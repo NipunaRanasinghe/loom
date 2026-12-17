@@ -116,6 +116,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "org.get",
         "org.list",
         "org.update",
+        # An org admin's org admins, from the dashboard, the API or an SDK, never an agent's.
+        "org.admin.add",
+        "org.admin.remove",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
         # History policy: rules are an operator surface; the dry run

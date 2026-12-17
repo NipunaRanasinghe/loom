@@ -406,11 +406,17 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
 @pytest.mark.parametrize(
     ("auth", "claim"),
     [
-        # An org admin reads the namespaces with no admin within the names its claim gives,
-        # its writable set first, as the gate's can_write does; all of them for `*`.
-        (_token(namespaces=("a", "b")), ["a", "b"]),
+        # An org admin's own authority reaches past its claim in its own org, except the
+        # `write_namespaces` the gate holds it to (`authz.org_reach`). On a token its
+        # principal does not use itself, such as a third-party client's sign-in session, it
+        # reads within the names its claim gives, its writable set first, as the gate's
+        # can_write does; all of them for `*`; and nothing in another org.
+        (_token(namespaces=("a", "b")), None),
         (_token(namespaces=("a",), write_namespaces=("b",)), ["b"]),
         (_token(), None),
+        (_token(namespaces=("a", "b"), session_id="s1"), ["a", "b"]),
+        (_token(session_id="s1"), None),
+        (_token(org="home", namespaces=("a",)), []),
         # A platform admin's own authority reaches past its claim, in any org, except the
         # `write_namespaces` the gate holds it to: those names in its own org, and no
         # namespace of another org.
@@ -449,9 +455,11 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
             ),
             None,
         ),
-        # A claim of no namespace admits nothing; a namespace admin everywhere by claim is
-        # not an org admin; a scoped token carries no org authority, whatever its roles.
-        (_token(namespaces=()), []),
+        # A claim of no namespace admits nothing without that reach; a namespace admin
+        # everywhere by claim is not an org admin; a scoped token carries no org authority,
+        # whatever its roles.
+        (_token(namespaces=()), None),
+        (_token(namespaces=(), session_id="s1"), []),
         (_token(roles=(Role.ADMIN,)), []),
         (_token(ns_roles=(("team", "admin"),)), []),
     ],

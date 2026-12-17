@@ -15,11 +15,15 @@ import { ToastViewport } from "../../components/Toast";
 // draws the loading state. Any other note is shown above the accounts.
 
 const adminListUsers = vi.fn();
+const changeOrgAdmin = vi.fn();
+const confirmAction = vi.fn();
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: (...a: unknown[]) => confirmAction(...a) }));
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
     ...actual,
     adminListUsers: (...a: unknown[]) => adminListUsers(...a),
+    changeOrgAdmin: (...a: unknown[]) => changeOrgAdmin(...a),
     listCollections: vi.fn(async () => ({
       collections: [{ namespace: "col-r", parent: "", personal: false, role: "admin", title: "Research" }],
       next_cursor: null,
@@ -58,6 +62,8 @@ const bodyRows = () =>
 
 beforeEach(() => {
   adminListUsers.mockReset();
+  changeOrgAdmin.mockReset();
+  confirmAction.mockReset();
   localStorage.clear();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
@@ -624,5 +630,76 @@ describe("Users, the service-accounts toggle", () => {
     });
     render(<Users />);
     expect(await screen.findByText(/^collection personal collection · viewer$/)).toBeInTheDocument();
+  });
+});
+
+describe("Users, org admins", () => {
+  const admin = (i: number): AdminUserRow => ({ ...user(i), is_org_admin: true });
+  const member = (i: number): AdminUserRow => ({ ...user(i), is_org_admin: false });
+
+  it("marks an org admin with a badge", async () => {
+    adminListUsers.mockResolvedValue(result([admin(1), member(2)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const [first, second] = bodyRows();
+    expect(within(first).getByText("Org admin")).toBeInTheDocument();
+    expect(within(second).queryByText("Org admin")).toBeNull();
+  });
+
+  // The confirm says what the role reaches; the list is read again once the server took it.
+  it("makes an org admin after a confirm that says what the role does", async () => {
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    confirmAction.mockResolvedValue(true);
+    changeOrgAdmin.mockResolvedValue(undefined);
+    render(<Users />);
+    fireEvent.click(await screen.findByRole("button", { name: "Make org admin: user-1@example.com" }));
+    await waitFor(() => expect(changeOrgAdmin).toHaveBeenCalledWith("acme", "user-1@example.com", true));
+    const asked = confirmAction.mock.calls[0][0];
+    expect(asked.title).toBe("Make user-1@example.com an org admin?");
+    expect(asked.message).toContain("every standard namespace of acme");
+    expect(asked.message).toContain("Restricted namespaces and repositories stay out of their reach");
+    await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
+  });
+
+  it("removes an org admin after a danger confirm, and sends nothing when it is cancelled", async () => {
+    adminListUsers.mockResolvedValue(result([admin(1)]));
+    confirmAction.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    changeOrgAdmin.mockResolvedValue(undefined);
+    render(<Users />);
+    const remove = await screen.findByRole("button", { name: "Remove org admin: user-1@example.com" });
+    fireEvent.click(remove);
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(changeOrgAdmin).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(changeOrgAdmin).toHaveBeenCalledWith("acme", "user-1@example.com", false));
+    expect(confirmAction.mock.calls[1][0].danger).toBe(true);
+  });
+
+  it("offers the change to a platform admin of another org", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "root@example.com", org: "root", roles: ["platform_admin"] },
+    });
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    render(<Users />);
+    expect(await screen.findByRole("button", { name: "Make org admin: user-1@example.com" })).toBeInTheDocument();
+  });
+
+  // The server lets an org admin change only its own org's org admins.
+  it("offers no change to an org admin of another org, nor where the server does not say", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
+    });
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    const { unmount } = render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
+    unmount();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] },
+    });
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
   });
 });
