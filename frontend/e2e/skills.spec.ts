@@ -314,7 +314,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const editor = author.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
   await expect(
-    editor.getByText(`A signed-in administrator of ${NAMESPACE} other than you publishes this draft.`),
+    editor.getByText(`It is served once an administrator of ${NAMESPACE}, signed in as a person, publishes it.`),
   ).toBeVisible();
   await editor.getByRole("button", { name: "Send for review" }).click();
   await expect(editor).toBeHidden();

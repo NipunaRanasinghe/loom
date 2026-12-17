@@ -236,7 +236,7 @@ describe("CopyRulePreviewDialog", () => {
     ).toBeInTheDocument();
     expect(
       within(box).getByText(
-        "An administrator of team other than the rule's owner accepts or rejects each one in the review queue.",
+        "An administrator of team accepts or rejects each one in the review queue: one other than the rule's owner where team requires independent review.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("members")).toBeNull();

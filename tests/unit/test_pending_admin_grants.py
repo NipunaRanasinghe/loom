@@ -24,6 +24,7 @@ class _Recorder:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.sql.append(sql)
+        self.params.append(params or {})
         return []
 
 
@@ -47,28 +48,33 @@ async def test_count_active_admins_skips_pending_rows(ch: _Recorder) -> None:
     assert "status = 'active'" in sql and "status = ''" not in sql
 
 
-async def test_count_active_admins_without_excluding_is_unchanged(ch: _Recorder) -> None:
-    """Fails when a count that leaves nobody out sends another statement than the
-    last-admin guards have always sent: a `NOT IN`, or a parameter it does not bind."""
+async def test_count_active_admins_leaves_nobody_out(ch: _Recorder) -> None:
+    """Fails when the count the last-admin guards send gains a `NOT IN`, or a parameter
+    it does not bind."""
     from server.identity.store import grants as grants_repo
 
-    assert await grants_repo.count_active_admins("o", "ns", excluding=()) == 0
+    assert await grants_repo.count_active_admins("o", "ns") == 0
     (sql,), (params,) = ch.sql, ch.params
     assert "NOT IN" not in sql and "subs" not in sql
     assert params == {"org": "o", "ns": "ns"}
 
 
-async def test_count_active_admins_excludes_subjects_lower_cased(ch: _Recorder) -> None:
+async def test_active_admin_subjects_leaves_out_subjects_lower_cased(ch: _Recorder) -> None:
     """Fails when the subjects left out are compared as stored, so a grant spelled in
-    another case counts, or when the count stops skipping pending and revoked rows."""
+    another case is named, or when the read stops skipping pending and revoked rows."""
     from server.identity.store import grants as grants_repo
 
     left_out = ["Alice@Example.com", "sa:Nightly"]
-    assert await grants_repo.count_active_admins("o", "ns", excluding=left_out) == 0
+    assert await grants_repo.active_admin_subjects("o", "ns", excluding=left_out, limit=4) == []
     (sql,), (params,) = ch.sql, ch.params
     assert "lower(subject) NOT IN {subs:Array(String)}" in sql
     assert "role = 'admin'" in sql and "revoked_at IS NULL AND status = 'active'" in sql
-    assert params == {"org": "o", "ns": "ns", "subs": ["alice@example.com", "sa:nightly"]}
+    assert params == {
+        "org": "o",
+        "ns": "ns",
+        "n": 4,
+        "subs": ["alice@example.com", "sa:nightly"],
+    }
 
 
 @pytest.mark.usefixtures("no_directory_ties")

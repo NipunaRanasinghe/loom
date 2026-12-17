@@ -68378,6 +68378,8 @@ pub struct MemoryProposalDecision {
     pub code: String,
     #[serde(default = "default_memory_proposal_decision_memory_id")]
     pub memory_id: String,
+    #[serde(default = "default_memory_proposal_decision_self_accepted")]
+    pub self_accepted: bool,
     #[serde(default = "default_memory_proposal_decision_citation_check")]
     pub citation_check: Option<ProposalCitationCheck>,
 }
@@ -93058,6 +93060,10 @@ pub struct SkillDecideOutput {
     pub published_revision: Integer,
     #[serde(default = "default_skill_decide_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_decide_output_self_published")]
+    pub self_published: bool,
+    #[serde(default = "default_skill_decide_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93106,6 +93112,12 @@ pub struct SkillDecideInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl SkillDecideInput {
     pub fn new(name: impl Into<String>, decision: SkillDecideInputDecision) -> Self {
@@ -93117,6 +93129,7 @@ impl SkillDecideInput {
             revision: None,
             approved_sha256: None,
             note: None,
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -93137,6 +93150,10 @@ impl SkillDecideInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -93268,6 +93285,12 @@ pub struct SkillForkOutput {
     pub current: Option<SkillCurrent>,
     #[serde(default = "default_skill_fork_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_fork_output_self_publish")]
+    pub self_publish: bool,
+    #[serde(default = "default_skill_fork_output_publishers")]
+    pub publishers: Vec<String>,
+    #[serde(default = "default_skill_fork_output_next")]
+    pub next: String,
     #[serde(default = "default_skill_fork_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
 }
@@ -93520,6 +93543,8 @@ pub struct SkillGetOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_get_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_get_output_self_publish")]
+    pub self_publish: bool,
     #[serde(default = "default_skill_get_output_forked")]
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
@@ -93943,6 +93968,12 @@ pub struct SkillSaveOutput {
     pub current: Option<SkillCurrent>,
     #[serde(default = "default_skill_save_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_save_output_self_publish")]
+    pub self_publish: bool,
+    #[serde(default = "default_skill_save_output_publishers")]
+    pub publishers: Vec<String>,
+    #[serde(default = "default_skill_save_output_next")]
+    pub next: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112143,6 +112174,9 @@ fn default_memory_proposal_decision_code() -> String {
 fn default_memory_proposal_decision_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_proposal_decision_self_accepted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_proposal_citation_check_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -115628,6 +115662,12 @@ fn default_skill_decide_output_published_revision() -> Integer {
 fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_decide_output_self_published() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_decide_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_fork_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -115659,6 +115699,15 @@ fn default_skill_fork_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_fork_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_fork_output_publishers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_fork_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_fork_output_forked_from() -> Option<SkillForkedFrom> {
@@ -115773,6 +115822,9 @@ fn default_skill_get_output_operations() -> Vec<SkillOperation> {
 fn default_skill_get_output_no_publisher() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_skill_get_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_get_output_forked() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -115882,6 +115934,15 @@ fn default_skill_save_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_save_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_save_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_save_output_publishers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_save_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_usage_published_revision() -> Integer {

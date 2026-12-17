@@ -219,6 +219,11 @@ export interface SkillDetail {
    *  `no_other_admin`. Empty when someone may, for a revision that is no draft, and from a
    *  server that answers no such field; a later server may answer another code. */
   no_publisher?: string;
+  /** Whether the caller may publish the answered draft themselves, also if they contributed
+   *  to it: where the namespace does not require independent review, an administrator who
+   *  is a person may. False for a revision that is no draft, absent from a server one
+   *  release behind. */
+  self_publish?: boolean;
   open_draft?: SkillOpenDraft | null;
   /** The operations and tools the answered revision named when it was saved, against the
    *  serving build. A stored name has no place in the text. */
@@ -461,6 +466,12 @@ export interface SkillSaveResponse {
   /** Every rule that refused the save: a package rule, or a bound of the namespace. */
   refusals: SkillNote[];
   current: SkillCurrent | null;
+  /** Why the draft stored may have nobody to publish it (`SkillDetail.no_publisher`). */
+  no_publisher?: string;
+  /** Whether the caller may publish the draft stored themselves. */
+  self_publish?: boolean;
+  /** Up to three administrators other than the caller who may publish the draft stored. */
+  publishers?: string[];
   /** The fields of the request this server did not read: `evidence` from a server one
    *  release behind, which stored the revision without it. */
   ignored_args?: string[];

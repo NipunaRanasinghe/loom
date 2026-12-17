@@ -13924,6 +13924,7 @@ type MemoryProposalDecision struct {
 	Reason        *string                         `json:"reason,omitempty"`
 	Code          *string                         `json:"code,omitempty"`
 	MemoryID      *string                         `json:"memory_id,omitempty"`
+	SelfAccepted  *bool                           `json:"self_accepted,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
@@ -20298,6 +20299,7 @@ type SkillDecideInput struct {
 	Revision       *int64  `json:"revision,omitempty"`
 	ApprovedSHA256 *string `json:"approved_sha256,omitempty"`
 	Note           *string `json:"note,omitempty"`
+	DryRun         *bool   `json:"dry_run,omitempty"`
 }
 
 // SkillDecideOutput is the response from skill.decide.
@@ -20315,6 +20317,8 @@ type SkillDecideOutput struct {
 	RevisionState     *string            `json:"revision_state,omitempty"`
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
 	Operations        *[]SkillOperation  `json:"operations,omitempty"`
+	SelfPublished     *bool              `json:"self_published,omitempty"`
+	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
 // SkillDeleteInput is the request to skill.delete.
@@ -20421,6 +20425,9 @@ type SkillForkOutput struct {
 	Operations    *[]SkillOperation         `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
 	NoPublisher   *string                   `json:"no_publisher,omitempty"`
+	SelfPublish   *bool                     `json:"self_publish,omitempty"`
+	Publishers    *[]string                 `json:"publishers,omitempty"`
+	Next          *string                   `json:"next,omitempty"`
 	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
 }
 
@@ -20478,6 +20485,7 @@ type SkillGetOutput struct {
 	OpenDraft        Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations       *[]SkillOperation           `json:"operations,omitempty"`
 	NoPublisher      *string                     `json:"no_publisher,omitempty"`
+	SelfPublish      *bool                       `json:"self_publish,omitempty"`
 	Forked           *bool                       `json:"forked,omitempty"`
 	ForkedFrom       Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	EvidenceCount    *int64                      `json:"evidence_count,omitempty"`
@@ -20612,6 +20620,9 @@ type SkillSaveOutput struct {
 	Operations    *[]SkillOperation      `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent] `json:"current,omitempty"`
 	NoPublisher   *string                `json:"no_publisher,omitempty"`
+	SelfPublish   *bool                  `json:"self_publish,omitempty"`
+	Publishers    *[]string              `json:"publishers,omitempty"`
+	Next          *string                `json:"next,omitempty"`
 }
 
 // SkillSource is a model used by Loom operations.

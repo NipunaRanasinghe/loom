@@ -773,3 +773,121 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
     with pytest.raises(ChecksRequiredError):
         await p._write_unrefused(rows, heads, "accept", again, ch=None)
     assert inserts == [["held", "free"], ["free"]]
+
+
+class _Rule:
+    """The namespace's review rule as `review_routes.rule_on` reads it, and each read."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from server.auth import context
+        from server.memory.app import review_routes
+        from tests.unit.principals import principal
+
+        self.on = False
+        self.fails = False
+        self.asked = 0
+
+        async def rule_on(org: str, namespace: str) -> bool:
+            self.asked += 1
+            if self.fails:
+                from server.core.errors import OverloadedError
+
+                raise OverloadedError("the namespace's review rule could not be read")
+            return self.on
+
+        monkeypatch.setattr(review_routes, "rule_on", rule_on)
+        # A person's own token, so the call over HTTP is their own.
+        person = principal("admin", subject="t", namespaces=("n",), org="o", service_account=False)
+        monkeypatch.setattr(context, "current_auth", lambda: person)
+
+
+_MINE = "a fact I proposed"
+_THEIRS = "a fact an agent proposed"
+_BOTH = {"mine": sha256_value(_MINE), "theirs": sha256_value(_THEIRS)}
+
+
+async def _accept_both(bench: _Bench, *, http: bool = True) -> list[p.DecideResult]:
+    from tests.unit.principals import over_http
+
+    await bench.seed(_row(1, "mine", _MINE, actor=_REVIEWER), _row(2, "theirs", _THEIRS))
+    with over_http(http):
+        return await bench.decide("accept", _BOTH)
+
+
+@needs_clickhouse
+async def test_the_proposer_accepts_their_own_proposal_where_the_rule_is_off(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator cannot accept a proposal they made on their own call
+    while the namespace's review rule is off; when that acceptance records them as its
+    verifier, or its result and audit row do not say `self_accepted`; or when the rule
+    is read more than once for the batch."""
+    rule = _Rule(monkeypatch)
+    out = await _accept_both(bench)
+    assert [(r.memory_key, r.decided, r.status, r.self_accepted) for r in out] == [
+        ("mine", True, "active", True),
+        ("theirs", True, "active", False),
+    ]
+    rows = await bench.ch.query_all(
+        "SELECT memory_key, verified_by FROM loom.memory FINAL ORDER BY memory_key"
+    )
+    assert [(r["memory_key"], r["verified_by"]) for r in rows] == [
+        ("mine", ""),
+        ("theirs", _REVIEWER),
+    ]
+    [batch] = bench.audits
+    assert [(s["memory_key"], s.get("self_accepted")) for s in batch] == [
+        ("mine", True),
+        ("theirs", None),
+    ]
+    assert rule.asked == 1
+
+
+@needs_clickhouse
+async def test_the_proposer_is_refused_where_review_is_required(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, under the namespace's review rule, an administrator accepts a
+    proposal they made, or the rule refuses a proposal another wrote."""
+    rule = _Rule(monkeypatch)
+    rule.on = True
+    out = await _accept_both(bench)
+    assert [(r.memory_key, r.decided, r.code) for r in out] == [
+        ("mine", False, triage.NOT_INDEPENDENT),
+        ("theirs", True, ""),
+    ]
+
+
+@needs_clickhouse
+async def test_the_proposer_is_refused_over_an_agents_tool_connection(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a proposer accepts their own proposal over MCP while the rule is off,
+    or when such a call reads the rule."""
+    rule = _Rule(monkeypatch)
+    out = await _accept_both(bench, http=False)
+    assert [(r.memory_key, r.decided, r.code) for r in out] == [
+        ("mine", False, triage.NOT_INDEPENDENT),
+        ("theirs", True, ""),
+    ]
+    assert rule.asked == 0
+
+
+@needs_clickhouse
+async def test_an_unread_rule_refuses_the_proposers_batch(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch holding the proposer's own proposal passes on a review rule
+    that could not be read, or writes any row of it; or when a batch with none of their
+    proposals reads the rule."""
+    from server.core.errors import OverloadedError
+    from tests.unit.principals import over_http
+
+    rule = _Rule(monkeypatch)
+    rule.fails = True
+    with pytest.raises(OverloadedError):
+        await _accept_both(bench)
+    assert {status for status, _ in (await bench.table()).values()} == {"proposed"}
+    with over_http():
+        [theirs] = await bench.decide("accept", {"theirs": _BOTH["theirs"]})
+    assert theirs.decided and rule.asked == 1

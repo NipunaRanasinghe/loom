@@ -1,11 +1,14 @@
-"""A draft's answer says when the grants name nobody who may publish it.
+"""A draft's answer says who may publish it, as far as the server can see.
 
 `no_publisher` on `skill.save`, `skill.fork` and `skill.get` is `sign_in_off` on a
-server without sign-in that has no single user, `no_other_admin` when no live admin
-grant of the namespace names someone other than the draft's contributors, and empty
-otherwise. It is a hint: it is computed only for a draft, after the namespace's claim is
-released, and a grants read that fails leaves the answer without it. Each test says in
-its docstring which defect fails it.
+server without sign-in that has no single user, `no_other_admin` when the caller may not
+publish it and no live admin grant of the namespace names someone else who may (other
+than the draft's contributors where the review rule is on, other than the caller where
+it is off), and empty otherwise. `self_publish` says the caller may publish it although
+they contributed to it; a save also names `publishers` and says it all in `next`. It is
+a hint: it is computed only for a draft, after the namespace's claim is released, and a
+read that fails leaves the answer without it. Each test says in its docstring which
+defect fails it.
 """
 
 from __future__ import annotations
@@ -19,7 +22,12 @@ from server.identity.api.models_skills import SkillGetInput, SkillGetOutput, Ski
 from server.identity.app.skill_fork import handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_get
-from server.identity.domain.skill_decide import NO_OTHER_ADMIN, SIGN_IN_OFF, no_publisher
+from server.identity.domain.skill_decide import (
+    NO_OTHER_ADMIN,
+    SIGN_IN_OFF,
+    draft_next,
+    no_publisher,
+)
 from tests.unit import single_user, skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, fork_input, save_input
@@ -87,9 +95,10 @@ async def test_the_single_user_of_a_local_server_is_answered_no_code(
 async def test_the_count_excludes_the_revisions_contributors_whatever_their_case(
     store: Skills,
 ) -> None:
-    """Fails when the author's own grant, or the grant of the principal that created the
-    author's token, counts as another administrator, or when the count is asked to
-    leave out anyone but the written row's contributors."""
+    """Fails when, under the review rule, the author's own grant, or the grant of the
+    principal that created the author's token, counts as another administrator, or when
+    the count is asked to leave out anyone but the written row's contributors."""
+    store.review_rule = "independent"
     store.admins = ["SA:Nightly", "alice@example.com"]
     out = await _save(JOB)
     assert (out.written, out.no_publisher) == (True, NO_OTHER_ADMIN)
@@ -105,9 +114,11 @@ async def test_the_count_excludes_the_revisions_contributors_whatever_their_case
 
 
 async def test_get_of_a_draft_answers_the_code_to_its_writer(store: Skills) -> None:
-    """Fails when a writer's read of a draft carries no code while only its author
-    holds an admin grant, when the code stays once another administrator holds one, or
-    when a reader below writer is answered the draft or a count is made for it."""
+    """Fails when, under the review rule, a writer's read of a draft carries no code
+    while only its author holds an admin grant, when the code stays once another
+    administrator holds one, or when a reader below writer is answered the draft or a
+    count is made for it."""
+    store.review_rule = "independent"
     store.admins = ["alice@example.com"]
     await _save(ALICE)
     asked = len(store.admins_asked)
@@ -210,3 +221,95 @@ async def test_get_is_answered_when_the_grants_read_fails(store: Skills) -> None
     got = await _get(ALICE, 1)
     assert (got.found, got.revision_state, got.no_publisher) == (True, "draft", "")
     assert got.unserved_content
+
+
+ADA = principal("admin", subject="ada@example.com", service_account=False)
+TOM = "tom@example.com"
+
+
+async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
+    store: Skills,
+) -> None:
+    """Fails when a person who administers the namespace saves a draft while its review
+    rule is off and is not told they may publish it themselves, is answered a code, or
+    is named among the other publishers; or when a writer who cannot publish reads that
+    they may."""
+    store.admins = ["ada@example.com", TOM]
+    out = await _save(ADA)
+    assert (out.no_publisher, out.self_publish, out.publishers) == ("", True, [TOM])
+    assert out.next == (
+        "The draft is not served until it is published. You may publish it yourself from "
+        "the dashboard, the CLI or an SDK; an agent's tool connection does not publish."
+    )
+    assert store.admins_asked[-1][0] == ("ada@example.com",)
+    got = await _get(ADA, 1)
+    assert (got.no_publisher, got.self_publish) == ("", True)
+    got = await _get(BOB, 1)
+    assert (got.no_publisher, got.self_publish) == ("", False)
+
+
+async def test_under_the_rule_the_author_is_told_who_else_publishes(store: Skills) -> None:
+    """Fails when, under the review rule, an administrator who saved a draft is told
+    they may publish it, or is not named the other administrators who may."""
+    store.review_rule = "independent"
+    store.admins = ["ada@example.com", TOM, "carol@example.com"]
+    out = await _save(ADA)
+    assert (out.no_publisher, out.self_publish) == ("", False)
+    assert out.publishers == ["carol@example.com", TOM]
+    assert out.next.endswith(
+        "carol@example.com or tom@example.com can publish it from the dashboard, the CLI or "
+        "an SDK; an agent's tool connection does not publish."
+    )
+    store.admins = ["ada@example.com"]
+    alone = await _save(ADA, "two", 1)
+    assert (alone.no_publisher, alone.publishers) == (NO_OTHER_ADMIN, [])
+    assert f"No other administrator of {NAMESPACE} holds a grant" in alone.next
+
+
+async def test_a_reader_who_may_publish_is_answered_no_code(store: Skills) -> None:
+    """Fails when an independent administrator whose role no grant holds reads a draft
+    and is told nobody may publish it."""
+    store.review_rule = "independent"
+    store.admins = []
+    await _save(BOB)
+    assert (await _get(ADA, 1)).no_publisher == ""
+    assert (await _get(BOB, 1)).no_publisher == NO_OTHER_ADMIN
+
+
+async def test_an_unread_rule_names_the_fewest_publishers(store: Skills) -> None:
+    """Fails when a review rule that could not be read fails the save, or lets the
+    author read that they may publish their own draft."""
+    store.rule_fails = True
+    store.admins = ["ada@example.com"]
+    out = await _save(ADA)
+    assert out.written and (out.no_publisher, out.self_publish) == (NO_OTHER_ADMIN, False)
+
+
+def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> None:
+    """Fails when the sentence lists the names in another form, drops the hint that more
+    administrators may publish, or says anything but that nobody can on a server without
+    sign-in."""
+
+    def said(**hint: object) -> str:
+        fields: dict[str, object] = {
+            "code": "",
+            "self_publish": False,
+            "publishers": [],
+            "more": False,
+            **hint,
+        }
+        return draft_next("team", **fields)  # type: ignore[arg-type]
+
+    assert " tom can publish it " in said(publishers=["tom"])
+    assert " a, b or c can publish it " in said(publishers=["a", "b", "c"])
+    assert " a, b, c or another administrator of team can publish it " in said(
+        publishers=["a", "b", "c"], more=True
+    )
+    assert said(code=SIGN_IN_OFF) == (
+        "The draft is not served, and nobody can publish it: the server runs without "
+        "sign-in, so no caller is a person."
+    )
+    assert said().endswith(
+        " An administrator of team publishes it from the dashboard, "
+        "the CLI or an SDK; an agent's tool connection does not publish."
+    )

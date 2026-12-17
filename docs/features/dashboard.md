@@ -1207,8 +1207,10 @@ The page names each [state](skills.md#a-namespaces-skills) in its own words. A d
 it reads. The notice above a sent-back revision's text is the server's, with one word
 changed: it says the revision was sent back, where the server's notice says rejected. A
 **Superseded** revision was replaced by a newer published one, and a **Withdrawn** one was
-published before the skill was archived. A skill that is **Not published** says what it
-waits for: an administrator other than its author, signed in as a person. When the server
+published before the skill was archived. A skill that is **Not published** says, while
+its open draft is shown, what it waits for: an administrator signed in as a person, or
+you, when the server answers that you may publish it yourself. A draft that was sent back
+waits for nothing, and says nothing. When the server
 says the draft shown [may have nobody to publish it](skills.md#when-a-draft-may-have-nobody-to-publish-it),
 the **State** row prints why and what fixes it in place of that line: the server runs
 without sign-in, or no other administrator of the namespace holds a grant. A revision that
@@ -1305,7 +1307,8 @@ Under it, **Decision** holds the review of a draft:
 - Where the server would refuse the publish, the page shows the reason in place of a live
   button: the server runs without sign-in (other than one this machine alone reaches,
   where you publish your own drafts), the token is a service account's, you wrote the
-  revision or it builds on text you saved, your role on the skill's namespace is below
+  revision or it builds on text you saved and the server does not answer that you may
+  publish it yourself (it does where the namespace's review rule is off), your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
 - When the server says no other administrator of the namespace holds a grant, the section
@@ -1343,8 +1346,8 @@ Under it, **Decision** holds the review of a draft:
 
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what
-publishing the skill again takes: a human administrator other than the contributors of
-its latest revision. It takes a **Note (optional)** of at most 500 characters, which
+publishing the skill again takes: a human administrator, one other than the contributors
+of its latest revision where the namespace requires independent review. It takes a **Note (optional)** of at most 500 characters, which
 **History** shows with the archive. It also says that pulled copies stay where they are:
 an archive does not reach a folder a pull wrote. An archived skill's page says the same,
 and offers no restore. **Review revision N to publish** opens its latest revision with
@@ -1415,11 +1418,15 @@ namespace you write, as a draft there.
   folder's text is safe to follow.
 
 **New skill** and a skill's **Edit** open an editor for `SKILL.md`. **Send for review**
-stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, no
-session is served it, and a signed-in administrator of the namespace other than its author
-publishes it. The editor says so under the text, or that the server runs without sign-in
+stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, and no
+session is served it until an administrator of the namespace, signed in as a person,
+publishes it ([who may publish](skills.md#review-a-draft)). The editor says so under the text, or that the server runs without sign-in
 and its skills stay drafts, or, on a single-user server this machine alone reaches, that
-you publish the draft yourself.
+you publish the draft yourself. After a save, **Import a folder** and a fork, a toast says
+the draft is not served yet and who may publish it, as the server answered: up to three
+administrators by name, why it may have nobody, or that you can publish it now. Then the
+editor's and the import's toast have **Open draft**, which opens the draft on **Changes**,
+where **Publish** is.
 
 - **Edit** opens the skill's latest revision and says who saved it and when. The save
   names that revision, so it never replaces one its author did not see.
@@ -1567,8 +1574,8 @@ run would do, and a count of zero has no line:
 
 Under the counts the dialog says that everyone who can read the namespace can read a
 proposal before it is decided, with **See who can read it** opening the namespace's
-members, and that an administrator other than the rule's owner accepts or rejects each
-proposal in the review queue. A table lists the first 200 memories, each with its key, its
+members, and that an administrator accepts or rejects each proposal in the review queue, one
+other than the rule's owner where the namespace requires independent review. A table lists the first 200 memories, each with its key, its
 agent, the first eight characters of its content hash and its outcome. A highly sensitive
 memory shows no hash. A memory the namespace already holds is counted and not listed. The
 dialog shows keys and hashes and no memory text. A rule that selects more than 1,000
@@ -1616,7 +1623,7 @@ that accepts or rejects a proposal: the Review queue's Proposals tab does that
 ([the Review queue](#the-review-queue)).
 
 **Schedule** holds the owner's **Run on a schedule** switch, over the line "Runs propose;
-someone other than you accepts". Turning it on opens the preview with one primary button,
+an administrator accepts". Turning it on opens the preview with one primary button,
 **Save schedule**, in place of the run. Under what the preview answered, the dialog has a
 **Run on a schedule** checkbox, ticked as it opens, over the schedule's fields:
 **Every**, a number, and **hours** or **days**. The interval is 1 hour to 30 days, one

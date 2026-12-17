@@ -980,9 +980,15 @@ function SkillPage({ address }: { address: string }) {
                 {noPublisher ? (
                   <span className="block text-xs text-text-muted">{noPublisher}</span>
                 ) : (
-                  detail.state === "unpublished" && (
+                  // The open draft shown waits; a draft sent back, or one a newer
+                  // revision replaced, waits for nothing.
+                  detail.state === "unpublished" &&
+                  detail.revision_state === "draft" &&
+                  detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
-                      Waits for an administrator other than its author, signed in as a person.
+                      {detail.self_publish
+                        ? "Waits to be published. You can publish it."
+                        : "Waits for an administrator, signed in as a person, to publish it."}
                     </span>
                   )
                 )}

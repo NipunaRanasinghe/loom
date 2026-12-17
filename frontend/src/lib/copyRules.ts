@@ -333,7 +333,7 @@ export const whoReads = (namespace: string) =>
   `Everyone who can read ${namespace} can read a proposal before it is decided.`;
 
 export const whoDecides = (namespace: string) =>
-  `An administrator of ${namespace} other than the rule's owner accepts or rejects each one in the review queue.`;
+  `An administrator of ${namespace} accepts or rejects each one in the review queue: one other than the rule's owner where ${namespace} requires independent review.`;
 
 /** What a run answered by a server that only previews says. */
 export const ONLY_PREVIEWS = "Nothing was proposed: this server only previews. Try again in a moment.";
@@ -418,7 +418,7 @@ export function scheduleHours(form: ScheduleForm): number | null {
 }
 
 /** Under the owner's switch: a scheduled run accepts nothing. */
-export const SCHEDULE_HINT = "Runs propose; someone other than you accepts";
+export const SCHEDULE_HINT = "Runs propose; an administrator accepts";
 
 /** Why the owner's switch is off-limits while the rule is paused. */
 export const SCHEDULE_NEEDS_ENABLED = "Enable the rule to schedule it.";

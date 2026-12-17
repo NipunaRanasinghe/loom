@@ -304,6 +304,17 @@ describe("The decision bar", () => {
     expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
   });
 
+  // Fails if the author is kept from a publish the server answered they may make: where the
+  // namespace does not require independent review, an administrator publishes their own.
+  it("lets the author publish where the server answers they may", async () => {
+    useStore.setState({ whoami: person("bob") });
+    reads(() => ({ ...DRAFT, self_publish: true }));
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
+  });
+
   // Fails if a draft that is no longer the latest revision keeps a live Publish.
   it("says why it cannot decide: a newer revision was saved", async () => {
     reads(() => MOVED);

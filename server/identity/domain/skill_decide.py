@@ -11,7 +11,7 @@ I/O.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -159,12 +159,54 @@ def names_other_evidence(state: SkillState, entries: Iterable[Entry]) -> bool:
 def no_publisher(sign_in_required: bool, other_admin_grants: int) -> str:
     """Why a draft may have nobody to publish it; empty when someone may. A publish
     needs a person: without sign-in no caller is one. With it, it needs an
-    administrator who saved no part of the revision: `other_admin_grants` counts the
-    live admin grants of the namespace that name nobody who did. The code is a hint
+    administrator: `other_admin_grants` counts the live admin grants of the namespace
+    that name someone who may publish it other than the caller. The code is a hint
     read from grants: `planned` and the reviewer rule alone decide a publish."""
     if not sign_in_required:
         return SIGN_IN_OFF
     return "" if other_admin_grants else NO_OTHER_ADMIN
+
+
+# Where a person publishes: `skill.decide` is no tool of an agent's connection.
+_WHERE = "from the dashboard, the CLI or an SDK; an agent's tool connection does not publish"
+
+
+def _either(names: Sequence[str], more: bool, namespace: str) -> str:
+    """`a`, `a or b`, `a, b or c`, or with `more` `a, b, c or another administrator of
+    <namespace>`."""
+    listed = [*names, f"another administrator of {namespace}"] if more else list(names)
+    if len(listed) == 1:
+        return listed[0]
+    return f"{', '.join(listed[:-1])} or {listed[-1]}"
+
+
+def draft_next(
+    namespace: str,
+    *,
+    code: str,
+    self_publish: bool,
+    publishers: Sequence[str],
+    more: bool,
+) -> str:
+    """What happens to a draft a call stored, in two sentences: it is not served, and who
+    may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`)."""
+    saved = "The draft is not served until it is published."
+    if code == SIGN_IN_OFF:
+        return (
+            "The draft is not served, and nobody can publish it: the server runs without "
+            "sign-in, so no caller is a person."
+        )
+    if self_publish:
+        return f"{saved} You may publish it yourself {_WHERE}."
+    if publishers:
+        return f"{saved} {_either(publishers, more, namespace)} can publish it {_WHERE}."
+    if code == NO_OTHER_ADMIN:
+        return (
+            f"{saved} No other administrator of {namespace} holds a grant, so it may have "
+            "nobody to publish it: grant the admin role to a second person. An org "
+            "administrator, or a token that carries the admin role, can publish it now."
+        )
+    return f"{saved} An administrator of {namespace} publishes it {_WHERE}."
 
 
 def matching(reviewers: set[str], contributors: Iterable[str]) -> list[str]:

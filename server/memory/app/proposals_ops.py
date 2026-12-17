@@ -630,6 +630,7 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                self_accepted=r.self_accepted,
                 citation_check=check,
             )
             for r, check in zip(results, counted, strict=True)

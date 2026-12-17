@@ -456,12 +456,18 @@ class SkillGetOutput(BaseModel):
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
     # Why the answered draft may have nobody to publish it: `sign_in_off` (the server
-    # runs without sign-in, so no caller is a person) or `no_other_admin` (no admin
-    # grant on the namespace names someone other than `contributors`). Read from grants
-    # only: a token that carries the admin role can still publish. Empty when someone
-    # may publish it and for a revision that is no draft; a later build may answer a
-    # code not named here.
+    # runs without sign-in, so no caller is a person) or `no_other_admin` (you may not
+    # publish it, and no admin grant on the namespace names someone else who may: other
+    # than `contributors` where the namespace's review rule is on, other than you where
+    # it is off). Read from grants only: an org administrator, or a token that carries
+    # the admin role, can still publish. Empty when someone may publish it and for a
+    # revision that is no draft; a later build may answer a code not named here.
     no_publisher: str = ""
+    # True when you may publish the answered draft yourself, also if you contributed to
+    # it: you administer the namespace as a person with a token of your own and its
+    # review rule is `off`, or you are the one user of a single-user server. False for a
+    # revision that is no draft.
+    self_publish: bool = False
     # Whether the answered revision's text was copied from another namespace's skill
     # by `skill.fork`, or was saved over such a copy; false for a built-in and when no
     # revision is answered.
@@ -575,12 +581,27 @@ class SkillSaveOutput(BaseModel):
     # On a conflict, the skill's latest revision; otherwise None.
     current: SkillCurrent | None = None
     # Why the draft this call stored may have nobody to publish it: `sign_in_off` (the
-    # server runs without sign-in, so no caller is a person) or `no_other_admin` (no
-    # admin grant on the namespace names someone other than the draft's contributors).
-    # Read from grants only: a token that carries the admin role can still publish.
-    # Empty when someone may publish it and when nothing was stored; a later build may
-    # answer a code not named here.
+    # server runs without sign-in, so no caller is a person) or `no_other_admin` (you
+    # may not publish it, and no admin grant on the namespace names someone else who
+    # may: other than the draft's contributors where the namespace's review rule is on,
+    # other than you where it is off). Read from grants only: an org administrator, or
+    # a token that carries the admin role, can still publish. Empty when someone may
+    # publish it and when nothing was stored; a later build may answer a code not named
+    # here.
     no_publisher: str = ""
+    # True when you may publish the draft this call stored yourself: you administer the
+    # namespace as a person with a token of your own and its review rule is `off`, or
+    # you are the one user of a single-user server. You publish it from the dashboard,
+    # the CLI or an SDK (`skill.decide`), never over an agent's tool connection. False
+    # when nothing was stored.
+    self_publish: bool = False
+    # Up to 3 subjects of the namespace's admin grants, other than you, who may publish
+    # the draft this call stored; empty when the grants name none or were not read, and
+    # when nothing was stored.
+    publishers: list[str] = Field(default_factory=list)
+    # What happens to the draft this call stored, in words: it is not served until it
+    # is published, and who may publish it. Empty when nothing was stored.
+    next: str = ""
 
 
 class SkillForkInput(BaseModel):
@@ -658,11 +679,14 @@ class SkillDecideInput(BaseModel):
 
     `publish` serves the latest revision to every reader of the namespace. It takes
     `revision` and `approved_sha256`, the `content_sha256` of the text the caller read,
-    and needs an administrator signed in as a person who saved no part of the revision.
-    `reject` records that the open draft is not to be published, with a `note`. `archive`
-    stops the skill being served. A decision the skill is already in writes nothing and
+    and needs an administrator signed in as a person who saved no part of the revision;
+    where the namespace's review rule is `off`, one who saved part of it also publishes
+    it from the dashboard, the CLI or an SDK, recorded as self-published. `reject`
+    records that the open draft is not to be published, with a `note`. `archive` stops
+    the skill being served. A decision the skill is already in writes nothing and
     answers the current state. A skill or a revision that does not exist answers 404, a
-    decision the state of the skill refuses 409, and a caller who may not publish 403."""
+    decision the state of the skill refuses 409, and a caller who may not publish 403.
+    `dry_run` answers the same, or the same refusal, and writes nothing."""
 
     org: str
     namespace: str
@@ -678,6 +702,9 @@ class SkillDecideInput(BaseModel):
     # Why: required to reject, optional to archive, not taken to publish; at most 500
     # characters.
     note: str = ""
+    # True to judge the decision and write nothing: the answer is what it would leave,
+    # and a refusal is the one it would get. Default false.
+    dry_run: bool = False
 
 
 class SkillDecideOutput(BaseModel):
@@ -702,6 +729,12 @@ class SkillDecideOutput(BaseModel):
     # saved, judged against the build that answers; empty for `reject` and `archive`.
     # A stored name has no place in the text: `path` is empty and `line` is 0.
     operations: list[SkillOperation] = Field(default_factory=list)
+    # True when a contributor of the revision published it, which the namespace's review
+    # rule `off` allows on their own call; the audit row records it as self-published.
+    self_published: bool = False
+    # True when the call was a dry run: nothing was written, and the fields above are
+    # what the decision would leave.
+    dry_run: bool = False
 
 
 class SkillUsageInput(BaseModel):

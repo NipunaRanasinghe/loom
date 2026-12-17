@@ -4,6 +4,13 @@ their own name and wrote none of what they review.
 `reviewer_subjects` refuses with a typed reason and the calling op words its own
 answer, so the rule names no kind of content.
 
+Independence follows the namespace's review rule. Where the rule is off, the default, a
+person's own call (`Reviewer.own_call`: their own token over the HTTP op transport, never
+an agent's tool connection or a token made for one) may also decide what they wrote
+(`reviews_own`), as their own write there is served without review. Where the rule is
+`independent`, nobody decides their own content. A skill publish and a proposal accept
+ask it; the calling op records such a decision as the author's own.
+
 On a single-user server only this machine reaches, the one user decides from the HTTP
 op transport (`server.auth.single_user.single_user_person`). There is no second person,
 so independence cannot hold: `Reviewer.single_user` waives it and every other check of
@@ -19,6 +26,7 @@ from server.auth import aliases, context
 from server.auth.authz import CachedGate
 from server.auth.single_user import single_user_person
 from server.core.ch import sequential_reads
+from server.memory.app import review_routes
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
 from server.operations.base import Role
@@ -48,6 +56,30 @@ def person() -> AuthInfo | None:
     return auth
 
 
+def own_token(auth: AuthInfo) -> bool:
+    """Whether a person's token acts for nobody else and was made from no other token:
+    no `creator`, `parents`, impersonation, agent, end user or personal-agent claim."""
+    return not (
+        auth.creator
+        or auth.parents
+        or auth.impersonated_by
+        or auth.agent_principal
+        or auth.read_user_id
+        or auth.reads_as_creator
+    )
+
+
+def own_call() -> bool:
+    """Whether the request is a person's own call: a person (`person`) with a token of
+    their own (`own_token`) that is no third-party client's sign-in, calling over the
+    HTTP op transport (`context.http_op_call`): the dashboard, the CLI or an SDK, never
+    an agent's tool connection."""
+    auth = person()
+    if auth is None or not context.http_op_call() or not own_token(auth):
+        return False
+    return not auth.session_id or auth.first_party
+
+
 def independent(reviewers: set[str], authors: Iterable[str]) -> bool:
     """Whether the reviewer whose subjects are `reviewers` (`reviewer_subjects`) is none
     of `authors`, compared case-folded. Never for an empty `authors`: a caller that
@@ -65,10 +97,13 @@ def independent(reviewers: set[str], authors: Iterable[str]) -> bool:
 class Reviewer:
     """Who reviews. `subjects`: the case-folded subject and aliases. `single_user`: the
     one user of a single-user server only this machine reaches, who has no second
-    person to be independent of."""
+    person to be independent of. `own_call`: the reviewer decides on their own call
+    (`own_call`), so may decide what they wrote where the review rule is off
+    (`reviews_own`)."""
 
     subjects: frozenset[str]
     single_user: bool = False
+    own_call: bool = False
 
     def independent_of(self, authors: Iterable[str]) -> bool:
         """`independent` of `authors`; always for the single user. The one place the
@@ -104,4 +139,13 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
         raise NotAReviewer("role")
     with sequential_reads():
         tied = await aliases.read_aliases(org, auth.subject, None)
-    return Reviewer(frozenset(subject.casefold() for subject in [auth.subject, *tied]))
+    subjects = frozenset(subject.casefold() for subject in [auth.subject, *tied])
+    return Reviewer(subjects, own_call=own_call())
+
+
+async def reviews_own(reviewer: Reviewer, org: str, namespace: str) -> bool:
+    """Whether `reviewer` may decide content they wrote: on their own call
+    (`Reviewer.own_call`) in a namespace whose review rule is off. Nothing is read
+    for any other call. The rule is read from a replica that has every change of it,
+    never from a cache; a read that fails refuses with 503 (`review_routes.rule_on`)."""
+    return reviewer.own_call and not await review_routes.rule_on(org, namespace)

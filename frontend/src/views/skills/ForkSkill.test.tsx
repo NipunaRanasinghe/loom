@@ -218,7 +218,7 @@ describe("Fork a skill", () => {
     const { dialog } = await open();
     await pick("apps");
     expect(await within(dialog).findByTestId("fork-target")).toHaveTextContent(
-      "The revision becomes visible to the writers of apps. A signed-in administrator of apps other than you publishes this draft.",
+      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
     );
     // The namespace's skill of that name is read at its latest revision, in the namespace picked.
     expect(vi.mocked(getLatestSkill).mock.calls[0].slice(0, 2)).toEqual([
@@ -228,7 +228,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     // A namespace that holds no such skill adds nothing to that line.
     expect(within(dialog).getByTestId("fork-target").textContent).toBe(
-      "The revision becomes visible to the writers of apps. A signed-in administrator of apps other than you publishes this draft.",
+      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
     );
   });
 
@@ -365,7 +365,7 @@ describe("Fork a skill", () => {
     const address = new URLSearchParams(window.location.search);
     expect(address.get("skill")).toBe("apps/deploy-notes");
     expect(address.get("revision")).toBe("4");
-    expect(await screen.findByText("Forked deploy-notes into apps as a draft")).toBeInTheDocument();
+    expect(await screen.findByText("Forked deploy-notes into apps as a draft, not served yet.")).toBeInTheDocument();
   });
 
   // Fails if a conflict is sent again unasked, if the target is not read again, or if the

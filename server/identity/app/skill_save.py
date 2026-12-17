@@ -16,9 +16,10 @@ The same files saved with other entries are a new revision while the latest one 
 still be published.
 
 A saved revision is a draft: its namespace's writers read it, and no session is served
-it. The answer of a save that wrote says when the grants name nobody who may publish
-the draft (`no_publisher`, `skills.no_publisher_of`), read after the claim is released;
-a read that fails leaves the answer without it.
+it. The answer of a save that wrote says who may publish the draft, as far as the server
+can see (`no_publisher`, `self_publish`, `publishers`, and `next` in words:
+`skill_publishers.publishing_of`), read after the claim is released; a read that fails
+leaves the answer without what it would have said.
 
 `save_files` is that write, for the files a caller sent (`handle_skill_save`) and for
 the files the server read from another namespace's skill (`skill.fork`, in
@@ -53,8 +54,9 @@ from server.identity.api.models_skills import (
 from server.identity.app import skill_evidence
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
-from server.identity.app.skills import asks_to_be_listed, checked, no_publisher_of, notes
-from server.identity.domain.skill_decide import EVIDENCE, names_other_evidence
+from server.identity.app.skill_publishers import publishing_of
+from server.identity.app.skills import asks_to_be_listed, checked, notes
+from server.identity.domain.skill_decide import EVIDENCE, draft_next, names_other_evidence
 from server.identity.domain.skill_drafts import (
     NOTE_CHARS_MAX,
     SOURCE_CHARS_MAX,
@@ -261,11 +263,21 @@ async def save_files(
         )
         await repo.insert_rows([row])
     # After the claim is released: the hint reads grants and keeps no writer waiting.
+    hint = await publishing_of(org, namespace, row["contributors"])
     return answer(
         written=True,
         revision=state.next_revision,
         revision_state=DRAFT,
-        no_publisher=await no_publisher_of(org, namespace, row["contributors"]),
+        no_publisher=hint.no_publisher,
+        self_publish=hint.self_publish,
+        publishers=list(hint.publishers),
+        next=draft_next(
+            namespace,
+            code=hint.no_publisher,
+            self_publish=hint.self_publish,
+            publishers=hint.publishers,
+            more=hint.more,
+        ),
     )
 
 

@@ -33,7 +33,11 @@ REASONS: dict[str, str] = {
     HASH_REQUIRED: "send the content hash of the text you read for this key",
     CHANGED: "the text changed since it was read; read it again",
     AMBIGUOUS: "several pending proposals of this key match",
-    NOT_INDEPENDENT: "the reviewer proposed it; another administrator accepts it",
+    NOT_INDEPENDENT: (
+        "the reviewer proposed it; another administrator accepts it, or the reviewer from "
+        "the dashboard, the CLI or an SDK where the namespace does not require "
+        "independent review"
+    ),
     PROPOSER_UNKNOWN: (
         "no proposer is recorded, so it cannot be accepted; reject it and propose it again"
     ),

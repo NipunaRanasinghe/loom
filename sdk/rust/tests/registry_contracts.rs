@@ -19347,6 +19347,11 @@ fn skill_get() {
         "skill.get:no_publisher"
     );
     assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:self_publish"
+    );
+    assert_eq!(
         encoded["forked"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.get:forked"
@@ -19462,6 +19467,21 @@ fn skill_save() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.save:no_publisher"
     );
+    assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.save:self_publish"
+    );
+    assert_eq!(
+        encoded["publishers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.save:publishers"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.save:next"
+    );
 }
 #[test]
 fn skill_fork() {
@@ -19528,6 +19548,21 @@ fn skill_fork() {
         "skill.fork:no_publisher"
     );
     assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.fork:self_publish"
+    );
+    assert_eq!(
+        encoded["publishers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.fork:publishers"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:next"
+    );
+    assert_eq!(
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.fork:forked_from"
@@ -19578,6 +19613,16 @@ fn skill_decide() {
         encoded["operations"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.decide:operations"
+    );
+    assert_eq!(
+        encoded["self_published"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:self_published"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:dry_run"
     );
 }
 #[test]

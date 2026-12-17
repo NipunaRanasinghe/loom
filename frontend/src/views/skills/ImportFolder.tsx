@@ -19,7 +19,7 @@ import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from
 import { entriesCount } from "./EvidencePanel";
 import { checkNote, NoteField } from "./NoteField";
 import { NotServed } from "./NotServed";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { lowerFirst, reviewLine, revisionLine, savedToast } from "./revision";
 
 /** The latest revision of the skill the folder names: what a save replaces. A revision of
  *  0 is a skill the namespace does not hold. `cites` is how many runs and memories that
@@ -43,6 +43,7 @@ type Import =
 export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const reason =
     callReason("skill.save", roleRead, whoami, identity.namespace) ??
@@ -149,12 +150,8 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
         return;
       }
       if ((answer.refusals ?? []).length > 0) return setNotSaved(answer.refusals.map((r) => r.message).join(" "));
-      toast(
-        answer.written
-          ? `Saved revision ${answer.revision} of ${answer.name} as a draft`
-          : "No change to save: the latest revision already holds these files",
-        "ok",
-      );
+      if (answer.written) savedToast(answer, id.namespace, navigate);
+      else toast("No change to save: the latest revision already holds these files", "ok");
       run.current?.abort();
       setFlow(null);
       setNote("");

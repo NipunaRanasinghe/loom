@@ -36,7 +36,7 @@ from server.identity.app.skills import handle_skill_get
 from server.identity.domain.skill_decide import unknown_origin_keys
 from server.operations import registry
 from tests.unit import skill_store
-from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+from tests.unit.principals import NAMESPACE, ORG, acting_as, over_http, principal
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.skill_store import Skills, folder, save_input
 
@@ -751,3 +751,122 @@ async def test_a_publish_whose_answer_fails_is_published_once(
     assert _answer(again) == (1, "published", "published", 1)
     assert [op.name for op in again.operations] == STORED
     assert _written(store) == before and store.events == ["audit", "insert"]
+
+
+async def _own_publish(auth: AuthInfo, sha: str, **fields: Any) -> SkillDecideOutput:
+    """A publish of revision 1 on the caller's own call over HTTP."""
+    with over_http():
+        return await _decide(auth, "publish", 1, approved_sha256=sha, **fields)
+
+
+async def test_a_contributor_publishes_where_the_review_rule_is_off(store: Skills) -> None:
+    """Fails when the administrator who saved a revision cannot publish it on their own
+    call while the namespace's review rule is off, when the publish does not say it is
+    self-published in its answer and its audit row, or when the rule is not read for
+    it."""
+    sha = await _save(ADA, "First.")
+    asked = len(store.rules_asked)
+    out = await _own_publish(ADA, sha)
+    assert _answer(out) == (1, "published", "published", 1)
+    assert out.self_published and not out.dry_run
+    assert store.rows[-1]["act"] == "publish" and store.rows[-1]["actor"] == "human:ada@example.com"
+    assert store.audit[-1]["subject"]["self_published"] is True
+    assert store.rules_asked[asked:] == [(ORG, NAMESPACE)]
+
+
+async def test_a_contributor_is_refused_where_review_is_required(store: Skills) -> None:
+    """Fails when a contributor publishes their own revision while the namespace's
+    review rule is on, or when the refusal does not say why."""
+    sha = await _save(ADA, "First.")
+    store.review_rule = "independent"
+    before = _written(store)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _own_publish(ADA, sha)
+    assert refused.value.message == (
+        "You contributed to this revision (ada@example.com), and this namespace requires "
+        "independent review. Another administrator publishes it."
+    )
+    assert _written(store) == before
+    # Another administrator still publishes it, and the publish is not self-published.
+    out = await _own_publish(BOB, sha)
+    assert _answer(out) == (1, "published", "published", 1) and not out.self_published
+    assert "self_published" not in store.audit[-1]["subject"]
+
+
+@pytest.mark.parametrize(
+    "caller",
+    ["mcp", "in process", "made by another principal", "a third-party sign-in"],
+)
+async def test_a_contributors_publish_needs_their_own_call(store: Skills, caller: str) -> None:
+    """Fails when a contributor publishes their revision over an agent's tool
+    connection, from a call outside the HTTP transport, with a token made by another
+    principal or with a third-party client's sign-in, or when such a call reads the
+    namespace's review rule."""
+    sha = await _save(ADA, "First.")
+    before, asked = _written(store), len(store.rules_asked)
+    auth = {
+        "made by another principal": principal(
+            "admin", subject="ada@example.com", service_account=False, creator="root"
+        ),
+        "a third-party sign-in": principal(
+            "admin", subject="ada@example.com", service_account=False, session_id="fam"
+        ),
+    }.get(caller, ADA)
+    with pytest.raises(AuthInsufficientError) as refused:
+        if caller == "mcp":
+            with over_http(False):
+                await _decide(auth, "publish", 1, approved_sha256=sha)
+        elif caller == "in process":
+            await _decide(auth, "publish", 1, approved_sha256=sha)
+        else:
+            await _own_publish(auth, sha)
+    assert refused.value.message.startswith(
+        "You contributed to this revision (ada@example.com). Another administrator publishes it"
+    )
+    assert _written(store) == before and len(store.rules_asked) == asked
+
+
+async def test_an_unread_review_rule_refuses_a_contributors_publish(store: Skills) -> None:
+    """Fails when a contributor's publish passes on a review rule that could not be
+    read, or writes anything."""
+    from server.core.errors import OverloadedError
+
+    sha = await _save(ADA, "First.")
+    store.rule_fails = True
+    before = _written(store)
+    with pytest.raises(OverloadedError):
+        await _own_publish(ADA, sha)
+    assert _written(store) == before
+
+
+async def test_an_independent_publish_reads_no_rule(store: Skills) -> None:
+    """Fails when an independent administrator's publish reads the review rule, or a
+    failed read of it refuses that publish."""
+    sha = await _save(ADA, "First.")
+    store.rule_fails = True
+    asked = len(store.rules_asked)
+    out = await _own_publish(BOB, sha)
+    assert _answer(out) == (1, "published", "published", 1) and not out.self_published
+    assert len(store.rules_asked) == asked
+
+
+async def test_a_dry_run_judges_and_writes_nothing(store: Skills) -> None:
+    """Fails when a dry run writes a row or an audit row, takes the namespace's claim,
+    answers another state than the decision would leave, or does not refuse what the
+    decision would refuse."""
+    sha = await _save(ADA, "First.")
+    claims, before = len(store.claims), _written(store)
+    out = await _decide(BOB, "publish", 1, approved_sha256=sha, dry_run=True)
+    assert _answer(out) == (1, "published", "published", 1)
+    assert out.dry_run and not out.self_published
+    own = await _own_publish(ADA, sha, dry_run=True)
+    assert _answer(own) == (1, "published", "published", 1) and own.self_published
+    with pytest.raises(AuthInsufficientError, match="You contributed to this revision"):
+        await _decide(ADA, "publish", 1, approved_sha256=sha, dry_run=True)
+    with pytest.raises(PreconditionFailedError, match="approved_sha256"):
+        await _decide(BOB, "publish", 1, approved_sha256=WRONG, dry_run=True)
+    rejected = await _decide(ROBOT, "reject", 1, note="No.", dry_run=True)
+    assert _answer(rejected) == (1, "unpublished", "rejected", 0)
+    with pytest.raises(PreconditionFailedError, match="nothing to archive"):
+        await _decide(ROBOT, "archive", dry_run=True)
+    assert (len(store.claims), _written(store)) == (claims, before)

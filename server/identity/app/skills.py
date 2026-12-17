@@ -37,10 +37,12 @@ the skill's rows (`skill_state.lineage_of`), and names the original (`forked_fro
 only to a caller who may read the original's namespace (`_lineage_fields`).
 
 A draft is published by an administrator of its namespace, signed in as a person, who
-saved no part of it. `no_publisher_of` says when the grants name no such person
-(`no_publisher` on a `skill.get` of a draft, a `skill.save` and a `skill.fork`). It is
-a hint computed on each answer: it decides no publish, and a grants read that fails
-leaves the answer without it.
+saved no part of it, or, where the namespace's review rule is off, by a contributor on
+their own call. `skill_publishers.publishing_of` says when the grants name no such
+person (`no_publisher` on a `skill.get` of a draft, a `skill.save` and a `skill.fork`)
+and whether the caller may publish it themselves (`self_publish`). It is a hint computed
+on each answer: it decides no publish, and a read that fails leaves the answer without
+it.
 
 A `skill.get` with `include_evidence` answers the runs and memories the answered
 revision names (`_evidence_fields`): how many, and each one in a namespace the caller
@@ -71,7 +73,6 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from server import __version__
 from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
-from server.auth.single_user import reachable_only_locally
 from server.code.domain.index.remote import stored_reference
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -98,9 +99,10 @@ from server.identity.api.models_skills import (
     SkillSource,
 )
 from server.identity.app import past_reads, skill_evidence, skill_from_memories
+from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
-from server.identity.domain.skill_decide import evidence_of, no_publisher
+from server.identity.domain.skill_decide import evidence_of
 from server.identity.domain.skill_drafts import by_skill
 
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
@@ -139,7 +141,6 @@ from server.identity.domain.skill_state import (
     lineage_of,
     serving_ended,
 )
-from server.identity.store import grants as grants_repo
 from server.identity.store import skills as repo
 from server.memory.app import recall_credit
 from server.memory.app.read_receipts import note_skill, records_receipts
@@ -824,23 +825,6 @@ async def _evidence_fields(org: str, revision: Revision) -> dict[str, Any]:
     }
 
 
-async def no_publisher_of(org: str, namespace: str, contributors: Sequence[str]) -> str:
-    """Why a draft of `namespace` that `contributors` saved may have nobody to publish
-    it (`skill_decide.no_publisher`); empty when someone may. Without sign-in no grant
-    is read: the one user of a server only this machine reaches publishes its own
-    drafts, and on any other server no caller is a person. The count is not read with
-    sequential consistency, so the code may trail a grant another replica wrote."""
-    if not settings.auth_actually_required():
-        single_user = settings.effective_identity_provider() == "single-user"
-        return "" if single_user and reachable_only_locally() else no_publisher(False, 0)
-    try:
-        others = await grants_repo.count_active_admins(org, namespace, excluding=contributors)
-    except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
-        log.warning("skill: the admin grants of %s/%s were not read: %r", org, namespace, e)
-        return ""
-    return no_publisher(True, others)
-
-
 async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     """A namespace's skill as the caller may read it: every revision for a writer of
     the namespace, what was published for any other reader. Every read that finds
@@ -894,11 +878,11 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     if revision.state == PUBLISHED:
         _note_fetch(input.namespace, input.name, revision)
     fields = _revision_fields(input, state, revision, body, binding)
-    # A draft is answered to a writer only, so the code reaches no reader below one.
-    waits = (
-        await no_publisher_of(input.org, input.namespace, fields["contributors"])
+    # A draft is answered to a writer only, so the hint reaches no reader below one.
+    hint = (
+        await publishing_of(input.org, input.namespace, fields["contributors"])
         if revision.state == DRAFT
-        else ""
+        else Publishing()
     )
     evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
     return SkillGetOutput(
@@ -906,7 +890,8 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         **fields,
         **await _lineage_fields(input.org, state, revision),
         **evidence,
-        no_publisher=waits,
+        no_publisher=hint.no_publisher,
+        self_publish=hint.self_publish,
     )
 
 

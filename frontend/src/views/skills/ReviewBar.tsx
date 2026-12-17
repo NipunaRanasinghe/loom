@@ -60,10 +60,11 @@ function personReason(whoami: WhoAmI | null, signInOffLine: string): string | nu
 }
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
- *  server also compares the caller's other names in the org's directory. The single user
- *  has no other administrator, so their part keeps them from nothing. */
+ *  server also compares the caller's other names in the org's directory. Their part keeps
+ *  them from nothing where the server answers that they publish it themselves: the single
+ *  user, and an administrator where the namespace does not require independent review. */
 function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
-  if (singleUser(whoami)) return null;
+  if (singleUser(whoami) || detail.self_publish) return null;
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();

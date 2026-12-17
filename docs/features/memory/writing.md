@@ -803,7 +803,13 @@ selection is not checked.
 `memory.proposal_decide` takes a writer. An administrator of the namespace decides any
 proposal, and an acceptance also requires an authenticated human whose subject,
 including linked aliases, differs from the proposer: service accounts and anonymous
-callers cannot approve. In a namespace that is the caller's own
+callers cannot approve. Where the namespace's `review_policy` is `off`, the proposer
+also accepts their own proposal on their own call: a person's token of their own over
+the HTTP op transport, so from the dashboard, the CLI or an SDK. Such an acceptance
+attests nothing: the row has no `verified_by`, the result says `self_accepted: true`,
+and so does the audit row. A call over MCP, a service account's and a token made from
+another keep the rule, and under `independent` it holds for every caller. A rule that
+cannot be read fails the call with 503 and decides nothing. In a namespace that is the caller's own
 ([own](../../architecture/security.md#session-reach)), a writer, a service account
 included, also keeps, drops and reopens the session memories it wrote: proposals
 extracted from one of its sessions (`source_class` `extracted` with a `session_id`).
@@ -896,9 +902,11 @@ a full read, then `memory.proposal_decide` with `approved_sha256` set to the
 is an administrator, or, for the session memories it wrote, a writer in a namespace that
 is its own.
 
-The accepter is not the proposer. A token for the same person who proposed the row
-answers `code` `not_independent`, `reason` `the reviewer proposed it; another
-administrator accepts it`, and leaves `status` `proposed`. On a server with sign-in
+Where the namespace requires independent review, or over MCP, the accepter is not the
+proposer. A token for the same person who proposed the row answers `code`
+`not_independent` with its `reason`, and leaves `status` `proposed`. Where the
+namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the
+CLI or an SDK. On a server with sign-in
 off, a call that carries no token is the one user of that server, and that call can
 decide the proposal. The result codes are in the table under
 [deciding proposals from a script](#deciding-proposals-from-a-script).
@@ -1347,20 +1355,20 @@ row that was decided or judged (empty when the key named none), and for an undec
 a `code` with its `reason` sentence. A client shows a code it does not know by its
 `reason`.
 
-| `code`             | When                                                                                         | `reason`                                                                                      |
-| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `""`               | The key is decided                                                                           | `""`                                                                                          |
-| `not_found`        | No live row holds the key                                                                    | `no memory holds this key`                                                                    |
-| `not_proposed`     | The key's newest row is not pending                                                          | `not a proposal (status <status>)`                                                            |
-| `hash_required`    | The call sent no hash for the key                                                            | `send the content hash of the text you read for this key`                                     |
-| `changed`          | The hash names no pending row of the key                                                     | `the text changed since it was read; read it again`                                           |
-| `ambiguous`        | Several pending rows of the key match                                                        | `several pending proposals of this key match`                                                 |
-| `not_independent`  | The reviewer, or a linked alias, proposed it                                                 | `the reviewer proposed it; another administrator accepts it`                                  |
-| `proposer_unknown` | The stored proposer is not a valid actor                                                     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`           |
-| `value_refused`    | An earlier deletion refuses the row's text                                                   | `the value is refused by an earlier deletion; delete the proposal`                            |
-| `checks_required`  | A required suite's checks are not satisfied                                                  | `suite <suite> (revision <n>) is required: <what its results say>`                            |
-| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own | `here a writer decides only the session memories it wrote; an administrator decides the rest` |
-| `not_rejected`     | A reopen names a key with no rejected row                                                    | `no rejected proposal holds this key`                                                         |
+| `code`             | When                                                                                                                     | `reason`                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `""`               | The key is decided                                                                                                       | `""`                                                                                                                                                                        |
+| `not_found`        | No live row holds the key                                                                                                | `no memory holds this key`                                                                                                                                                  |
+| `not_proposed`     | The key's newest row is not pending                                                                                      | `not a proposal (status <status>)`                                                                                                                                          |
+| `hash_required`    | The call sent no hash for the key                                                                                        | `send the content hash of the text you read for this key`                                                                                                                   |
+| `changed`          | The hash names no pending row of the key                                                                                 | `the text changed since it was read; read it again`                                                                                                                         |
+| `ambiguous`        | Several pending rows of the key match                                                                                    | `several pending proposals of this key match`                                                                                                                               |
+| `not_independent`  | The reviewer, or a linked alias, proposed it, and the namespace requires independent review or the call is not their own | `the reviewer proposed it; another administrator accepts it, or the reviewer from the dashboard, the CLI or an SDK where the namespace does not require independent review` |
+| `proposer_unknown` | The stored proposer is not a valid actor                                                                                 | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`                                                                                         |
+| `value_refused`    | An earlier deletion refuses the row's text                                                                               | `the value is refused by an earlier deletion; delete the proposal`                                                                                                          |
+| `checks_required`  | A required suite's checks are not satisfied                                                                              | `suite <suite> (revision <n>) is required: <what its results say>`                                                                                                          |
+| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own                             | `here a writer decides only the session memories it wrote; an administrator decides the rest`                                                                               |
+| `not_rejected`     | A reopen names a key with no rejected row                                                                                | `no rejected proposal holds this key`                                                                                                                                       |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the

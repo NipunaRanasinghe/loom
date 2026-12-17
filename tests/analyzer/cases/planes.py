@@ -1950,12 +1950,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grants `collection.create` reads to find another holder of the name, the
     member count `namespace.inventory` takes over a collection's lineage, the requests
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
-    the admins a draft skill's answer counts besides its contributors; `grants.list`
+    the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
-    await grants_repo.count_active_admins(ORG, NS, excluding=["alice", "sa:nightly"], ch=ch)
+    await grants_repo.active_admin_subjects(
+        ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
+    )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)

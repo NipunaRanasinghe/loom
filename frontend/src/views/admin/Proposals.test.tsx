@@ -896,6 +896,7 @@ describe("ProposalsPanel", () => {
   });
 
   it("says so when the reader proposed it", async () => {
+    vi.mocked(api.getNamespace).mockResolvedValue({ review_policy: "independent" } as never);
     await show([{ ...P, actor: "human:Alice" }]);
     const dialog = await open();
     const by = fact(dialog, "Proposed by");
@@ -903,6 +904,17 @@ describe("ProposalsPanel", () => {
     expect(by).toHaveTextContent("You proposed this, so another administrator accepts it.");
     // A hint: the server's answer decides, so the decision stays available.
     expect(screen.getByRole("button", { name: "Accept reviewed fact" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if the reader is told another administrator accepts their own proposal where the
+  // namespace does not require independent review, and so they accept it themselves.
+  it("says nothing of another administrator where the namespace requires no independent review", async () => {
+    vi.mocked(api.getNamespace).mockResolvedValue({ review_policy: "off" } as never);
+    await show([{ ...P, actor: "human:Alice" }]);
+    const dialog = await open();
+    const by = fact(dialog, "Proposed by");
+    expect(by).toHaveTextContent("a person");
+    expect(by).not.toHaveTextContent("another administrator");
   });
 
   it("shows no proposer for a server that sends none", async () => {
@@ -2125,7 +2137,7 @@ describe("a batch of proposals", () => {
     );
     expect(item(dialog, "key_not_proposed")).toHaveTextContent("Already rejected.");
     expect(item(dialog, "key_not_independent")).toHaveTextContent(
-      "You proposed this. Another administrator accepts it.",
+      "You proposed this, and this namespace requires independent review. Another administrator accepts it.",
     );
   });
 

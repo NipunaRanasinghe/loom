@@ -534,31 +534,49 @@ async def held_by_another(
     return row is not None
 
 
-async def count_active_admins(
-    org: str,
-    namespace: str,
-    *,
-    excluding: Sequence[str] = (),
-    ch: _CHClient | None = None,
-) -> int:
-    """Live admin grants on (org, namespace), without those of the subjects in
-    `excluding`, compared whatever their case. A pending admin request is not an admin:
+async def count_active_admins(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """Live admin grants on (org, namespace). A pending admin request is not an admin:
     it neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
     ch = ch or _default_client()
-    live = LIVE_GRANT
-    params: dict[str, Any] = {"org": org, "ns": namespace}
-    if excluding:
-        live += " AND lower(subject) NOT IN {subs:Array(String)}"
-        params["subs"] = [s.lower() for s in excluding]
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND role = 'admin' AND {live}
+        """.replace("{live}", LIVE_GRANT),
+        params={"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def active_admin_subjects(
+    org: str,
+    namespace: str,
+    *,
+    excluding: Sequence[str] = (),
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The subjects of at most `limit` live admin grants on (org, namespace), in name
+    order, without those of the subjects in `excluding`, compared whatever their case.
+    A pending admin request is not an admin."""
+    ch = ch or _default_client()
+    live = LIVE_GRANT
+    params: dict[str, Any] = {"org": org, "ns": namespace, "n": limit}
+    if excluding:
+        live += " AND lower(subject) NOT IN {subs:Array(String)}"
+        params["subs"] = [s.lower() for s in excluding]
+    rows = await ch.query_all(
+        """
+        SELECT subject FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND role = 'admin' AND {live}
+        ORDER BY subject
+        LIMIT {n:UInt32}
         """.replace("{live}", live),
         params=params,
     )
-    return int((row or {}).get("n") or 0)
+    return [str(r["subject"]) for r in rows]
 
 
 async def ranked_live_grants(

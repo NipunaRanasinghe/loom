@@ -27115,6 +27115,7 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    self_accepted: NotRequired[bool]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
 
@@ -33976,6 +33977,7 @@ class SkillDecideInput(TypedDict, total=False):
     revision: NotRequired[int]
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
 
 
 class SkillDecideBody(TypedDict, total=False):
@@ -33988,6 +33990,7 @@ class SkillDecideBody(TypedDict, total=False):
     revision: NotRequired[int]
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
 
 
 class SkillDecideOutput(TypedDict, total=False):
@@ -34002,6 +34005,8 @@ class SkillDecideOutput(TypedDict, total=False):
     ]
     published_revision: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
+    self_published: NotRequired[bool]
+    dry_run: NotRequired[bool]
 
 
 class SkillDeleteInput(TypedDict, total=False):
@@ -34065,6 +34070,9 @@ class SkillForkOutput(TypedDict, total=False):
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
+    publishers: NotRequired[list[str]]
+    next: NotRequired[str]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
 
 
@@ -34139,6 +34147,7 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
     evidence_count: NotRequired[int]
@@ -34299,6 +34308,9 @@ class SkillSaveOutput(TypedDict, total=False):
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
+    publishers: NotRequired[list[str]]
+    next: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

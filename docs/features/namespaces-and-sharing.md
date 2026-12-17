@@ -28,8 +28,12 @@ Re-registering is a partial update: an omitted field keeps its stored value. `ta
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
 
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
-pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). `namespace.get`, `namespace.list` and the
-register's answer serve it. A call that sends the value the namespace already holds, or none, changes nothing. A call
+pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). The rule also says who accepts a proposal
+and publishes a skill draft. With `off`, an administrator signed in as a person accepts their own proposal and
+publishes a draft they saved, from the dashboard, the CLI or an SDK, and the audit row records it as self-accepted or
+self-published. Under `independent`, another administrator does. A service account, a token made for an agent and a
+call over MCP never decide their own work under either value ([proposals](memory/writing.md#proposals),
+[skills](skills.md#review-a-draft)). `namespace.get`, `namespace.list` and the register's answer serve it. A call that sends the value the namespace already holds, or none, changes nothing. A call
 that changes it is checked after the admin check:
 
 - Only a person changes it, in either direction. A service account answers 403 `AUTH_INSUFFICIENT`, and a call with
@@ -495,8 +499,10 @@ describes the consent, the worker and the checks each run makes.
 
 #### Decide what a rule proposed
 
-A proposal a rule wrote names the rule's owner as its writer, so the owner cannot accept
-it, and neither can a service account. Another administrator of the destination reads the
+A proposal a rule wrote names the rule's owner as its writer. Where the destination's
+`review_policy` is `independent`, another administrator of the destination accepts it;
+where it is `off`, the owner also accepts it, signed in as a person, from the dashboard,
+the CLI or an SDK. A service account never does. The administrator reads the
 proposals and decides each one with `memory.proposal_decide`, by the content hash they
 read (see [proposals](memory/writing.md#proposals)). Until then search and recall do not
 serve the copy. A viewer of the destination can read an undecided proposal by its key or

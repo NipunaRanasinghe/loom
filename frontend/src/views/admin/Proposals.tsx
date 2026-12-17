@@ -268,14 +268,25 @@ export function ProposalsPanel() {
   // Whether the namespace is the caller's own (namespace.get `own`): null until the one
   // read the panel makes when it opens answers. A failed read counts as not own.
   const [own, setOwn] = useState<boolean | null>(null);
+  // Whether the namespace requires independent review, so a reviewer's own proposal waits
+  // for another administrator: true until the read answers, after a failed read, and from
+  // a server that answers no `review_policy` (every proposal waited for another there). A
+  // namespace with no record holds no rule.
+  const [independent, setIndependent] = useState(true);
   useAbortableEffect(
     (signal, live) => {
       getNamespace(scope, { signal })
-        .then((info) => live() && setOwn(info?.own === true))
+        .then((info) => {
+          if (!live()) return;
+          setOwn(info?.own === true);
+          setIndependent(info !== null && info.review_policy !== "off");
+        })
         .catch(() => live() && setOwn(false));
     },
     [identity.org, identity.namespace],
   );
+  // The reviewer the hint on a proposal of their own names: nobody where they accept it.
+  const reviewer = independent ? subject : "";
 
   // The Mine switch is offered where the namespace is the caller's own, whatever the role,
   // and to a writer elsewhere, and it is on until the person turns it off. Null until the
@@ -778,7 +789,7 @@ export function ProposalsPanel() {
           <>
             <ProposalFacts
               proposal={review.proposal}
-              reader={writerKeeps(review.proposal, own === true) ? "" : subject}
+              reader={writerKeeps(review.proposal, own === true) ? "" : reviewer}
               opinion={opinions.get(review.proposal.memory_id)}
               citations={review.citations}
               // The read by key opens that proposal's review, or says why it opens none.
@@ -858,7 +869,7 @@ export function ProposalsPanel() {
         key={batchNo}
         batch={batch}
         scope={scope}
-        reader={subject}
+        reader={reviewer}
         mine={mine === true}
         ownNamespace={own === true}
         keepTip={acceptReason === null && batch?.proposals.some(keepAttests) ? KEEP_ATTESTS : undefined}
@@ -1335,7 +1346,10 @@ const UNDECIDED = new Map([
   ["hash_required", "Not decided: the request named no text."],
   ["changed", "Changed since you read it. Read it again."],
   ["ambiguous", "Several proposals of this key hold the same text."],
-  ["not_independent", "You proposed this. Another administrator accepts it."],
+  [
+    "not_independent",
+    "You proposed this, and this namespace requires independent review. Another administrator accepts it.",
+  ],
   ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
   ["checks_required", "A required suite's checks are not satisfied for this text."],

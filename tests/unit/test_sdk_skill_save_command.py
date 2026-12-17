@@ -39,6 +39,11 @@ from tests.unit.skill_cli_server import Server as _Server
 SKILL_MD = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\n{body}\n"
 # The description writes out `team`, the namespace the folder is saved to: every save of
 # it answers this finding, and a save that wrote prints it first.
+# What a written save answers comes next: the namespace's one other administrator publishes.
+NEXT = (
+    "The draft is not served until it is published. second-admin@example.com can publish "
+    "it from the dashboard, the CLI or an SDK; an agent's tool connection does not publish."
+)
 NAMED = (
     "finding    literal_namespace        SKILL.md line 3: the checked namespace's own name; "
     "`{{loom.skill_namespace}}` in its place names the namespace that holds the skill, in a "
@@ -121,9 +126,7 @@ def test_apply_sends_zero_when_no_revision_is_given_and_prints_the_conflict(
     first = capsys.readouterr().out
     sha = server.store.rows[0]["content_sha256"]
     assert first == (
-        f"{NAMED}\n"
-        f"saved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n"
-        "Waits for an administrator other than its author, signed in as a person.\n"
+        f"{NAMED}\nsaved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n{NEXT}\n"
     )
     (folder / "SKILL.md").write_text(SKILL_MD.format(body="A second cut."))
     server.calls.clear()
@@ -914,7 +917,7 @@ def test_save_prints_the_servers_notes_on_standard_error(
     saved = capsys.readouterr()
     sha = server.store.rows[0]["content_sha256"]
     assert saved.out == (
-        f"{NAMED}\nsaved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n{WAITS}\n"
+        f"{NAMED}\nsaved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n{NEXT}\n"
     )
     assert saved.err == "degraded: save: partial\n"
     assert _save(folder, "--apply", "--json") == 0
@@ -1055,14 +1058,15 @@ def _saved(**fields: Any) -> dict[str, Any]:
     return {**answer, "content_sha256": "a" * 64, **fields}
 
 
-WAITS = "Waits for an administrator other than its author, signed in as a person."
+# What a save prints next from a server one release behind, which answers no `next`.
+WAITS = "The draft is not served until an administrator of team publishes it."
 
 
 def test_saved_line_names_cause_and_remedy(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails if the command prints the fixed waiting line when the answer carries a
-    code, "Nobody can publish" for a namespace whose only fault is a missing second
+    """Fails if the command prints the fixed waiting line in place of the server's
+    sentence, "Nobody can publish" for a namespace whose only fault is a missing second
     grant, or the sentence of one code for the other."""
     # The author is the namespace's only administrator.
     server.store.admins = ["Alice@Example.com"]
@@ -1071,9 +1075,10 @@ def test_saved_line_names_cause_and_remedy(
     assert named == NAMED
     assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
     assert reason == (
-        "No other administrator of team holds a grant, so this draft may have nobody to "
-        "publish it. Grant the admin role to a second person; an administrator whose token "
-        "carries the role can publish it now."
+        "The draft is not served until it is published. No other administrator of team "
+        "holds a grant, so it may have nobody to publish it: grant the admin role to a "
+        "second person. An org administrator, or a token that carries the admin role, can "
+        "publish it now."
     )
     assert "Nobody can publish" not in reason and WAITS not in reason
     off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]
@@ -1112,7 +1117,7 @@ def test_a_written_save_prints_its_findings(
         "SKILL.md line 6: `memory.update` takes no argument `pinned`"
     )
     assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
-    assert waits == WAITS
+    assert waits == NEXT
 
     (folder / "reference.md").write_text("# Reference, second cut\n")
     assert _save(folder, "--apply", "--expected-revision", "1", "--json") == 0

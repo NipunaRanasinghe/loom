@@ -74,7 +74,7 @@ describe("Archive a skill", () => {
     // A folder the command wrote is not removed by an archive, and the confirmation says so.
     expect(dialog).toHaveTextContent("Pulled copies stay where they are.");
     expect(dialog).toHaveTextContent(
-      "Publishing it again needs a human administrator other than the contributors of its latest revision.",
+      "Publishing it again needs a human administrator: one other than the contributors of its latest revision where the namespace requires independent review.",
     );
     // The grants in force on the skill's namespace; one that waits for approval reads nothing.
     const readers = await within(dialog).findByRole("list", { name: "Who can read this namespace" });

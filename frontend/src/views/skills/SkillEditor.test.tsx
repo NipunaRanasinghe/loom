@@ -835,7 +835,7 @@ describe("The skill editor", () => {
     await waitFor(() => expect(field().value).toBe(TEXT));
     await live();
     await userEvent.click(saveButton());
-    expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft")).toBeInTheDocument();
+    expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet.")).toBeInTheDocument();
     expect(screen.queryByText(/did not record its evidence/)).toBeNull();
   });
 

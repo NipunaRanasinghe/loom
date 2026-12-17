@@ -25,6 +25,7 @@ import {
   type SkillDetail,
   type SkillSaveResponse,
 } from "../../api";
+import { ToastViewport } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ImportFolder } from "./ImportFolder";
@@ -171,6 +172,52 @@ describe("Import a folder", () => {
     ];
     expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([{ org: "dev", namespace: "ns" }, files, 0]);
     expect(vi.mocked(checkSkill).mock.calls[0][1]).toEqual(files);
+  });
+
+  // Fails if the receipt of a save does not say the draft is not served yet and who may
+  // publish it, as the server answered it, or offers its author no way to the draft where
+  // the server answered that they may publish it themselves.
+  it("says who publishes the draft it saved", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, publishers: ["tom@example.com", "carol@example.com"] });
+    const { unmount } = render(
+      <>
+        <ImportFolder onSaved={() => {}} />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    let dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    await userEvent.click(saveButton(dialog));
+    expect(
+      await screen.findByText(
+        "Saved revision 3 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open draft" })).toBeNull();
+    unmount();
+
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, self_publish: true, publishers: ["tom@example.com"] });
+    render(
+      <>
+        <ImportFolder onSaved={() => {}} />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    await userEvent.click(saveButton(dialog));
+    expect(
+      await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet. You can publish it now."),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open draft" }));
+    const address = new URLSearchParams(window.location.search);
+    expect([address.get("skill"), address.get("revision"), address.get("tab")]).toEqual([
+      "ns/deploy-notes",
+      "3",
+      "changes",
+    ]);
   });
 
   // Fails if a folder the check refuses can be saved, or if what it would replace is read

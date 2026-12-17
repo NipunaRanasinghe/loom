@@ -40,7 +40,7 @@ import { CiteEvidence } from "./CiteEvidence";
 import { entriesCount, isAvailable, kindLabel, withheldCount } from "./EvidencePanel";
 import type { SkillSeed } from "./fromMemories";
 import { checkNote, NoteField } from "./NoteField";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { lowerFirst, reviewLine, revisionLine, savedToast } from "./revision";
 import { CheckedListing } from "./SessionListing";
 
 /** How long after the last keystroke the text is checked. */
@@ -179,6 +179,7 @@ export function SkillEditor({
 }) {
   const { org } = useIdentity();
   const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
   // A seed starts a new skill only: an existing one opens on its latest revision.
   const from = name === null ? seed : undefined;
   const [start] = useState<Base | null>(() => (name !== null ? null : from ? seeded(from) : NEW));
@@ -369,12 +370,12 @@ export function SkillEditor({
       }
       // A server one release behind stores the revision and none of its evidence.
       const unrecorded = answer.written && evidence !== null && (answer.ignored_args ?? []).includes("evidence");
-      const saved = `Saved revision ${answer.revision} of ${answer.name} as a draft`;
       if (unrecorded) {
         // Two sentences to read: the toast stays as long as a failure's line of that length.
-        const line = `${saved}. This server did not record its evidence: it is one release behind.`;
+        const line = `Saved revision ${answer.revision} of ${answer.name} as a draft. This server did not record its evidence: it is one release behind.`;
         toast(line, "info", { durationMs: errorToastMs(line) });
-      } else toast(answer.written ? saved : "No change to save", "ok");
+      } else if (answer.written) savedToast(answer, namespace, navigate);
+      else toast("No change to save", "ok");
       // A conflict, or an answer at a revision the editor did not open, is a skill the page
       // has not read.
       onClose(answer.written || stale.current || answer.revision !== base.revision);

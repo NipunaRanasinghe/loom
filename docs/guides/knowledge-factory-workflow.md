@@ -961,7 +961,9 @@ On each surface:
   writes ([Review policy](knowledge-factory-cases.md#review-policy)).
 - **A service account can publish with `memory.promote`.** Loom requires `admin` for
   `memory.promote`, not a person, and not someone other than the author. The accept of
-  a plan and the acceptance of a proposal require both.
+  a plan requires both, and so does the acceptance of a proposal where the namespace's
+  `review_policy` is `independent`; where it is `off`, a person accepts their own
+  proposal from the dashboard, the CLI or an SDK.
 - **The plan names no report.** A plan's item can name the reports it resolves, which
   the accept then resolves ([reports](../architecture/corrections.md#reports)). The
   example's plan names none: the reviewer resolves the report with

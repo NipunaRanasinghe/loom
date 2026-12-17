@@ -83,6 +83,21 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
+# Whether the op call in flight came over the HTTP op transport (`POST /v1/{op}`: the
+# dashboard, the CLI, an SDK). Each transport binds it per call, and the MCP transport
+# binds False: an agent's tool connection is never a person's own call. False outside
+# both (a worker, a command, a handler called in process).
+http_op_call_var: ContextVar[bool] = ContextVar("loom_http_op_call", default=False)
+
+
+def bind_http_op_call(value: bool) -> None:
+    http_op_call_var.set(value)
+
+
+def http_op_call() -> bool:
+    return http_op_call_var.get()
+
+
 # The fan-out the current principal resolved (`server.auth.fanout`), kept for
 # the rest of its request: MCP resolves it to address an unaddressed search,
 # and the search handler reads it again. Binding a principal clears it.

@@ -3,11 +3,14 @@ import {
   type SkillDetail,
   type SkillForkedFrom,
   type SkillHistoryEntry,
+  type SkillSaveResponse,
   type SkillSource,
   type WhoAmI,
 } from "../../api";
+import { errorToastMs, toast } from "../../components/Toast";
 import { relativeTime, sentenceCase } from "../../lib/format";
 import { displaySubject } from "../../lib/grantSubject";
+import type { AppState } from "../../lib/state";
 
 /** Who saved a revision, as a name: the server records `kind:subject`. Here rather than
  *  from the tasks client's module, which the Skills page would load for this one line. */
@@ -154,10 +157,35 @@ export function noPublisherLine(code: string | undefined, namespace: string): st
   return code && Object.hasOwn(NO_PUBLISHER, code) ? NO_PUBLISHER[code](namespace) : "";
 }
 
-/** What becomes of a revision sent for review: who reads it, and who publishes it. */
+/** What becomes of a revision sent for review: who reads it, and who publishes it. Who
+ *  may publish it depends on the namespace's review rule, which the save's answer names. */
 export function reviewLine(whoami: WhoAmI | null, namespace: string): string {
   if (signInOff(whoami)) return STAYS_DRAFT;
   if (singleUser(whoami))
     return "You publish this draft yourself: this server has one user, so no other administrator reviews it.";
-  return `The revision becomes visible to the writers of ${namespace}. A signed-in administrator of ${namespace} other than you publishes this draft.`;
+  return `The revision becomes visible to the writers of ${namespace}. It is served once an administrator of ${namespace}, signed in as a person, publishes it.`;
+}
+
+/** The toast of a save that stored a draft, after `lead` ("Saved revision 2 of x as a
+ *  draft"): it is not served yet, and who may publish it, as the server answered it. */
+export function draftSavedLine(lead: string, answer: SkillSaveResponse, namespace: string): string {
+  if (answer.self_publish) return `${lead}, not served yet. You can publish it now.`;
+  const names = (answer.publishers ?? []).map(displaySubject);
+  if (names.length > 0) {
+    const either = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0];
+    return `${lead}, not served yet; ${either} can publish it.`;
+  }
+  const none = noPublisherLine(answer.no_publisher, namespace);
+  return `${lead}, not served yet.${none ? ` ${none}` : ""}`;
+}
+
+/** The toast of a save that stored a draft. When the caller may publish it themselves, its
+ *  action opens the draft on Changes, where Publish is. */
+export function savedToast(answer: SkillSaveResponse, namespace: string, navigate: AppState["navigate"]): void {
+  const line = draftSavedLine(`Saved revision ${answer.revision} of ${answer.name} as a draft`, answer, namespace);
+  const open = () => navigate("skills", { query: reviewQuery(namespace, answer.name, answer.revision) });
+  toast(line, "ok", {
+    durationMs: errorToastMs(line),
+    ...(answer.self_publish ? { action: { label: "Open draft", run: open } } : {}),
+  });
 }

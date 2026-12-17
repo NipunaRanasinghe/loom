@@ -19,7 +19,7 @@ import {
   type SkillState,
   type WhoAmI,
 } from "../../api";
-import { toast } from "../../components/Toast";
+import { errorToastMs, toast } from "../../components/Toast";
 import { Alert, Loading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -31,7 +31,7 @@ import { NOTE_ON_FORK } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { inline } from "../assistant/AnswerText";
 import { checkNote, NoteField } from "./NoteField";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { draftSavedLine, lowerFirst, reviewLine, revisionLine } from "./revision";
 
 /** The skill a fork copies. */
 export interface ForkOriginal {
@@ -227,7 +227,8 @@ export function ForkSkillDialog({
       } else if (!answer.written) {
         setOutcome({ kind: "nothing" });
       } else {
-        toast(`Forked ${name} into ${target} as a draft`, "ok");
+        const line = draftSavedLine(`Forked ${name} into ${target} as a draft`, answer, target);
+        toast(line, "ok", { durationMs: errorToastMs(line) });
         if (!fixed) navigate("skills", { query: { skill: `${target}/${name}`, revision: String(answer.revision) } });
         onClose(true, false);
       }

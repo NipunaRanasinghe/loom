@@ -13,7 +13,7 @@ from server.identity.app import reviewers
 from server.memory.app import proposals
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+from tests.unit.principals import NAMESPACE, ORG, acting_as, over_http, principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
@@ -221,3 +221,84 @@ async def test_the_reviewer_alone_decides_the_waiver(
     assert [await corrections.not_independent(row, you, None) for row in rows] == (
         ["", ""] if waived else ["actor", "filer"]
     )
+
+
+# Tokens of a person that act for someone else or were made from another token, and a
+# third-party client's sign-in: none is the person's own call.
+NOT_OWN_TOKENS: dict[str, dict[str, Any]] = {
+    "made by another principal": {"creator": "Bob"},
+    "made from another token": {"parents": ("jti-1",)},
+    "impersonated": {"impersonated_by": "root"},
+    "an agent's": {"agent_principal": "agent:helper"},
+    "an end user's": {"read_user_id": "u-1"},
+    "a personal agent's": {"reads_as_creator": True, "creator": "Alice"},
+    "a third-party client's sign-in": {"session_id": "fam-1", "first_party": False},
+}
+
+
+def test_an_own_call_is_a_persons_own_token_over_http() -> None:
+    """Fails when a call over MCP, a call outside both transports, a service account, a
+    token that acts for another or was made from one, or a third-party client's sign-in
+    counts as a person's own call; or when a person's token, or a sign-in of the
+    dashboard or the CLI, over HTTP does not."""
+    first_party = principal(
+        "admin", subject="Alice", service_account=False, session_id="fam", first_party=True
+    )
+    for auth in (ALICE, first_party):
+        with acting_as(auth):
+            assert not reviewers.own_call()
+            with over_http():
+                assert reviewers.own_call()
+            with over_http(False):
+                assert not reviewers.own_call()
+    with acting_as(ROBOT), over_http():
+        assert not reviewers.own_call()
+    for name, fields in NOT_OWN_TOKENS.items():
+        auth = principal("admin", subject="Alice", service_account=False, **fields)
+        with acting_as(auth), over_http():
+            assert not reviewers.own_call(), name
+
+
+async def test_the_reviewer_records_whether_the_call_is_its_own(
+    alias_reads: list[bool],
+) -> None:
+    """Fails when a reviewer read on a person's own call does not say so, or one over MCP
+    does."""
+    subjects = frozenset({"alice", "alice@example.com"})
+    with acting_as(ALICE), over_http():
+        own = await reviewers.reviewer_subjects(ORG, NAMESPACE, "human:Alice")
+    with acting_as(ALICE), over_http(False):
+        tool = await reviewers.reviewer_subjects(ORG, NAMESPACE, "human:Alice")
+    assert own == reviewers.Reviewer(subjects, own_call=True)
+    assert tool == reviewers.Reviewer(subjects)
+
+
+async def test_reviewing_ones_own_follows_the_review_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person's own call may decide what it wrote where the namespace's
+    review rule is on, may not where it is off, passes on a rule it could not read, or
+    when a call that is not its own reads the rule."""
+    from server.core.errors import OverloadedError
+    from server.memory.app import review_routes
+
+    rule: dict[str, Any] = {"on": False, "fails": False}
+    asked: list[tuple[str, str]] = []
+
+    async def rule_on(org: str, namespace: str) -> bool:
+        asked.append((org, namespace))
+        if rule["fails"]:
+            raise OverloadedError("the namespace's review rule could not be read")
+        return bool(rule["on"])
+
+    monkeypatch.setattr(review_routes, "rule_on", rule_on)
+    own = reviewers.Reviewer(frozenset({"alice"}), own_call=True)
+    assert await reviewers.reviews_own(own, ORG, NAMESPACE)
+    rule["on"] = True
+    assert not await reviewers.reviews_own(own, ORG, NAMESPACE)
+    assert asked == [(ORG, NAMESPACE)] * 2
+    assert not await reviewers.reviews_own(reviewers.Reviewer(frozenset({"alice"})), ORG, NAMESPACE)
+    assert len(asked) == 2
+    rule["fails"] = True
+    with pytest.raises(OverloadedError):
+        await reviewers.reviews_own(own, ORG, NAMESPACE)

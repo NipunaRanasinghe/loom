@@ -1099,7 +1099,14 @@ row:
 
 - **(a) An administrator.** A person with admin on the namespace accepts a proposal it is
   independent of (`reviewers.reviewer_subjects`) and is recorded in `verified_by`; an
-  administrator rejects and reopens any proposal.
+  administrator rejects and reopens any proposal. Where the namespace's `review_policy`
+  is `off`, the person also accepts a proposal they made on their own call
+  (`reviewers.reviews_own`): a token of their own, made from no other token and no
+  third-party client's sign-in, over the HTTP op transport, never MCP. That acceptance
+  attests nothing: `verified_by` stays empty and its audit row says
+  `self_accepted: true`. The rule is read only for such a call; a read that fails
+  refuses the call with 503. A skill publish follows the same rule
+  ([skill packages](skills.md#a-decision)).
 - **(b) The one user** of a server without sign-in, over the HTTP op transport from a
   loopback peer, decides as an administrator with independence waived
   ([the one user](#the-one-user)).
@@ -1915,7 +1922,8 @@ LAN address as no one:
   is taken and recorded as any call without a token is, naming no one.
 
 A skill publish, a proposal acceptance and a correction's acceptance need a reviewer
-independent of the authors. One person cannot be, so for the one user that test is
+independent of the authors: the first two only where the namespace's review rule asks
+for it ([who decides a proposal](#who-decides-a-proposal)). One person cannot be, so for the one user that test is
 waived (`Reviewer.independent_of`), with what serves only it: a skill revision's
 contributors, a proposal's proposer and the unknown proposer of a proposal written
 without a token, a correction's opener and the filers of the reports its plan rests on,

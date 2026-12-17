@@ -344,7 +344,8 @@ class MemoryProposalDecision(BaseModel):
     reason: str = ""
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
-    # (several pending rows match), `not_independent` (the reviewer proposed it),
+    # (several pending rows match), `not_independent` (the reviewer proposed it, and the
+    # namespace's review rule is on or the call is not the reviewer's own),
     # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
     # no decision writes), `checks_required` (the suite that covers the key is required
     # and its checks are not satisfied for this content), `not_writer` (outside an
@@ -354,6 +355,11 @@ class MemoryProposalDecision(BaseModel):
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
+    # True when the reviewer accepted a proposal they made, which the namespace's review
+    # rule `off` allows from the dashboard, the CLI or an SDK, never over an agent's tool
+    # connection. Such an acceptance records no verifier, and its audit row says
+    # `self_accepted`.
+    self_accepted: bool = False
     # The accepted row's citations, checked after the decision under the caller's
     # token. None for a rejection, a key left undecided and a row that cites nothing.
     # It reports; it holds no acceptance back.

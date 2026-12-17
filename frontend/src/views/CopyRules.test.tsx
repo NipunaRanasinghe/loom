@@ -552,7 +552,7 @@ const scheduleLines = async (name = "runbooks") =>
       .querySelectorAll("p"),
   ].map((p) => (p.textContent ?? "").replace(/ \([^)]*UTC\)/, ""));
 
-const HINT = "Runs propose; someone other than you accepts";
+const HINT = "Runs propose; an administrator accepts";
 
 describe("CopyRules: schedule", () => {
   beforeEach(() => {

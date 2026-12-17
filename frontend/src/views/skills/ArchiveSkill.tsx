@@ -85,7 +85,8 @@ export function ArchiveSkillDialog({
         {/* A folder the command wrote is not Loom's to remove. */}
         <p className="m-0">Pulled copies stay where they are.</p>
         <p className="m-0">
-          Publishing it again needs a human administrator other than the contributors of its latest revision.
+          Publishing it again needs a human administrator: one other than the contributors of its latest revision where
+          the namespace requires independent review.
         </p>
         <ReachPanel namespace={namespace} />
         <NoteField id="skill-archive-note" value={note} onChange={setNote} helper={NOTE_ON_ARCHIVE} busy={busy} />
