@@ -455,7 +455,7 @@ async def test_postgres_writers_move_no_clickhouse_watermark(
     monkeypatch.setattr(pg_groups, "write_collections", record)
     monkeypatch.setattr(pg_groups, "member_groups", lambda org, m: _value(["g1"]))
     monkeypatch.setattr(pg_groups, "remove_member", record)
-    monkeypatch.setattr(steps_principals, "_mutate_frozen", frozen)
+    monkeypatch.setattr(steps_principals, "_mutate", frozen)
     monkeypatch.setattr(steps_pg, "mark_pg_step", nothing)
     monkeypatch.setattr(saga_steps, "group_change", claim)
     monkeypatch.setattr(audit, "emit", nothing)
@@ -551,12 +551,14 @@ async def test_a_user_erasure_clears_the_frozen_clickhouse_rows_under_postgres_a
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Under Postgres the ClickHouse group and tree steps mutate only the rows the heads'
-    copies left frozen, under no claim; under ClickHouse-only they rewrite the live rows."""
+    copies left frozen, under no claim; under ClickHouse-only they read the live groups and
+    rewrite the live tree under its claim."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations, steps_principals
 
     sent: list[tuple[str, str, str]] = []
     claims: list[Any] = []
+    live: list[str] = []
 
     async def count_then_mutate(table: str, **kw: Any) -> int:
         assert kw["params"] == {"org": ORG, "p": "user:bob"} and kw["final"] is False
@@ -564,11 +566,12 @@ async def test_a_user_erasure_clears_the_frozen_clickhouse_rows_under_postgres_a
         sent.append((table, kw["mutation"], kw["mutation_where"]))
         return 1
 
-    async def none(*args: Any, **kw: Any) -> Any:
-        return []
+    def live_step(name: str, value: Any) -> Any:
+        async def step(*args: Any, **kw: Any) -> Any:
+            live.append(name)
+            return value
 
-    async def zero(*args: Any, **kw: Any) -> int:
-        return 0
+        return step
 
     @asynccontextmanager
     async def claim(*args: Any) -> AsyncIterator[None]:
@@ -577,16 +580,24 @@ async def test_a_user_erasure_clears_the_frozen_clickhouse_rows_under_postgres_a
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(mutations, "count_then_mutate", count_then_mutate)
-    monkeypatch.setattr(steps_principals, "groups_of_user", none)
-    monkeypatch.setattr(steps_principals, "collections_created_by", none)
-    monkeypatch.setattr(steps_principals, "forget_collection_owner_by_user", zero)
+    for name, value in (
+        ("groups_of_user", []),
+        ("collections_created_by", []),
+        ("forget_collection_owner_by_user", 0),
+    ):
+        monkeypatch.setattr(steps_principals, name, live_step(name, value))
     monkeypatch.setattr(saga_steps, "collections_change", claim)
     assert await saga_steps._step_remove_from_groups_by_user(ORG, "bob") == 0
     assert await saga_steps._step_forget_collection_owner_by_user(ORG, "bob") == 0
     if not postgres:
         assert sent == [] and claims == [(ORG,)]
+        assert live == [
+            "groups_of_user",
+            "collections_created_by",
+            "forget_collection_owner_by_user",
+        ]
         return
-    assert claims == []
+    assert claims == [] and live == []
     assert sent == [
         (
             "loom.principal_groups",

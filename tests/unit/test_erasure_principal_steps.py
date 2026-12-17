@@ -140,7 +140,7 @@ def test_under_postgres_each_access_step_changes_only_its_own_store(
         (saga_steps.pg_steps, "forget_pg_collection_owner_by_user"),
     ):
         _records(monkeypatch, module, name, calls)
-    monkeypatch.setattr(saga_steps.pg_steps, "pg_groups_of_user", _listing(["eng"]))
+    monkeypatch.setattr(saga_steps.pg_groups, "member_groups", _listing(["eng"]))
     monkeypatch.setattr(saga_steps.pg_steps, "pg_collections_created_by", _listing(["col-head"]))
 
     def run(step: Any) -> tuple[list[str], list[str]]:

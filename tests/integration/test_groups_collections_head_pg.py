@@ -154,7 +154,7 @@ async def test_a_user_erasure_takes_the_user_out_of_groups_and_off_the_tree(dsn:
         await steps_pg.pg_written_after(ORG, "user_id", "bob", datetime.now(UTC) + hour, steps) == 0
     )
     generation = await _generation(dsn, grant_cache.GROUPS)
-    assert await steps_pg.pg_groups_of_user(ORG, "bob") == ["finance"]
+    assert await pg_groups.member_groups(ORG, "user:bob") == ["finance"]
     assert await pg_groups.remove_member(ORG, "finance", "user:bob") == 1
     assert await pg_groups.remove_member(ORG, "finance", "user:bob") == 0
     after = await pg_groups.group(ORG, "finance")

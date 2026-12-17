@@ -413,9 +413,10 @@ async def _step_remove_from_pg_groups_by_user(org: str, user_id: str) -> int:
     """`groups.remove_member` in the Postgres head: each group under its SCIM claim, each
     removal in its own transaction moving the groups generation, then the step's mark."""
     removed = 0
-    for group_id in await pg_steps.pg_groups_of_user(org, user_id):
+    member = "user:" + user_id
+    for group_id in await pg_groups.member_groups(org, member):
         async with group_change(org, group_id):
-            removed += await pg_groups.remove_member(org, group_id, "user:" + user_id)
+            removed += await pg_groups.remove_member(org, group_id, member)
     await pg_steps.mark_pg_step(org)
     return removed
 

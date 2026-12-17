@@ -146,7 +146,7 @@ async def forget_collection_owner_by_user(
 async def remove_from_frozen_groups(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Under Postgres, take the user out of the ClickHouse groups the head's copy left
     frozen; how many rows."""
-    return await _mutate_frozen(
+    return await _mutate(
         "loom.principal_groups",
         "UPDATE members = arrayFilter(m -> m != {p:String}, members)",
         "has(members, {p:String})",
@@ -159,27 +159,8 @@ async def remove_from_frozen_groups(org: str, user_id: str, *, ch: _CHClient | N
 async def forget_frozen_owner(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Under Postgres, blank the user as a creator in the ClickHouse tree the head's copy
     left frozen; how many rows."""
-    return await _mutate_frozen(
+    return await _mutate(
         "loom.collections", "UPDATE owner = ''", "owner = {p:String}", org, user_id, ch
-    )
-
-
-async def _mutate_frozen(
-    table: str, mutation: str, match: str, org: str, user_id: str, ch: _CHClient | None
-) -> int:
-    """`mutation` on the rows of `table` in `org` that `match`, with the user bound as `p`,
-    after their count; how many. No writer but a head's copy touches these rows."""
-    from server.erasure.store.mutations import count_then_mutate
-
-    where = "org = {org:String} AND " + match
-    return await count_then_mutate(
-        table,
-        count_where=where,
-        mutation=mutation,
-        mutation_where=where,
-        params={"org": org, "p": "user:" + user_id},
-        final=False,
-        ch=ch,
     )
 
 
@@ -190,15 +171,24 @@ async def delete_grant_rows_of_user(org: str, user_id: str, *, ch: _CHClient | N
     user's id. Under Postgres, the rows the head's copy left frozen that name
     the user as subject or issuer: a copy run again after a Postgres restore
     leaves out the grants the user gave."""
+    match = "subject = {p:String}"
+    if pg.enabled():
+        match = "(subject = {p:String} OR granted_by = {p:String})"
+    return await _mutate("loom.namespace_grants", "DELETE", match, org, user_id, ch)
+
+
+async def _mutate(
+    table: str, mutation: str, match: str, org: str, user_id: str, ch: _CHClient | None
+) -> int:
+    """`mutation` on the rows of `table` in `org` that `match`, with the user bound as `p`,
+    after their count; how many."""
     from server.erasure.store.mutations import count_then_mutate
 
-    where = "org = {org:String} AND subject = {p:String}"
-    if pg.enabled():
-        where = "org = {org:String} AND (subject = {p:String} OR granted_by = {p:String})"
+    where = "org = {org:String} AND " + match
     return await count_then_mutate(
-        "loom.namespace_grants",
+        table,
         count_where=where,
-        mutation="DELETE",
+        mutation=mutation,
         mutation_where=where,
         params={"org": org, "p": "user:" + user_id},
         final=False,

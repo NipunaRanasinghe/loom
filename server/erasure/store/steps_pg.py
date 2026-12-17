@@ -1342,11 +1342,6 @@ async def _rewrite_registry(org: str, where: str, sets: str, arg: str) -> int:
     return len(rewritten)
 
 
-async def pg_groups_of_user(org: str, user_id: str) -> list[str]:
-    """The live groups of the head that list the user."""
-    return await pg_groups.member_groups(org, "user:" + user_id)
-
-
 async def mark_pg_step(org: str) -> None:
     """The step's mark alone, for a step whose writes each commit in a transaction of their
     own: after the last, so a copy restored from between two of them lacks it."""
