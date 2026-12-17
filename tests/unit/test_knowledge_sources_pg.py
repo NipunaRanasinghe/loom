@@ -367,9 +367,9 @@ def test_the_clickhouse_steps_reach_only_the_frozen_rows_under_postgres(
 def test_the_clickhouse_retire_step_deletes_the_controls_and_rules_under_postgres(
     monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG
 ) -> None:
-    """A ClickHouse restore's replay runs `knowledge_sources.retire` alone, so its Postgres
-    leg deletes every table the census lists under it but the registry, which it retires
-    with an insert."""
+    """Under the Postgres authority a ClickHouse restore's replay runs
+    `knowledge_sources.retire` alone, so the step deletes in ClickHouse every table the
+    census lists under it but the registry, which it retires with an insert."""
     ch = RecordingCH(strict=False)
     monkeypatch.setattr(ch_client, "get_client", lambda: ch)
 
