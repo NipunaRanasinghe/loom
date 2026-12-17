@@ -1340,11 +1340,44 @@ _INSERT_KNOWLEDGE_DATASETS = _scope_insert(
 )
 
 
+# The key text a Postgres btree entry holds uncompressed: an entry holds at most 2,704
+# bytes on an 8 kB page, its header and the columns' length words included.
+_INDEX_TEXT_BYTES = 2_600
+
+
+def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
+    """The addresses of the document or catalog rows whose text in one of their table's
+    indexes, the scope with the address and dataset or the org with the user, is more than an
+    entry holds uncompressed. A row Postgres refuses as too long for an index is one of them;
+    one of them may fit, as Postgres compresses an entry before it judges its size."""
+    org, namespace = (len(s.encode()) for s in scope)
+
+    def size(r: Mapping[str, Any]) -> int:
+        key = len(r["source_uri"].encode()) + len(r.get("dataset_id", "").encode())
+        return max(org + namespace + key, org + len(r["user_id"].encode()))
+
+    return [r["source_uri"] for r in rows if size(r) > _INDEX_TEXT_BYTES]
+
+
 async def _insert(
     conn: Any, sql: str, scope: Scope, rows: list[dict[str, Any]], columns: tuple[str, ...]
 ) -> int:
-    """Insert a page of the scope's rows; the sum of their `digest`s."""
-    await conn.execute(sql, *scope, *[[r[c] for r in rows] for c in columns])
+    """Insert a page of the scope's document heads or catalog rows; the sum of their
+    `digest`s. A key longer than a Postgres index entry holds refuses the pass, naming the
+    scope and the addresses that can be it: the Postgres authority cannot write that row
+    either, and every pass would fail on it."""
+    import asyncpg
+
+    try:
+        await conn.execute(sql, *scope, *[[r[c] for r in rows] for c in columns])
+    except asyncpg.exceptions.ProgramLimitExceededError as e:
+        over = overlong(scope, rows)
+        named = ", ".join(f"{u[:100]!r} ({len(u.encode()):,} bytes)" for u in over[:5])
+        which = f"; its address is one of {len(over)} here: {named}" if over else ""
+        raise Refused(
+            f"scope {scope[0]}/{scope[1]}: {e}; a document's key is longer than a Postgres "
+            f"index entry holds{which}; shorten or delete it under the ClickHouse authority"
+        ) from None
     return sum(digest(r) for r in rows)
 
 

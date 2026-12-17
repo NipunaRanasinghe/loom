@@ -438,7 +438,12 @@ drop its memory unseen, and erasing or moving it clears the refusal. Within a sc
 document whose key columns (`source_uri`, `user_id`) hold text Postgres cannot store, or
 whose revision does not fit an `integer`, has no head under the Postgres authority either:
 the copy skips it and counts it. The same holds for a catalog row `pg_datasets.storable`
-refuses. Other text Postgres cannot store is kept in base64, as a commit keeps it.
+refuses. Other text Postgres cannot store is kept in base64, as a commit keeps it. A
+document or catalog row whose key is longer than a Postgres index entry holds refuses the
+pass, naming its scope and the addresses that can be it, as the Postgres authority cannot
+write it either. It is not skipped: Postgres compresses an entry before it judges its size,
+so no test of the text says which rows fit, and reads under the Postgres authority look in
+Postgres for every catalog row `pg_datasets.storable` passes.
 
 ### Refusals: an org unit, only added
 

@@ -743,7 +743,9 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
                 break
             settled = after if report.deferred == 0 and before == after else None
         else:
-            pytest.fail("no two passes in a row met unchanged part sets")
+            pytest.fail(
+                f"no two passes in a row met unchanged part sets with nothing deferred: {report}"
+            )
         assert read == [], report
         # A write changes its partition's part set: that partition is read again.
         await handle_memory_set(_set(org, NAMESPACES[0], "later", "a later fact"))
@@ -1587,6 +1589,38 @@ async def test_a_scope_postgres_cannot_store_refuses_the_pass_before_any_copy(
                 params={"org": org},
             )
     assert (await mover.status(stores, 1, deployment)).unstorable == []
+
+
+@pytest.mark.asyncio
+async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name(
+    stores: Any, clickhouse_databases: tuple[str, str]
+) -> None:
+    """Fails when a document whose address is longer than a Postgres index entry holds stops
+    the pass with Postgres's error alone, which names no scope and no address, or when the
+    scope keeps a row of its failed copy."""
+    org = unique_org("mover-long-uri")
+    ns = NAMESPACES[0]
+    # Random letters, which Postgres's compression of an index entry does not shorten.
+    uri = "doc://" + "".join(random.choices(string.ascii_letters + string.digits, k=4_000))
+    await handle_knowledge_add(
+        KnowledgeAddInput(org=org, namespace=ns, source_uri=uri, content="a long address")
+    )
+    db = clickhouse_databases[0]
+    try:
+        with pytest.raises(mover.Refused, match=f"scope {org}/{ns}: index row size") as refused:
+            await _pass(stores)
+        assert f"{uri[:100]!r} (4,006 bytes)" in str(refused.value)
+        assert not await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1", org
+        )
+    finally:
+        # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
+        for table in mover.FINGERPRINTED:
+            await stores.execute(
+                f"ALTER TABLE {db}.{table} DELETE WHERE org = {{org:String}} "
+                "SETTINGS mutations_sync = 2",
+                params={"org": org},
+            )
 
 
 def _cli(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:

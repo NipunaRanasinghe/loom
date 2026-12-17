@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import asyncpg
 import pytest
 
 from server.cli import authority_mover as mover
@@ -195,6 +196,34 @@ def test_a_document_whose_key_postgres_cannot_store_is_skipped(
     skips a document whose text the head keeps in base64."""
     row = mover.document_row(_from_clickhouse(_document()) | over)
     assert mover.storable_document(row) is stored
+
+
+@pytest.mark.asyncio
+async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can_be_it() -> None:
+    """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
+    the operator without the scope and the address, or names a row whose index text fits
+    an entry uncompressed. With the scope's text, each named row's text is one byte over
+    the bound and the other row's is at it."""
+
+    class _Conn:
+        async def execute(self, *_: Any) -> None:
+            raise asyncpg.exceptions.ProgramLimitExceededError(
+                'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
+            )
+
+    rows = [
+        {"source_uri": "fits" + "u" * 2_592, "user_id": "x" * 2_599},
+        {"source_uri": "address" + "u" * 2_592, "user_id": "x"},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_592, "user_id": "x"},
+        {"source_uri": "user", "user_id": "x" * 2_600},
+    ]
+    with pytest.raises(mover.Refused) as refused:
+        await mover._insert(_Conn(), "INSERT", ("o", "n"), rows, ("source_uri",))
+    text = str(refused.value)
+    assert text.startswith("scope o/n: index row size 2720"), text
+    assert mover.overlong(("o", "n"), rows) == ["address" + "u" * 2_592, "dataset", "user"]
+    assert "one of 3 here: " in text and "'fits" not in text
+    assert f"{rows[1]['source_uri'][:100]!r} (2,599 bytes)" in text
 
 
 def _deleted(**over: Any) -> dict[str, Any]:
