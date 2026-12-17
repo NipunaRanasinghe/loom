@@ -31,8 +31,9 @@ Relay its `loom:` lines, and the block in a fenced code block, then:
   setup with `--write`. Never add `--write` or edit the file unasked.
 - **Written or removed:** committing is their call, never yours. It
   applies next session.
-- **A CLAUDE.md emptied, or given `@AGENTS.md`:** it kept AGENTS.md unread.
-  Setup deletes no file: an empty one is theirs to delete.
+- **Block moved out of a CLAUDE.md, or `@AGENTS.md` added:** it kept
+  AGENTS.md unread.
+- **A file left empty:** setup deletes no file; it is theirs to delete.
 - **No block:** memory mode, an unindexed checkout (rerun once indexed),
   or an invalid `server_url` (`/clickhouse-loom:loom-status`).
 - **`prompt_pack` named:** search pointers say when to search; setup

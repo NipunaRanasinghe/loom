@@ -27,9 +27,9 @@
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely
 // acts on alone.
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { planeEnabled, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed, indexStanding, ownIndexed } from "./repo-scope.mjs";
@@ -352,6 +352,28 @@ function blockOnlyClaude(root, client, view = DISK) {
   return agentsFiles(root, view).some((f) => linksResolved(f) === real) ? "" : claude;
 }
 
+/** What `read()` returns, undefined where it throws. */
+function tried(read) {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The file a change to `file` lands in where a part of it below `root` is a
+ *  symbolic link, "" where none is or where that file is `file` itself. A
+ *  link that names a missing file, and a missing file under a linked folder,
+ *  land where the link points. */
+function landsIn(root, file) {
+  if (!throughLink(root, file)) return "";
+  const target =
+    tried(() => realpathSync(file)) ??
+    tried(() => resolve(dirname(file), readlinkSync(file))) ??
+    tried(() => join(realpathSync(dirname(file)), basename(file)));
+  return target && target !== file ? target : "";
+}
+
 /** Whether a part of `file` below `root` is a symbolic link. */
 function throughLink(root, file) {
   for (let at = file; at !== root && at !== dirname(at); at = dirname(at)) {
@@ -458,13 +480,14 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  nothing else in it; `aboveGenerated` where a block written to the file
  *  goes above the block `loom instructions sync` generated (`withBlock`), not
  *  after its last line; `target` where a step that changes the file reaches
- *  it through a symbolic link, the file the change lands in. Where a CLAUDE.md held only the block beside the
- *  repository's AGENTS.md, the block goes in that AGENTS.md and comes out of
+ *  it through a symbolic link, the file the change lands in (`landsIn`).
+ *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md, the block goes in that AGENTS.md and comes out of
  *  that CLAUDE.md (`cleared`), so Claude Code reads the repository's
  *  instructions again. Where a file of the person's own keeps the AGENTS.md
  *  that holds the block unread (`missingImport`), the root's CLAUDE.md ends
  *  with the line that imports it, in a new file or after the comments the
- *  file held: `imports` is {importer, line, because, spelled}. A removal
+ *  file held: `imports` is {importer, line, because, spelled}, with `target`
+ *  as for the block's file. A removal
  *  leaves that line: a person may have written it. No file is deleted: one
  *  left empty stays, for the person to delete.
  *  Throws when the block's file holds a marker outside a whole block (a start
@@ -486,7 +509,8 @@ function stageInstructions(root, client, remove, view) {
   if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
   // Written through a symbolic link, the change lands in the file the link names.
-  const linked = throughLink(root, file) ? { target: linksResolved(file) } : {};
+  const target = landsIn(root, file);
+  const linked = target ? { target } : {};
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
@@ -514,7 +538,8 @@ function stageInstructions(root, client, remove, view) {
   const kept = view.read(importer).trimEnd();
   const line = importLine(importer, file);
   view.stage(importer, `${kept}${kept && "\n"}${line}\n`);
-  return { ...done, imports: { importer, line, ...cause } };
+  const through = landsIn(root, importer);
+  return { ...done, imports: { importer, line, ...cause, ...(through ? { target: through } : {}) } };
 }
 
 /** Setup's run: the steps it takes (`stageInstructions`), each staged before

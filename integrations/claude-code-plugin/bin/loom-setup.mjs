@@ -80,10 +80,11 @@ function linesFor(done, write) {
   lines.push(said[action]);
   if (imports) {
     const why = `Claude Code does not read ${file} by itself while ${unreadCause(imports)}`;
+    const importer = imports.target ? `${imports.importer} (a link to ${imports.target})` : imports.importer;
     lines.push(
       write
-        ? `${imports.importer} now holds the line \`${imports.line}\`: ${why}`
-        : `add the line \`${imports.line}\` to ${imports.importer}: ${why}`,
+        ? `${importer} now holds the line \`${imports.line}\`: ${why}`
+        : `add the line \`${imports.line}\` to ${importer}: ${why}`,
     );
   }
   return lines;

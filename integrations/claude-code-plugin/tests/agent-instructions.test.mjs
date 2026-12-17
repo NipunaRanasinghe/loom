@@ -869,6 +869,42 @@ test("a removal through a CLAUDE.md that is a link changes the file the link nam
   assert.ok(fs.lstatSync(claude).isSymbolicLink(), "the link stays a link");
 });
 
+test("a write or an import line through a link names the file it lands in, also where the link names a missing file", (t) => {
+  const opts = { client: "claude-code" };
+  // An AGENTS.md that links to a file outside the checkout gets the block there.
+  const root = plant({});
+  const outside = path.join(scratch(), "AGENTS.md");
+  fs.writeFileSync(outside, RULES);
+  const agents = path.join(root, "AGENTS.md");
+  if (!linkFile(outside, agents)) return t.skip("the system refuses a file symlink");
+  assert.deepEqual(applyInstructions(root, opts), [{ file: agents, action: "written", target: outside }]);
+  assert.equal(fs.readFileSync(outside, "utf8"), RULES, "printed");
+  assert.deepEqual(apply(root, opts), { file: agents, action: "written", target: outside });
+  assert.equal(fs.readFileSync(outside, "utf8"), `${RULES}\n${BLOCK}\n`);
+  // A CLAUDE.md that links to a missing file: the write creates the file the link names.
+  const dangling = plant({});
+  const missing = path.join(scratch(), "CLAUDE.md");
+  const claude = path.join(dangling, "CLAUDE.md");
+  fs.symlinkSync(missing, claude);
+  assert.deepEqual(apply(dangling, opts), { file: claude, action: "written", target: missing });
+  assert.equal(fs.readFileSync(missing, "utf8"), `${BLOCK}\n`);
+  // The root's CLAUDE.md, a link to an empty file, takes the import line a CLAUDE.local.md calls for.
+  const importing = plant({ "AGENTS.md": RULES, "CLAUDE.local.md": "Mine.\n" });
+  const empty = path.join(scratch(), "CLAUDE.md");
+  fs.writeFileSync(empty, "");
+  fs.symlinkSync(empty, path.join(importing, "CLAUDE.md"));
+  const [importer, local] = ["CLAUDE.md", "CLAUDE.local.md"].map((f) => path.join(importing, f));
+  assert.equal(
+    setup(importing, [], { LOOM_MODE: "code" }, scratch(), { print: true }).stdout,
+    `loom: add the Loom block below to ${path.join(importing, "AGENTS.md")}\n` +
+      `loom: add the line \`@AGENTS.md\` to ${importer} (a link to ${empty}): Claude Code does not read ` +
+      `${path.join(importing, "AGENTS.md")} by itself while ${local} holds text\n${UNWRITTEN}\n${BLOCK}\n`,
+  );
+  const { imports } = apply(importing, opts);
+  assert.deepEqual([imports.importer, imports.line, imports.target], [importer, "@AGENTS.md", empty]);
+  assert.equal(fs.readFileSync(empty, "utf8"), "@AGENTS.md\n");
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
