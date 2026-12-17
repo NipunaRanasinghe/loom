@@ -1809,10 +1809,12 @@ def test_the_build_check_names_the_copy_gate_migration() -> None:
     assert all(line.startswith("--") for line in gate.read_text().splitlines())
     [marker] = MIGRATIONS_DIR.glob("*_authority_copy.sql")
     assert int(marker.name.split("_")[0]) < mover.COPY_MIGRATION
-    for page in ("authority-migration.md", "rolling-upgrades.md"):
-        text = " ".join((DOCS_DIR / "architecture" / page).read_text().split())
-        assert f"below {mover.COPY_MIGRATION}" in text, page
-    assert f"`{gate.name}`" in (DOCS_DIR / "architecture" / "rolling-upgrades.md").read_text()
+    design = (DOCS_DIR / "architecture" / "authority-migration.md").read_text()
+    assert f"below {mover.COPY_MIGRATION}" in " ".join(design.split())
+    page = (DOCS_DIR / "architecture" / "rolling-upgrades.md").read_text()
+    rule = page[page.index("\n140. **") : page.index("\n141. **")]
+    assert f"below {mover.COPY_MIGRATION}" in " ".join(rule.split())
+    assert f"`{gate.name}`" in rule
 
 
 @pytest.mark.asyncio
