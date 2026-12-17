@@ -22,15 +22,22 @@ under server/, scripts/, bench/ and dev/ and holds:
    each call of its local function) is the first argument of
    `to_its_end_within_claims(...)`, and that call is the operand of an `await`, so it is
    awaited where it stands, inside the lock's block;
-4. no source but the registry writes the bots' table: none calls `insert` with the
-   registry's `TABLE` or the table's name, and no statement text inserts into it. A read
-   names the table in a SELECT and an erasure in a DELETE, neither of which is a write
-   here; the schema files are SQL, outside the scanned sources;
+4. no source but the registry writes the bots' table: none calls `insert` or asyncpg's bulk
+   copy (`copy_records_to_table`, `copy_to_table`) with the registry's `TABLE` or the
+   table's name, and no statement text inserts into it or updates it. A read names the
+   table in a SELECT and an erasure in a DELETE, neither of which is a write here; the
+   schema files are SQL, outside the scanned sources. Under Postgres the registry's store
+   (`server.auth.pg_machines`) writes the table for it, so outside the store a source names
+   only the store's reads (`STORE_READS`), but for the store's `save` in the registry's
+   `save` and its `copy_rows` in the registry's boot step (`copy_step`). A name of the
+   store is an attribute of a name bound to the store module or of an attribute chain that
+   ends in `.pg_machines`, or a name imported from the store; a star import of the store
+   names `*`, which is not a read;
 5. the census is not vacuous: it finds the saves of a release, a create or replace and a
    disable, and a made-up source fails for each way a save can miss rules 1 to 4.
 
-Not followed: a module or a `save` rebound by assignment, `getattr`, and the argument of
-the lock (which bot it names)."""
+Not followed: a module rebound by assignment or handed on as an argument, a `save` rebound
+by assignment, `getattr`, and the argument of the lock (which bot it names)."""
 
 from __future__ import annotations
 
@@ -46,9 +53,22 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SCANNED = ("server", "scripts", "bench", "dev")
 REGISTRY = "server.auth.machines"
 REGISTRY_PATH = "server/auth/machines.py"
+STORE = "server.auth.pg_machines"
+STORE_PATH = "server/auth/pg_machines.py"
 MODULE = REGISTRY.rpartition(".")[2]
+STORE_MODULE = STORE.rpartition(".")[2]
+STORE_READS = frozenset(
+    {"get", "active", "naming", "listed", "of_issuer", "agent_trusts", "export_rows", "STEP"}
+)
 TABLE = "loom.machine_identities"
-_INSERT_INTO = re.compile(r"\binsert\s+into\s+(loom\.)?machine_identities\b", re.IGNORECASE)
+# An insert, or an update: Postgres's in place, ClickHouse's in an ALTER TABLE.
+_WRITES_TABLE = re.compile(
+    r"\b(insert\s+into(\s+table)?|update)\s+(loom\.)?machine_identities\b"
+    r"|\balter\s+table\s+(loom\.)?machine_identities\s+update\b",
+    re.IGNORECASE,
+)
+# The calls that write the rows they are given to a table: an insert, asyncpg's bulk copies.
+CALL_WRITES = frozenset({"insert", "copy_records_to_table", "copy_to_table"})
 LOCK = "bot_change"
 TO_ITS_END = "to_its_end_within_claims"
 
@@ -96,29 +116,38 @@ class Bound:
     stars: list[int]
 
 
-def _bound(path: str, tree: ast.Module) -> Bound:
-    bound = Bound({REGISTRY}, {"save"} if path == REGISTRY_PATH else set(), set(), [])
+def _module_names(tree: ast.Module, dotted: str) -> set[str]:
+    """The names a source binds to the module `dotted`: its dotted name, an `import ... as`
+    of it, and its short name imported from any module (one that imports it hands it on)."""
+    short = dotted.rpartition(".")[2]
+    names = {dotted}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            bound.modules |= {a.asname for a in node.names if a.name == REGISTRY and a.asname}
+            names |= {a.asname for a in node.names if a.name == dotted and a.asname}
         elif isinstance(node, ast.ImportFrom):
-            own = _imported_from(path, node) == REGISTRY
+            names |= {a.asname or a.name for a in node.names if a.name == short}
+    return names
+
+
+def _names_module(node: ast.expr, short: str, names: set[str]) -> bool:
+    """Whether `node` names a module: one of the `names` bound to it, or an attribute chain
+    that ends in its short name."""
+    if isinstance(node, ast.Attribute) and node.attr == short:
+        return True
+    return _dotted(node) in names
+
+
+def _bound(path: str, tree: ast.Module) -> Bound:
+    saves = {"save"} if path == REGISTRY_PATH else set()
+    bound = Bound(_module_names(tree, REGISTRY), saves, set(), [])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and _imported_from(path, node) == REGISTRY:
             for a in node.names:
-                if a.name == MODULE:  # from any module: one that imports it hands it on
-                    bound.modules.add(a.asname or a.name)
-                elif own and a.name == "*":
+                if a.name == "*":
                     bound.stars.append(node.lineno)
-                elif own and a.name in ("save", "TABLE"):
+                elif a.name in ("save", "TABLE"):
                     (bound.saves if a.name == "save" else bound.tables).add(a.asname or a.name)
     return bound
-
-
-def _is_registry(node: ast.expr, bound: Bound) -> bool:
-    """Whether `node` names the registry module: a name bound to it, or an attribute chain
-    that ends in `.machines`."""
-    if isinstance(node, ast.Attribute) and node.attr == MODULE:
-        return True
-    return _dotted(node) in bound.modules
 
 
 def _callee(node: ast.AST) -> str | None:
@@ -242,7 +271,7 @@ def census(sources: Mapping[str, str]) -> tuple[list[Save], list[str]]:
         parents: Parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute):
-                is_save = node.attr == "save" and _is_registry(node.value, bound)
+                is_save = node.attr == "save" and _names_module(node.value, MODULE, bound.modules)
             else:
                 is_save = (
                     isinstance(node, ast.Name)
@@ -274,23 +303,24 @@ def _is_table(node: ast.expr | None, bound: Bound) -> bool:
     if isinstance(node, ast.Constant):
         return node.value in (TABLE, TABLE.partition(".")[2])
     if isinstance(node, ast.Attribute):
-        return node.attr == "TABLE" and _is_registry(node.value, bound)
+        return node.attr == "TABLE" and _names_module(node.value, MODULE, bound.modules)
     return isinstance(node, ast.Name) and node.id in bound.tables
 
 
 def writers(sources: Mapping[str, str]) -> list[str]:
-    """Each write of the bots' table outside the registry, as `path:line`: a call of
-    `insert` whose table (the first argument, or `table=`) is that table, and a statement
-    text that inserts into it, an f-string that formats the registry's `TABLE` included."""
+    """Each write of the bots' table outside the registry and its store, as `path:line`: a
+    call of `CALL_WRITES` whose table (the first argument, `table=` or `table_name=`) is
+    that table, and a statement text that inserts into it or updates it, an f-string that
+    formats the registry's `TABLE` included."""
     found: list[str] = []
     for path, text in sorted(sources.items()):
-        if path == REGISTRY_PATH:
+        if path in (REGISTRY_PATH, STORE_PATH):
             continue
         tree = ast.parse(text, filename=path)
         bound = _bound(path, tree)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _callee(node) == "insert":
-                named = [k.value for k in node.keywords if k.arg == "table"]
+            if isinstance(node, ast.Call) and _callee(node) in CALL_WRITES:
+                named = [k.value for k in node.keywords if k.arg in ("table", "table_name")]
                 hit = _is_table(next(iter([*node.args, *named]), None), bound)
             elif isinstance(node, ast.JoinedStr):
                 parts = [
@@ -298,24 +328,58 @@ def writers(sources: Mapping[str, str]) -> list[str]:
                     for v in node.values
                     if isinstance(v, ast.Constant) or _is_table(getattr(v, "value", None), bound)
                 ]
-                hit = bool(_INSERT_INTO.search("".join(parts)))
+                hit = bool(_WRITES_TABLE.search("".join(parts)))
             else:
                 hit = isinstance(node, ast.Constant) and bool(
-                    isinstance(node.value, str) and _INSERT_INTO.search(node.value)
+                    isinstance(node.value, str) and _WRITES_TABLE.search(node.value)
                 )
             if hit:
                 found.append(f"{path}:{node.lineno}")
     return sorted(set(found))  # an f-string and its literal part are one write
 
 
+@dataclass(frozen=True)
+class StoreUse:
+    """One name of the Postgres store other than its reads: where it is used, the
+    outermost function around it and the name."""
+
+    path: str
+    line: int
+    function: str
+    name: str
+
+
+def store_uses(sources: Mapping[str, str]) -> list[StoreUse]:
+    """Each name of the Postgres store used in `sources` that is not one of `STORE_READS`."""
+    found: list[StoreUse] = []
+    for path, text in sorted(sources.items()):
+        tree = ast.parse(text, filename=path)
+        parents: Parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        modules = _module_names(tree, STORE)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                names = [node.attr] if _names_module(node.value, STORE_MODULE, modules) else []
+            elif isinstance(node, ast.ImportFrom) and _imported_from(path, node) == STORE:
+                names = [a.name for a in node.names]
+            else:
+                continue
+            found += [
+                StoreUse(path, node.lineno, _outermost(node, parents), name)
+                for name in names
+                if name not in STORE_READS
+            ]
+    return sorted(found, key=lambda use: (use.path, use.line, use.name))
+
+
 def _repository() -> dict[str, str]:
-    """Every source under the scanned folders that names the registry module or the bots'
-    table."""
+    """Every source under the scanned folders that names the registry module, its store or
+    the bots' table."""
     sources = {}
     for folder in SCANNED:
         for file in sorted((REPO / folder).rglob("*.py")):
             path, text = file.relative_to(REPO).as_posix(), file.read_text(encoding="utf-8")
-            # Every import form of the module holds the word; the module itself need not.
+            # Every import form of the registry or its store holds the word; the registry
+            # itself need not.
             if MODULE in text or TABLE.partition(".")[2] in text or path == REGISTRY_PATH:
                 sources[path] = text
     return sources
@@ -545,11 +609,71 @@ def test_no_source_but_the_registry_writes_the_bots_table() -> None:
     assert writers(sources) == []
 
 
+def test_only_the_registry_writes_through_its_postgres_store() -> None:
+    uses = store_uses(_repository())
+    assert [(use.path, use.function, use.name) for use in uses] == [
+        (REGISTRY_PATH, "save", "save"),
+        (REGISTRY_PATH, "copy_step", "copy_rows"),
+    ], uses
+
+
+@pytest.mark.parametrize(
+    "bound, store, call, name",
+    [
+        ("from server.auth import pg_machines", "pg_machines", "save(row)", "save"),
+        ("from server.auth import pg_machines as pgm", "pgm", "save(row)", "save"),
+        ("import server.auth.pg_machines", "server.auth.pg_machines", "save(row)", "save"),
+        ("import server.auth.pg_machines as store", "store", "save(row)", "save"),
+        ("from . import pg_machines", "pg_machines", "copy_rows(conn, [row])", "copy_rows"),
+        ("from server import auth", "auth.pg_machines", "copy_rows(conn, [row])", "copy_rows"),
+        ("from server.cli.instance_export import pg_machines", "pg_machines", "save(row)", "save"),
+    ],
+)
+def test_a_made_up_write_through_the_postgres_store_is_found(
+    bound: str, store: str, call: str, name: str
+) -> None:
+    source = f"""{bound}
+
+async def change(conn, row):
+    await {store}.{call}
+    await {store}.get(row["name"], active_only=True)
+"""
+    uses = store_uses({"server/auth/made_up.py": source})
+    assert uses == [StoreUse("server/auth/made_up.py", 4, "change", name)]
+
+
+@pytest.mark.parametrize(
+    "imported, name",
+    [
+        ("from server.auth.pg_machines import save", "save"),
+        ("from server.auth.pg_machines import copy_rows as copy", "copy_rows"),
+        ("from .pg_machines import STEP, save", "save"),
+        ("from server.auth.pg_machines import *", "*"),
+    ],
+)
+def test_a_made_up_import_of_the_postgres_stores_writes_is_found(imported: str, name: str) -> None:
+    uses = store_uses({"server/auth/made_up.py": f"{imported}\n"})
+    assert uses == [StoreUse("server/auth/made_up.py", 1, "<module>", name)]
+
+
+def test_the_postgres_stores_reads_and_another_modules_save_are_not_found() -> None:
+    source = """
+from server.auth import other_store, pg_machines
+from server.auth.pg_machines import STEP, listed
+
+async def read(row):
+    await pg_machines.active(row["name"])
+    await pg_machines.naming(row["org"], row["namespace"], active_only=True)
+    await other_store.save(row)
+"""
+    assert store_uses({"server/auth/made_up.py": source}) == []
+
+
 _WRITER_HEAD = """
 from server.auth import machines
 from server.auth.machines import TABLE
 
-async def write(ch, row):
+async def write(ch, conn, row, path):
 """
 
 _WRITES = {
@@ -560,8 +684,26 @@ _WRITES = {
     "a statement text": (
         """await ch.execute("INSERT INTO loom.machine_identities (name) VALUES ('x')")"""
     ),
+    "a ClickHouse statement text that names the table after TABLE": (
+        """await ch.execute("INSERT INTO TABLE loom.machine_identities (name) VALUES ('x')")"""
+    ),
+    "a bulk copy of records": (
+        'await conn.copy_records_to_table("machine_identities", schema_name="loom", records=[row])'
+    ),
+    "a bulk copy with the table as a keyword": (
+        'await conn.copy_to_table(table_name="machine_identities", schema_name="loom", source=path)'
+    ),
     "a statement text that formats the registry's TABLE": (
         """await ch.execute(f"INSERT INTO {machines.TABLE} (name) VALUES ({row!r})")"""
+    ),
+    "an update in place": (
+        """await conn.execute("UPDATE loom.machine_identities SET active = false")"""
+    ),
+    "an update in place that formats the registry's TABLE": (
+        """await conn.execute(f"UPDATE {machines.TABLE} SET active = false WHERE name = $1")"""
+    ),
+    "a ClickHouse update": (
+        """await ch.execute("ALTER TABLE machine_identities UPDATE active = 0 WHERE name = 'x'")"""
     ),
 }
 
@@ -580,12 +722,13 @@ from server.auth import other_registry
 
 EXEMPT = {"loom.machine_identities": "auth plane"}
 
-async def change(ch, row):
+async def change(ch, conn, row):
     await ch.query_all(f"SELECT name FROM {machines.TABLE} FINAL")
     await ch.query_all("SELECT active FROM loom.machine_identities FINAL")
     await ch.execute("ALTER TABLE loom.machine_identities DELETE WHERE org = {org:String}")
     await ch.insert("loom.namespaces", [row])
     await ch.insert(other_registry.TABLE, [row])
+    await conn.copy_records_to_table("cursor_entries", schema_name="loom", records=[row])
     await ch.execute(f"INSERT INTO {other_registry.TABLE} (name) VALUES ({row!r})")
 """
     assert writers({"server/auth/made_up.py": source}) == []

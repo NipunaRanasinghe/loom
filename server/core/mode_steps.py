@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc
 
 log = logging.getLogger("loom.mode_steps")
 
@@ -106,6 +108,27 @@ async def require_passed(step: str) -> None:
     copies: one record read."""
     if await open_steps([step]):
         raise StepOpen(step)
+
+
+# The steps this process found passed. A passed step stays passed, so `ready` reads each
+# record once a process.
+_passed: set[str] = set()
+
+
+async def ready(step: str) -> None:
+    """`require_passed` before a statement on the table `step` copies, so nothing reads or
+    writes it before the step passed: a command run beside a booting server or after a
+    failed `loom migrate` would miss the rows not yet copied. Once the step is found passed,
+    nothing is read again."""
+    if step not in _passed:
+        await require_passed(step)
+        _passed.add(step)
+
+
+def json_time(at: datetime | None) -> str | None:
+    """A ClickHouse time (naive UTC) as the text a page's `jsonb_populate_recordset` reads
+    into a timestamptz: with its offset, so the session's time zone does not shift it."""
+    return None if at is None else as_aware_utc(at).isoformat()
 
 
 async def open_steps(steps: Sequence[str]) -> list[str]:

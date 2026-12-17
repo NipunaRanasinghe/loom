@@ -37,6 +37,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return int(args.func(args))
 
     from server.core.ch import query_tag_var
+    from server.core.mode_steps import StepOpen
     from server.core.pg import AuthorityMismatch
     from server.llm import customer
     from server.memory.domain.provenance import cli_actor, pipeline_actor
@@ -68,7 +69,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         ):
             try:
                 rc = int(args.func(args))
-            except AuthorityMismatch as e:
+            except (AuthorityMismatch, StepOpen) as e:
+                # A store this command cannot use yet: a shell configured for another
+                # deployment, or a table the upgrade's one-time step has not yet copied.
                 print(f"  ✗ {e}", file=sys.stderr)
                 return 2
             except Exception as e:

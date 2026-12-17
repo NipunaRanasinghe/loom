@@ -72,6 +72,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "working_memory": "empty by design",
     "document_catalog": "empty by design",
     "document_uploaders": "empty by design",
+    "service_accounts": "empty by design",
+    "machine_identities": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

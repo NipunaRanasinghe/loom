@@ -927,6 +927,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    build would serve on a partly migrated schema. Stop the new build as rollback step 2
    does, then start it again once the cause is fixed, or roll back (below).
 
+   Until the one-time step that copies the service-account tokens and bots has passed, a
+   command that reads or writes them refuses and names `loom migrate`, rather than miss a
+   row not yet copied.
+
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and

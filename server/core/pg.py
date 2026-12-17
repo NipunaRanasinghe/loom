@@ -381,6 +381,11 @@ def unstorable(val: Any) -> bool:
     return False
 
 
+def storable(values: Sequence[str]) -> list[str]:
+    """`values` less those no row can hold, for a statement that matches them."""
+    return [v for v in values if not unstorable(v)]
+
+
 def refuse_unstorable(values: Mapping[str, Any]) -> None:
     """ValidationError (422) naming, in its message and `field`, the first field of
     `values` that holds text Postgres cannot store, before any statement."""

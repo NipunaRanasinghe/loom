@@ -48,8 +48,9 @@ once Postgres holds them, so a step cut short reads only the keys not yet moved.
 signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
 later reseal retires stays where the reseal no longer reaches. The conversation threads are
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
-then projects (`server/knowledge/app/threads_boot.py`). ClickHouse-only reads and writes
-those tables in ClickHouse as before.
+then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
+copied whole, revoked and disabled ones too, since a revocation still reaches what their
+tokens made. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6537,7 +6538,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fourteen steps:
+     the start runs them first. N names sixteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,13 +6553,15 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
-     and `heads_copied:document_uploaders`, the document catalog's and upload records'
-     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, the document catalog's and upload records' copies
+     (rule 417), and `table_copied:service_accounts` and `table_copied:machine_identities`,
+     which copy every service-account token and bot into Postgres, revoked and disabled ones
+     too. A step may be added only by a release whose upgrade is a full stop: a process of
+     the build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under
+     the ClickHouse authority N runs no step and reads no record. A rollback is the full
+     stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 

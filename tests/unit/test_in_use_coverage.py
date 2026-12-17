@@ -225,6 +225,8 @@ PG_EXEMPT: dict[str, str] = {
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
     "loom.idempotency": _STORED_ANSWER,
+    "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
+    "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
 }
 
 

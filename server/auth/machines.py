@@ -16,6 +16,11 @@ another lifetime (`expires_in`) up to that maximum:
 Disabling one (`loom bot disable`) refuses every later proof and revokes the
 tokens it already has. One registered `--platform-admin` names no namespace:
 each of its tokens holds the platform_admin role, which spans every org.
+
+Under the Postgres authority the bots are rows of the Postgres table
+(`server.auth.pg_machines`, schemas/pg_migrations/088_service_accounts.sql), copied
+from ClickHouse at the upgrade's boot (`copy_step`); ClickHouse-only keeps the
+ClickHouse table.
 """
 
 from __future__ import annotations
@@ -31,9 +36,12 @@ from typing import Any, TypedDict
 import httpx
 import jwt
 
+from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
+from server.core import mode_steps, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError
+from server.core.repo_base import _CHClient
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -132,6 +140,8 @@ async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine
 async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, Any] | None:
     """The row saved for `name`, every column, as of every write that landed (only an
     active one when `active_only`)."""
+    if pg.enabled():
+        return await pg_machines.get(name, active_only=active_only)
     active = " AND active = 1" if active_only else ""
     with own_write_reads():
         row: dict[str, Any] | None = await (ch or get_client()).query_one(
@@ -206,6 +216,8 @@ async def naming(
 ) -> list[str]:
     """The bots naming (org, namespace): the active ones, or with `active_only` off the
     disabled ones too."""
+    if pg.enabled():
+        return await pg_machines.naming(org, namespace, active_only=active_only)
     ch = ch or get_client()
     active = " AND active = 1" if active_only else ""
     with own_write_reads():
@@ -249,6 +261,8 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
 
 
 async def listed() -> list[dict[str, Any]]:
+    if pg.enabled():
+        return await pg_machines.listed()
     with own_write_reads():  # a trust another replica saved a moment ago counts
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
@@ -261,25 +275,28 @@ async def listed() -> list[dict[str, Any]]:
 async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
     from server.auth.authz import forget_ended
 
+    row = {
+        **m,
+        "platform_admin": int(m.get("platform_admin", False)),
+        "active": int(active),
+        "updated_by": by,
+        "updated_at": datetime.now(UTC),
+    }
+    if pg.enabled():
+        # In place, the name's row in another org deleted with it.
+        forget_ended("bot", m["name"])
+        try:
+            await pg_machines.save(row)
+        finally:  # a write that raised may have landed
+            forget_ended("bot", m["name"])
+        return
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
     version = await next_version(ch, TABLE, {"name": m["name"]})
     forget_ended("bot", m["name"])
     try:
-        await ch.insert(
-            TABLE,
-            [
-                {
-                    **m,
-                    "platform_admin": int(m.get("platform_admin", False)),
-                    "active": int(active),
-                    "updated_by": by,
-                    "updated_at": datetime.now(UTC),
-                    "version": version,
-                }
-            ],
-        )
+        await ch.insert(TABLE, [{**row, "version": version}])
     finally:  # a write that raised may have landed
         forget_ended("bot", m["name"])
 
@@ -347,12 +364,15 @@ async def verify_any_workload(token: str) -> tuple[Machine, dict[str, Any]]:
     aud = unverified.get("aud")
     # Read before the signature is: anything but strings is no audience.
     auds = {a for a in (aud if isinstance(aud, list) else [aud]) if isinstance(a, str)}
-    with own_write_reads():
-        rows = await get_client().query_all(
-            f"SELECT * FROM {TABLE} FINAL WHERE issuer = {{iss:String}} AND active = 1 "
-            "ORDER BY name",
-            params={"iss": str(unverified.get("iss", ""))},
-        )
+    if pg.enabled():
+        rows = await pg_machines.of_issuer(str(unverified.get("iss", "")))
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT * FROM {TABLE} FINAL WHERE issuer = {{iss:String}} AND active = 1 "
+                "ORDER BY name",
+                params={"iss": str(unverified.get("iss", ""))},
+            )
     trusts = [m for m in map(_machine, rows) if m["claims"] and m["audience"] in auds]
     signed: dict[tuple[str, str], dict[str, Any] | Refused] = {}
     met: list[tuple[Machine, dict[str, Any]]] = []
@@ -491,6 +511,39 @@ async def _jwks_uri(issuer: str) -> str:
         raise Refused("invalid_client", "the trust's issuer names no https jwks_uri")
     _discovered[issuer] = (jwks_uri, time.monotonic())
     return jwks_uri
+
+
+# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
+
+STEP = pg_machines.STEP
+_COPY_PAGE = 5000  # not a setting: one read and one transaction of a step run once
+
+
+def copy_step(ch: _CHClient) -> mode_steps.Step:
+    """The one-time step that copies every bot from ClickHouse into Postgres, a page of names
+    at a time from the last name copied. No erasure reaches a bot, which holds no memory
+    content, so it leaves no saga's scope out; an org's deletion, which runs after the boot,
+    deletes the copied rows. It clears nothing: no build reads ClickHouse's rows under the
+    Postgres authority."""
+
+    async def page(after: str | None) -> mode_steps.Page:
+        rows = await _copy_page(ch, after, _COPY_PAGE)
+        if not rows:
+            return mode_steps.Page(None, None)
+        last = rows[-1]["name"] if len(rows) == _COPY_PAGE else None
+        return mode_steps.Page(lambda conn: pg_machines.copy_rows(conn, rows), last)
+
+    return mode_steps.Step(page)
+
+
+async def _copy_page(ch: _CHClient, after: str | None, limit: int) -> list[dict[str, Any]]:
+    """The next `limit` bots after the name `after`, in name order: every row, a disabled
+    one too, since none lapses."""
+    return await ch.query_all(
+        f"SELECT * FROM {TABLE} FINAL WHERE name > {{after:String}} "
+        "ORDER BY name LIMIT {limit:UInt32}",
+        params={"after": after or "", "limit": limit},
+    )
 
 
 # The members an RFC 7638 thumbprint hashes, per key type.
