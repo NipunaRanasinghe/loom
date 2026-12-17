@@ -45,18 +45,12 @@ import {
 } from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
-import {
-  entryIsFixed,
-  hooksServerUrl,
-  installMode,
-  installPointers,
-  useHooksServer,
-} from "../lib/plugin-options.mjs";
+import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 
 /** What a step did (`write`) or would do, one line each: a block-only
  *  CLAUDE.md it clears, the block's own change, the import line it adds, a
- *  block-only CLAUDE.md it leaves because a symbolic link shares it. */
+ *  block-only CLAUDE.md it does not clear because a symbolic link shares it. */
 function linesFor(done, write) {
   const { file, action, emptied, cleared, imports, aboveGenerated, target, shadows } = done;
   // The file a change through a symbolic link (the file's or a folder's) lands in, which may be outside the checkout.
@@ -78,9 +72,7 @@ function linesFor(done, write) {
       ? `wrote the Loom block to ${at}`
       : `add the Loom block below to ${at}` +
         (aboveGenerated ? ", above its `<!-- loom-sync: generated from` line, not at its end" : ""),
-    updated: write
-      ? `updated the Loom block in ${at}`
-      : `replace the Loom block in ${at} with the one below`,
+    updated: write ? `updated the Loom block in ${at}` : `replace the Loom block in ${at} with the one below`,
     unchanged: `the Loom block is already current in ${file}`,
     removed: write
       ? `removed the Loom block from ${at}${emptied ? ", which stays, empty" : ""}`
@@ -99,9 +91,7 @@ function linesFor(done, write) {
     );
   }
   if (shadows)
-    lines.push(
-      `${file} holds only the Loom block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`,
-    );
+    lines.push(`${file} holds only the Loom block, so Claude Code reads it and not ${shadows}; ${SHARED_BY_LINK}`);
   return lines;
 }
 
@@ -152,16 +142,12 @@ if (args.some((a) => a !== "--remove" && a !== "--write")) {
     // The person's own text on the repository's Markdown files, from the
     // lookup the hooks cached: setup asks the server nothing.
     if (lookup?.documentsNotice) lines.push(lookup.documentsNotice);
-    const printBlock =
-      !write && steps.some((d) => d.action === "written" || d.action === "updated");
+    const printBlock = !write && steps.some((d) => d.action === "written" || d.action === "updated");
     process.stdout.write(
-      lines.map((line) => `loom: ${line}\n`).join("") +
-        (printBlock ? `\n${instructionBlock()}\n` : ""),
+      lines.map((line) => `loom: ${line}\n`).join("") + (printBlock ? `\n${instructionBlock()}\n` : ""),
     );
   } catch (e) {
-    process.stderr.write(
-      `loom: ${write ? "could not change the instruction file" : "setup stopped"}: ${e.message}\n`,
-    );
+    process.stderr.write(`loom: ${write ? "could not change the instruction file" : "setup stopped"}: ${e.message}\n`);
     process.exitCode = 1;
   }
 }

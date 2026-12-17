@@ -258,7 +258,7 @@ export async function clientStatus({
     // for a person whose client follows another one.
     const rule =
       client === "claude-code" && file.endsWith("AGENTS.md")
-        ? "; Claude Code reads AGENTS.md where it finds no CLAUDE.md, or through one that imports it"
+        ? "; Claude Code reads AGENTS.md where no CLAUDE.md holds text, or through one that imports it"
         : "";
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(instructions));

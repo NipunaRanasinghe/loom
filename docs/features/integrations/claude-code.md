@@ -640,8 +640,9 @@ that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
 `CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
 or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup
-leaves it as it is, since emptying it would empty the file it shares, and the session-start
-line, the status and setup say that `AGENTS.md` is not read and that you move the block. A
+does not clear it, since emptying it would empty the file it shares, and the session-start
+line, the status and setup say that `AGENTS.md` is not read and that you move the block.
+Setup still updates the block in such a file, and takes it out where prompts get pointers. A
 change setup makes through a link lands in the file the link names, and its line names that
 file. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.

@@ -27,14 +27,7 @@
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely
 // acts on alone.
-import {
-  existsSync,
-  lstatSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -203,9 +196,7 @@ function readWhole(file, view) {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    throw new Error(
-      `${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`,
-    );
+    throw new Error(`${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`);
   }
 }
 
@@ -226,7 +217,7 @@ const hasText = (file, view) =>
 /** The line of `claude` that imports `agents`: its path from that file's folder. */
 const importLine = (claude, agents) => `@${relative(dirname(claude), agents).split(sep).join("/")}`;
 
-/** The AGENTS.md Claude Code reads where it finds no CLAUDE.md: at the root
+/** The AGENTS.md Claude Code reads where no CLAUDE.md holds text: at the root
  *  or under `.claude/`, the one that holds a block first. Undefined where
  *  the repository has neither. */
 function agentsFile(root, view) {
@@ -278,9 +269,7 @@ function imports(file, target, spelling, view) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return (
-        Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want
-      );
+      return Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
     });
 }
 
@@ -315,9 +304,7 @@ function agentsUnreadFor(root, agents, view) {
     files.push(...names.map((name) => join(dir, name)));
   }
   const user = clientFile();
-  const own = files.filter(
-    (file) => hasText(file, view) && file !== user && linksResolved(file) !== user,
-  );
+  const own = files.filter((file) => hasText(file, view) && file !== user && linksResolved(file) !== user);
   return own.some((file) => imports(file, agents, file === local ? localSpelling : diskCase, view))
     ? undefined
     : own[0];
@@ -345,9 +332,7 @@ export function instructionFile(root, client, view = DISK) {
   // The repository's own import by its letter case as written, so a file system
   // that folds case picks no other file, and through a symbolic link inside it,
   // which Claude Code 2.1.335 follows on macOS.
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) =>
-    imports(own, f, linksResolved, view),
-  );
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved, view));
   return [...files, ...(shared ? [shared] : [])].find((f) => holdsBlock(f, view)) || shared || own;
 }
 
@@ -357,19 +342,14 @@ export function instructionFile(root, client, view = DISK) {
  *  place of the repository's instructions. */
 function blockOnlyClaude(root, client, view = DISK) {
   const present = claudeFiles(root).filter((f) => hasText(f, view));
-  if (
-    client === "codex" ||
-    present.length !== 1 ||
-    !agentsFiles(root, view).some((f) => ownText(f, view))
-  )
-    return "";
+  if (client === "codex" || present.length !== 1 || !agentsFiles(root, view).some((f) => ownText(f, view))) return "";
   const [claude] = present;
   return holdsBlock(claude, view) && !ownText(claude, view) ? claude : "";
 }
 
 /** The AGENTS.md with the repository's own text that a block-only `claude`
- *  (`blockOnlyClaude`) keeps unread, where setup leaves that CLAUDE.md as it
- *  is; "" where setup clears it. Setup writes no symbolic link: a CLAUDE.md
+ *  (`blockOnlyClaude`) keeps unread, where setup does not clear that
+ *  CLAUDE.md; "" where it does. Setup writes no symbolic link: a CLAUDE.md
  *  reached through one (the file or its `.claude` folder), or one an
  *  AGENTS.md links to, is the person's layout, and emptying it would empty a
  *  file the layout shares, an AGENTS.md or one outside the repository. */
@@ -476,7 +456,7 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  `because` and `spelled` for "unread" (`missingImport`), and `shadows` for
  *  "linked". The state is the block's (`blockState`), "alone" for a
  *  CLAUDE.md that holds only the block beside the repository's AGENTS.md
- *  (`blockOnlyClaude`), "linked" for such a file that setup leaves as it is
+ *  (`blockOnlyClaude`), "linked" for such a file that setup does not clear
  *  and the AGENTS.md it keeps unread (`sharedByLink`), or "unread"
  *  for a current block in an AGENTS.md that Claude Code reads on this
  *  machine only through a CLAUDE.md that imports it. Where prompts get the
@@ -520,8 +500,8 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md,
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
  *  (`cleared`), so Claude Code reads the repository's instructions again;
- *  where a symbolic link shares that CLAUDE.md, the step changes neither and
- *  `shadows` names the AGENTS.md it keeps unread (`sharedByLink`).
+ *  where a symbolic link shares that CLAUDE.md, the step does not clear it
+ *  and `shadows` names the AGENTS.md it keeps unread (`sharedByLink`).
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
  *  imports it, in a new file or after the comments the file held: `imports`
@@ -546,8 +526,7 @@ function stageInstructions(root, client, remove, view) {
     );
   }
   const count = (text.match(blocks) || []).length;
-  if (count > 1)
-    throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
+  if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
   // Written through a symbolic link, the change lands in the file the link names.
   const target = landsIn(root, file);
@@ -596,10 +575,7 @@ function stageInstructions(root, client, remove, view) {
  *  block goes in the same run. Throws, with every file as it was, where a
  *  step throws; with `write`, where a file cannot be written, naming the
  *  files the run wrote before it. */
-export function applyInstructions(
-  root,
-  { client, remove = false, pointers = false, write = false },
-) {
+export function applyInstructions(root, { client, remove = false, pointers = false, write = false }) {
   const view = stagedView();
   let done = stageInstructions(root, client, remove || pointers, view);
   const steps = [done];
@@ -636,9 +612,9 @@ export function unreadCause({ because, spelled }) {
     : `${because} holds text`;
 }
 
-/** What to do about a block-only CLAUDE.md that setup leaves (`sharedByLink`). */
+/** What to do about a block-only CLAUDE.md that setup does not clear (`sharedByLink`). */
 export const SHARED_BY_LINK =
-  "setup changes no file a symbolic link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
+  "setup does not clear a CLAUDE.md a symbolic link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
 
 /** What a check says about a repository whose block is not as setup leaves
  *  it (`instructionStatus`), with the command the person types: the skill

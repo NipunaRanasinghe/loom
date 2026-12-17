@@ -856,7 +856,10 @@ in.
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where no CLAUDE.md holds text, so the repository's own
   instructions reach no session until the block moves into AGENTS.md (setup
-  shows how; `--write` moves it).
+  shows how; `--write` moves it). Setup does not clear such a CLAUDE.md that a
+  symbolic link shares (the file, its `.claude` folder, or an AGENTS.md that
+  links to it): for it the line names the AGENTS.md it hides, says to move
+  the block by hand, and names no command.
   Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
@@ -868,7 +871,7 @@ in.
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
-  writes to the repository, and the command the line names prints the change
+  writes to the repository, and a command the line names prints the change
   and writes it only with `--write`.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace, token); when inboxes
