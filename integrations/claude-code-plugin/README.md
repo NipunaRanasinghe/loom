@@ -593,30 +593,31 @@ Claude Code (keychain where available) and reaches the hooks as an environment v
 
 Then set Loom up in each repository whose prompts get no code pointers
 (`prompt_pack` is `off`, or at its default the index the checkout matched is
-another repository's), and in one whose index is still being built or stopped
-on an error, where a prompt may get none: run `/clickhouse-loom:loom-setup` in a session
-there. It prints a short block for the repository's `CLAUDE.md` (`AGENTS.md`
-where `CLAUDE.md` imports it, and where no `CLAUDE.md` holds text:
-there setup also prints the line `@AGENTS.md` for the root `CLAUDE.md` if a `CLAUDE.md` of your own
-keeps Claude Code from reading it), and changes no file: paste it, or run
-`/clickhouse-loom:loom-setup --write` to have setup write it. Setup deletes no file. The block says `loom_code_search` is for
-code the agent's own search misses and for a task that names no file or
-symbol. Without it the agent rarely searches the index: it
-follows its project's instruction file, not a tool listing. Where prompts get the index's pointers
-(`prompt_pack` at its default where the checkout's own repository is indexed, or `on`; in
-both, an index that is ready) the
-checkout needs no block, since the pointer block of a search answer says what to do with it:
-setup adds none there and shows the one it finds to remove; `--write` removes it. Run setup again after changing the option or once the
-repository's index is ready (`prompt_context` does not change
-the block). `/clickhouse-loom:loom-setup --remove --write`
-takes it out. Memory needs no line, since the hooks put it in the
-session, so setup has no block in `memory` [mode](#modes) or in a checkout
-no index holds. A session in a checkout that lacks the block it needs says so in one
-line, once a day (`LOOM_SETUP_LINE=off` drops it), and `/clickhouse-loom:loom-status`
-reports it. Where prompts get pointers both name a block the file holds as one
-to remove: any block under `prompt_pack` `on`, and at the default only one that
-is not the current text or that is alone in a `CLAUDE.md` beside an `AGENTS.md`
-with text of its own. No hook writes to the repository.
+another repository's), and in one whose index is still being built or stopped on
+an error, where a prompt may get none: run `/clickhouse-loom:loom-setup` in a
+session there. It prints a short block for the repository's `CLAUDE.md`
+(`AGENTS.md` where `CLAUDE.md` imports it, and where no `CLAUDE.md` holds text:
+there setup also prints the line `@AGENTS.md` for the root `CLAUDE.md` if a
+`CLAUDE.md` of your own keeps Claude Code from reading it), and changes no file:
+paste it, or run `/clickhouse-loom:loom-setup --write` to have setup write it.
+Setup deletes no file. The block says `loom_code_search` is for code the agent's
+own search misses and for a task that names no file or symbol. Without it the
+agent rarely searches the index: it follows its project's instruction file, not a
+tool listing. Where prompts get the index's pointers (`prompt_pack` at its default
+where the checkout's own repository is indexed, or `on`; in both, an index that is
+ready) the checkout needs no block, since the pointer block of a search answer
+says what to do with it: setup adds none there and shows the one it finds to
+remove; `--write` removes it. Run setup again after changing the option or once
+the repository's index is ready (`prompt_context` does not change the block).
+`/clickhouse-loom:loom-setup --remove --write` takes it out. Memory needs no line,
+since the hooks put it in the session, so setup has no block in `memory`
+[mode](#modes) or in a checkout no index holds. A session in a checkout that lacks
+the block it needs says so in one line, once a day (`LOOM_SETUP_LINE=off` drops
+it), and `/clickhouse-loom:loom-status` reports it. Where prompts get pointers
+both name a block the file holds as one to remove: any block under `prompt_pack`
+`on`, and at the default only one that is not the current text or that is alone in
+a `CLAUDE.md` beside an `AGENTS.md` with text of its own. No hook writes to the
+repository.
 
 Already installed? Hooks land with the plugin version, not with the server:
 a client installed before a hook was added keeps posting from the hooks it

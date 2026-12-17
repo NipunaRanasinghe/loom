@@ -693,14 +693,14 @@ did stays, empty). Your sessions then read the repository's `AGENTS.md`, which t
 not before. Every machine reads the two files, with or without a file of its own above
 the checkout, so commit them together.
 
-Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
-prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status` say that the block
-is not read and name the file that keeps it unread, and `/clickhouse-loom:loom-setup` prints the line.
-`--remove --write` takes the block out and leaves the import line. A block in an `AGENTS.md` that
-a later `CLAUDE.md` with text
-does not import is the one Codex reads: setup under Claude Code puts its own in that
-`CLAUDE.md`, and `--remove --write` there leaves the `AGENTS.md` one to the Codex plugin's
-`$loom-setup --remove --write`.
+Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file
+and prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status`
+say that the block is not read and name the file that keeps it unread, and
+`/clickhouse-loom:loom-setup` prints the line. `--remove --write` takes the block out and
+leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text does
+not import is the one Codex reads: setup under Claude Code puts its own in that
+`CLAUDE.md`, and `--remove --write` there leaves the `AGENTS.md` one to the Codex
+plugin's `$loom-setup --remove --write`.
 
 Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
 default a checkout whose own repository no lookup has found in an index), and where the
@@ -803,14 +803,13 @@ block in that file goes in the same run. A line that imports `AGENTS.md` stays: 
 your own. Neither setting covers an index that is still being built or that stopped on an
 error: searches of it are incomplete, so a prompt there may get no pointers. The
 `pointers` line of `/clickhouse-loom:loom-status` warns of such an index, and setup
-prints the block there until a lookup finds the index ready.
-The prompt hook has searched the
-index with the prompt before the agent reads it and put what it found beside the prompt
-([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
-a search answer says on its first line that its paths and line ranges are candidates to
-check and that a search is for a task none of them fits. A block in the instruction file
-would say that again on every request of every session, and a file setup created for it
-would bring the client's framing of an instruction file with it.
+prints the block there until a lookup finds the index ready. The prompt hook has searched
+the index with the prompt before the agent reads it and put what it found beside the
+prompt ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer
+block of a search answer says on its first line that its paths and line ranges are
+candidates to check and that a search is for a task none of them fits. A block in the
+instruction file would say that again on every request of every session, and a file setup
+created for it would bring the client's framing of an instruction file with it.
 
 Not every prompt there gets that line. The answer to a named definition, callers or
 impact question opens with a line of its own, which names neither the check nor the

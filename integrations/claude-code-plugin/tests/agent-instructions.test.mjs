@@ -995,6 +995,30 @@ test("a CLAUDE.md under a linked .claude folder, or one an AGENTS.md links to, i
   unchanged(other, otherClaude, otherRules, "AGENTS.md linked to CLAUDE.md");
 });
 
+test("an AGENTS.md that links to the CLAUDE.md in another letter case is that file where the system ignores case", (t) => {
+  const root = plant({ "CLAUDE.md": `${BLOCK}\n`, ".claude/AGENTS.md": RULES });
+  if (!fs.existsSync(path.join(root, "claude.md"))) return t.skip("the file system tells claude.md from CLAUDE.md");
+  if (!linkFile("claude.md", path.join(root, "AGENTS.md"))) return t.skip("the system refuses a file symlink");
+  const [claude, rules] = ["CLAUDE.md", path.join(".claude", "AGENTS.md")].map((f) => path.join(root, f));
+  const status = { file: claude, state: "linked", client: "claude-code", shadows: rules };
+  assert.deepEqual(instructionStatus(root, "claude-code"), status);
+  assert.deepEqual(apply(root, { client: "claude-code" }), { file: claude, action: "unchanged", shadows: rules });
+  assert.equal(fs.readFileSync(claude, "utf8"), `${BLOCK}\n`);
+});
+
+test("an import line for a root CLAUDE.md whose comments are not UTF-8 stops the run with every file as it was", () => {
+  const root = plant({ "AGENTS.md": RULES, "CLAUDE.local.md": "Mine.\n" });
+  const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
+  const bytes = Buffer.concat([Buffer.from("<!-- caf"), Buffer.from([0xe9]), Buffer.from(" -->\n")]);
+  fs.writeFileSync(claude, bytes);
+  assert.throws(
+    () => apply(root, { client: "claude-code" }),
+    (e) => e.message === `${claude} is not UTF-8 text, so setup cannot change it and keep the rest as it is`,
+  );
+  assert.deepEqual(fs.readFileSync(claude), bytes);
+  assert.equal(fs.readFileSync(agents, "utf8"), RULES);
+});
+
 test("a removal through a CLAUDE.md that is a link changes the file the link names, and its line names that file", (t) => {
   const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });

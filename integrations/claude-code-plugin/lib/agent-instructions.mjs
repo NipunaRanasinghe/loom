@@ -367,11 +367,13 @@ function blockOnlyClaude(root, client, view = DISK) {
  *  through a symbolic one (the file or its `.claude` folder), one an
  *  AGENTS.md links to, or one with a hard link is the person's layout, and
  *  emptying it, which truncates the file in place, would empty a file the
- *  layout shares, an AGENTS.md or one outside the repository. */
+ *  layout shares, an AGENTS.md or one outside the repository. An AGENTS.md
+ *  is that file where it is the same file (`fileKey`), also through a link
+ *  spelled in another letter case where the file system ignores case. */
 function agentsHiddenByLink(root, claude, view = DISK) {
-  const real = linksResolved(claude);
+  const key = fileKey(claude);
   const agents = agentsFiles(root, view);
-  if (!hardLinked(claude) && !throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
+  if (!hardLinked(claude) && !throughLink(root, claude) && !agents.some((f) => fileKey(f) === key)) return "";
   return agents.find((f) => ownText(f, view));
 }
 
@@ -566,7 +568,8 @@ function stageInstructions(root, client, remove, view) {
   const missing = missingImport(root, client, view);
   if (!missing) return done;
   const { importer, ...cause } = missing;
-  const kept = view.read(importer).trimEnd();
+  // Read whole, as the block's file is: bytes that are not UTF-8 stop the run.
+  const kept = readWhole(importer, view).trimEnd();
   const line = importLine(importer, file);
   view.stage(importer, `${kept}${kept && "\n"}${line}\n`);
   return {
