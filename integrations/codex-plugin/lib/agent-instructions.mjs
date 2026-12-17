@@ -179,8 +179,9 @@ function stagedView() {
 
 /** The key a change to `file` is staged under: its device and inode where
  *  the file exists, which every name of the file shares, symbolic or hard;
- *  the path its symbolic links resolve to where it does not, and where the
- *  file system reports no inode. */
+ *  else `linksResolved`, the path its links resolve to where the file system
+ *  reports no inode, and the path as given where the file is missing (no step
+ *  stages two names of a missing file). */
 function fileKey(file) {
   const id = tried(() => statSync(file, { bigint: true }));
   return id?.ino ? `${id.dev}:${id.ino}` : linksResolved(file);
