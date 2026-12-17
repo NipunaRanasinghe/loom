@@ -382,6 +382,10 @@ test("a start marker that lost its end marker never takes the text after it into
     r.stderr,
     /^loom: could not change the instruction file: .*CLAUDE\.md holds a Loom marker without its pair/,
   );
+  // Without --write the run stops the same way and prints no change.
+  const shown = setup(root, [], {}, scratch(), { print: true });
+  assert.deepEqual([shown.status, shown.stdout], [1, ""]);
+  assert.match(shown.stderr, /^loom: setup stopped: .*CLAUDE\.md holds a Loom marker without its pair/);
 });
 
 test("the block goes in the file the agent reads, and stays in the one that holds it", () => {

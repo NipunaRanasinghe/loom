@@ -745,8 +745,9 @@ and says why, in three cases:
 
 What a run of setup does and leaves alone:
 
-- **Prints by default.** Without `--write` setup changes no file. It prints a `loom:` line
-  for each change (the block to add, replace or remove and the file, a line to add), then
+- **Prints by default.** Without `--write` setup changes no file. Where prompts get the
+  index's pointers it first prints a line naming `prompt_pack`. Then it prints a `loom:`
+  line for each change (the block to add, replace or remove and the file, a line to add),
   one that says it changed no file and any repository-documents line, then the block.
 - **Idempotent.** A second run with `--write` changes nothing. After a plugin update
   changes the wording the same command replaces the block in place; after the
@@ -754,7 +755,8 @@ What a run of setup does and leaves alone:
   block or removes it.
 - **Removable.** `/clickhouse-loom:loom-setup --remove` prints how to take the block out, and with
   `--write` takes it out. A file the removal leaves with nothing else stays, empty: setup
-  deletes no file.
+  deletes no file. While an emptied `CLAUDE.md` stays in a repository with no `AGENTS.md`,
+  `/clickhouse-loom:loom-promote` writes its rules there.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
   error and changes no file in four cases: a start marker with no end marker
   after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,

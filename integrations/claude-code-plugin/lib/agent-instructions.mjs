@@ -155,7 +155,7 @@ export function blockState(text) {
  *  writes it stage the same changes, so both decide alike, also where one
  *  change decides the next. Keyed by that path, a change to AGENTS.md is what
  *  a CLAUDE.md that links to it reads. */
-function viewOf() {
+function stagedView() {
   const changes = new Map();
   /** The text the run staged for `file`, undefined where it staged none. */
   const staged = (file) => changes.get(linksResolved(file))?.text;
@@ -178,7 +178,7 @@ function viewOf() {
 }
 
 /** The files as they are. Nothing stages a change here. */
-const DISK = viewOf();
+const DISK = stagedView();
 
 /** The file's text for a write, "" where there is no file. Throws for a file
  *  that cannot be read and for bytes that are not UTF-8: a write from either
@@ -474,22 +474,22 @@ export function instructionStatus(root, client, pointers = false, shared = false
 /** What a run that writes or keeps the block does, by the state it found. */
 const ACTION = { current: "unchanged", missing: "written", outdated: "updated" };
 
-/** One step of a run, staged in `view` (`viewOf`): the block written or
+/** One step of a run, staged in `view` (`stagedView`): the block written or
  *  removed. {file, action}, with action "written", "updated", "unchanged",
  *  "removed" or "absent"; `emptied` where a removal leaves the file with
  *  nothing else in it; `aboveGenerated` where a block written to the file
  *  goes above the block `loom instructions sync` generated (`withBlock`), not
  *  after its last line; `target` where a step that changes the file reaches
  *  it through a symbolic link, the file the change lands in (`landsIn`).
- *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md, the block goes in that AGENTS.md and comes out of
- *  that CLAUDE.md (`cleared`), so Claude Code reads the repository's
- *  instructions again. Where a file of the person's own keeps the AGENTS.md
- *  that holds the block unread (`missingImport`), the root's CLAUDE.md ends
- *  with the line that imports it, in a new file or after the comments the
- *  file held: `imports` is {importer, line, because, spelled}, with `target`
- *  as for the block's file. A removal
- *  leaves that line: a person may have written it. No file is deleted: one
- *  left empty stays, for the person to delete.
+ *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md,
+ *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
+ *  (`cleared`), so Claude Code reads the repository's instructions again.
+ *  Where a file of the person's own keeps the AGENTS.md that holds the block
+ *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
+ *  imports it, in a new file or after the comments the file held: `imports`
+ *  is {importer, line, because, spelled}, with `target` as for the block's
+ *  file. A removal leaves that line: a person may have written it. No file
+ *  is deleted: one left empty stays, for the person to delete.
  *  Throws when the block's file holds a marker outside a whole block (a start
  *  marker whose end was lost, or the reverse) or more than one block: where
  *  the block ends, and which one stays, is the person's to say. Throws when
@@ -552,7 +552,7 @@ function stageInstructions(root, client, remove, view) {
  *  step throws; with `write`, where a file cannot be written, naming the
  *  files the run wrote before it. */
 export function applyInstructions(root, { client, remove = false, pointers = false, write = false }) {
-  const view = viewOf();
+  const view = stagedView();
   let done = stageInstructions(root, client, remove || pointers, view);
   const steps = [done];
   while (pointers && done.action === "removed") {
