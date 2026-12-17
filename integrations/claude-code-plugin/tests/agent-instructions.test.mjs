@@ -1017,6 +1017,10 @@ test("an import line for a root CLAUDE.md whose comments are not UTF-8 stops the
   );
   assert.deepEqual(fs.readFileSync(claude), bytes);
   assert.equal(fs.readFileSync(agents, "utf8"), RULES);
+  // Comments after a byte order mark take the line, and the mark stays first.
+  fs.writeFileSync(claude, "\uFEFF<!-- notes -->\n");
+  assert.equal(apply(root, { client: "claude-code" }).imports.importer, claude);
+  assert.equal(fs.readFileSync(claude, "utf8"), "\uFEFF<!-- notes -->\n@AGENTS.md\n");
 });
 
 test("a removal through a CLAUDE.md that is a link changes the file the link names, and its line names that file", (t) => {

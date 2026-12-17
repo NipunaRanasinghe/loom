@@ -229,33 +229,35 @@ hooks are [approved](#approve-the-hooks).
 
 ## AGENTS.md
 
-With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. Where
-prompts get no code pointers it
-prints [the instruction block](claude-code.md#the-instruction-block) for `AGENTS.md` at
-the repository root, for you to paste, and changes no file; `$loom-setup --write` writes
-it there. Without that block the agent rarely searches Loom's code index. It has no block
-under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
-Codex has no install option, so the variables decide
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository.
+Where prompts get no code pointers it prints
+[the instruction block](claude-code.md#the-instruction-block) for `AGENTS.md` at the
+repository root, for you to paste, and changes no file; `$loom-setup --write` writes it
+there. Without that block the agent rarely searches Loom's code index. It has no block
+under `LOOM_MODE=memory` or in a checkout no index holds, and says why. Codex has no
+install option, so the variables decide
 [what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
-when unset, which adds the code index's pointers to each prompt where the Loom the session
-talks to holds the checkout's own repository and sends no prompt text to the code index
-elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
-"last time") also gets the past-session turns that hold its words, on at most three prompts
-a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
-`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill adds no block and removes the one it
-finds (with `--write`; without it, it says what to remove): the pointer block of a search answer says what to do with it. Run the skill again
-after setting or
-unsetting the variable or
-once the repository's index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
-`$loom-setup --remove --write` takes the block out, and the `loom-status` skill warns when a
-checkout lacks the block it needs. Where prompts get pointers it warns of a block the
-file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`
-only one that is not the current text. Where the repository's own Markdown files are not
-Loom documents, the skill relays the server's `loom:` notice
+when unset, which adds the code index's pointers to each prompt where the Loom the
+session talks to holds the checkout's own repository and sends no prompt text to the code
+index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did
+we", "last time") also gets the past-session turns that hold its words, on at most three
+prompts a session, as
+[under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get
+pointers the skill adds no block and removes the one it finds (with `--write`; without
+it, it says what to remove): the pointer block of a search answer says what to do with
+it. Run the skill again after setting or unsetting the variable or once the repository's
+index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
+`$loom-setup --remove --write` takes the block out, and the `loom-status` skill warns
+when a checkout lacks the block it needs. Where prompts get pointers it warns of a block
+the file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or
+`auto` only one that is not the current text. Where the repository's own Markdown files
+are not Loom documents, the skill relays the server's `loom:` notice
 [as under Claude Code](claude-code.md#the-instruction-block) and never turns them on
 itself: an admin of the repository runs `loom docs enable --repo <repo>` in their own
-terminal ([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
+terminal
+([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that
