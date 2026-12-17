@@ -53,5 +53,5 @@ async def test_ledger_example_yields_a_run_with_memories_used(
     assert example.DEPLOY_KEY in row["memories_used"]
     assert row["final_response"] == "Ship on Thursday."
     # The write inside the block carried the run_id.
-    written = list(got.get("memories_written") or []) + list(row.get("memories_written") or [])
+    written = row.get("memories_written") or []
     assert any(str(k).startswith("decision:ship-day:") for k in written), got

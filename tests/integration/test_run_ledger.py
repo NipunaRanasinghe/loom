@@ -89,10 +89,22 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert run["memories_used"] == ["ci:flaky-runner"]
         assert run["memories_written"] == ["ci:fix:pin-image"]
         assert run["session_id"] == "sess-1" and run["completed_at"]
-        assert got["memories_written"] == ["ci:fix:pin-image"]
+        assert "memories_written" not in got
 
         listed = await a.run.list(status="completed")
         assert [r["run_id"] for r in listed["runs"]] == [run_id]
+
+        # A second close credits nothing and leaves the record as the first close wrote it.
+        again = await a.run.complete(
+            run_id, status="failed", memories_used=["ci:flaky-runner"], final_response=""
+        )
+        assert again["already_closed"] is True
+        assert (again["status"], again["used_applied"], again["harm_applied"]) == (
+            "completed",
+            0,
+            0,
+        )
+        assert (await a.run.get(run_id))["run"] == run
 
         # The reflection is a memory (readable by key) that plain recall never
         # returns; memory_type="reflection" reaches it.
@@ -121,7 +133,33 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert rows[0][0] == 1 and rows[0][1] == "completed"
 
         kinds = await _usage_kinds(ch_client, ns)
-        assert {"used", "evidence"} <= kinds, kinds
+        assert {"used", "evidence"} <= kinds and "harm" not in kinds, kinds
+
+
+@pytest.mark.asyncio
+async def test_an_active_runs_writes_count_before_its_close(control_plane_url: str) -> None:
+    """An active run's `memories_written` is read live, so run.get, run.list and the
+    memory-activity fold see its writes before the close stores them."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+        run_id = (await a.run.begin(goal="Find why the dashboard is slow"))["run_id"]
+        quiet = (await a.run.begin(goal="Nothing written"))["run_id"]
+        await a.memory.set(
+            "dash.slow.cause", {"v": "an unindexed sort"}, memory_type="semantic", run_id=run_id
+        )
+
+        got = await a.run.get(run_id)
+        assert got["run"]["status"] == "active"
+        assert got["run"]["memories_written"] == ["dash.slow.cause"]
+        listed = await a.run.list(memory_activity="with")
+        assert [(r["run_id"], r["memories_written"]) for r in listed["runs"]] == [
+            (run_id, ["dash.slow.cause"])
+        ]
+        assert listed["total"] == 1
+        hollow = await a.run.list(memory_activity="without")
+        assert [r["run_id"] for r in hollow["runs"]] == [quiet] and hollow["total"] == 1
 
 
 @pytest.mark.asyncio

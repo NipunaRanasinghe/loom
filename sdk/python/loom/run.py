@@ -544,9 +544,10 @@ class RunClient:
         omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
         checks the run ran, the commits it made and the pull request it opened,
         as `progress` takes them. Returns {run_id, status, duration_ms,
-        used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key, checks_recorded,
-        commits_recorded}."""
+        already_closed, used_applied, evidence_applied, undelivered,
+        memories_written, recalled, observations, reflection_key,
+        checks_recorded, commits_recorded}; `already_closed` means the run
+        was closed by your earlier close and this one changed nothing."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

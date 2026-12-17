@@ -1032,9 +1032,13 @@ async def test_a_rounded_version_reads_reported(control_plane_url: str) -> None:
         assert (item["state"], item["reported_version"]) == ("reported", str(rounded))
         assert str(version) in served and str(rounded) not in served
 
-        # The same run closed again with the exact digits: keys and versions are replaced
-        # together, and the report now names a revision the run was served.
-        await a.run.complete(run, memories_used=["snapshots"], used_versions=[str(version)])
+        # A close sent again changes nothing. The run opened again and closed with the
+        # exact digits: keys and versions are replaced together, and the report now names
+        # a revision the run was served.
+        exact_close = {"memories_used": ["snapshots"], "used_versions": [str(version)]}
+        assert (await a.run.complete(run, **exact_close))["already_closed"] is True
+        assert await _begin(a, run) == run
+        await a.run.complete(run, **exact_close)
         [exact] = (await a.run.reliance(run))["items"]
     assert (exact["state"], exact["reported_version"]) == ("reported_and_served", str(version))
 
@@ -1098,17 +1102,18 @@ async def test_complete_sent_again_with_the_same_body_stores_the_same_keys_and_v
         await a.memory.set("billing", THIRD, memory_type="semantic")
         run = await _begin(a)
         rows = []
-        for _ in range(2):
+        for credited, already in ((2, False), (0, True)):
             closed = await a.run.complete(run, **body)
-            assert closed["used_applied"] == 2, closed
+            assert (closed["used_applied"], closed["already_closed"]) == (credited, already)
             rows.append(await _run_row(a, run))
 
-    # `gone` names no live memory: it leaves with its version, each time.
-    for row in rows:
-        assert (row["memories_used"], row["used_versions"]) == (
-            ["snapshots", "billing"],
-            [str(CLAIMED), "0"],
-        )
+    # `gone` names no live memory: it leaves with its version, and the close sent again
+    # leaves the row as the first one wrote it.
+    assert rows[0] == rows[1]
+    assert (rows[0]["memories_used"], rows[0]["used_versions"]) == (
+        ["snapshots", "billing"],
+        [str(CLAIMED), "0"],
+    )
 
 
 async def test_versions_of_another_length_than_the_keys_are_refused_and_nothing_is_stored(
@@ -1248,10 +1253,10 @@ def _stress_version(key: str) -> int:
 async def test_complete_and_grade_racing_keep_each_key_with_its_own_version(
     control_plane_url: str,
 ) -> None:
-    """Fifty closed runs, each closed again with five hundred keys while it is graded.
-    Whichever write of the row is newest, the grade's copy of the first close or the
-    second close, every stored key has the version sent for it and the two lists have
-    one length."""
+    """Fifty runs, each closed with five hundred keys while it is graded, then closed
+    again with five. Whichever write of the row is newest, the close or the grade's copy
+    of it, every stored key has the version sent for it and the two lists have one
+    length; the close sent again changes neither."""
     import random
 
     org, ns = unique_org("used-versions-stress"), _ns("stress")
@@ -1273,30 +1278,25 @@ async def test_complete_and_grade_racing_keep_each_key_with_its_own_version(
         ]
         await call("memory.bulk_set", agent="w", entries=entries)
 
-        async def one_run() -> tuple[list[str], list[str]]:
-            run = str((await call("run.begin", agent="w", goal="stress"))["run_id"])
-            first = shuffled.sample(keys, 5)
-            await call(
+        async def close(run: str, used: list[str]) -> dict[str, Any]:
+            return await call(
                 "run.complete",
                 run_id=run,
                 status="completed",
                 outcome="none",
-                memories_used=first,
-                used_versions=[str(_stress_version(k)) for k in first],
+                memories_used=used,
+                used_versions=[str(_stress_version(k)) for k in used],
             )
-            second = shuffled.sample(keys, _STRESS_KEYS)
+
+        async def one_run() -> tuple[list[str], list[str]]:
+            run = str((await call("run.begin", agent="w", goal="stress"))["run_id"])
             closed, _ = await asyncio.gather(
-                call(
-                    "run.complete",
-                    run_id=run,
-                    status="completed",
-                    outcome="none",
-                    memories_used=second,
-                    used_versions=[str(_stress_version(k)) for k in second],
-                ),
+                close(run, shuffled.sample(keys, _STRESS_KEYS)),
                 call("run.grade", run_id=run, grade="pass", source="stress"),
             )
             assert closed["used_applied"] == _STRESS_KEYS, closed["used_applied"]
+            again = await close(run, shuffled.sample(keys, 5))
+            assert (again["already_closed"], again["used_applied"]) == (True, 0), again
             row = (await call("run.get", run_id=run))["run"]
             return list(row["memories_used"]), list(row["used_versions"])
 
@@ -1308,16 +1308,9 @@ async def test_complete_and_grade_racing_keep_each_key_with_its_own_version(
 
         rows = await asyncio.gather(*(bounded() for _ in range(_STRESS_RUNS)))
 
-    whole = 0
     for used, versions in rows:
-        assert len(versions) == len(used) and len(used) in (5, _STRESS_KEYS), (
-            len(used),
-            len(versions),
-        )
+        assert len(versions) == len(used) == _STRESS_KEYS, (len(used), len(versions))
         wrong = [
             (k, v) for k, v in zip(used, versions, strict=True) if int(v) != _stress_version(k)
         ]
         assert not wrong, wrong[:5]
-        whole += len(used) == _STRESS_KEYS
-    # The second close's row is the newest of some run: the test read five hundred pairs.
-    assert whole > 0

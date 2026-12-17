@@ -61,7 +61,7 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
         row.memories_used.as_ref().unwrap(),
         std::slice::from_ref(&key)
     );
-    assert!(before.memories_written.contains(&key));
+    assert!(row.memories_written.as_ref().unwrap().contains(&key));
     let reliance = root
         .run_reliance(RunRelianceInput::new().run_id(task.id()))
         .await

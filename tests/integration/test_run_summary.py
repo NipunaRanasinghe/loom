@@ -66,8 +66,8 @@ async def test_briefs_saved_under_the_run_build_its_summary_until_a_close_sends_
 ) -> None:
     run_id = (await agent.run.begin(goal="Move invoices to the new ledger"))["run_id"]
 
-    async def save(sections: dict[str, Any]) -> None:
-        body = {"brief_key": f"ledger-{run_id}", "run_id": run_id, "sections": sections}
+    async def save(sections: dict[str, Any], run: str = run_id) -> None:
+        body = {"brief_key": f"ledger-{run}", "run_id": run, "sections": sections}
         assert (await agent.call("session.brief_save", body))["changed"]
 
     await save(
@@ -94,11 +94,17 @@ async def test_briefs_saved_under_the_run_build_its_summary_until_a_close_sends_
     built["dropped"].append("a view per month")
     assert (await _get(agent, run_id))["summary"] == built
 
-    # A close that sends a summary replaces it, and no save changes that one.
+    # A close sent after the client's own changes nothing, the summary included.
     closed = {"done": "moved invoices", "dropped": []}
-    await agent.run.complete(run_id, summary=closed)
-    await save({"done": [{"what": "dropped the old table"}]})
-    assert (await _get(agent, run_id))["summary"] == closed
+    assert (await agent.run.complete(run_id, summary=closed))["already_closed"] is True
+    assert (await _get(agent, run_id))["summary"] == built
+
+    # A close that sends a summary replaces the briefs', and no save changes that one.
+    other = (await agent.run.begin(goal="Move invoices to the new ledger"))["run_id"]
+    await save({"done": [{"what": "migrated the schema"}]}, other)
+    await agent.run.complete(other, summary=closed)
+    await save({"done": [{"what": "dropped the old table"}]}, other)
+    assert (await _get(agent, other))["summary"] == closed
 
 
 @pytest.mark.asyncio

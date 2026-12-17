@@ -81,7 +81,6 @@ const detail = (namespace: string, runId: string): RunGetResponse => ({
   } as unknown as RunRow,
   recalled: 0,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   cost_usd: 0,

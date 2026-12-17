@@ -157,12 +157,13 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
+| `already_closed` | `bool` | True when the run's client had closed it already: this call credited and changed nothing, and `status` and `duration_ms` are the stored close's. |
 | `used_applied` | `int` | memories_used keys that resolved to a live memory row (each got `used`). |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
 | `harm_applied` | `int` | rows that received a negative-outcome harm event. |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off. |
+| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off or the run was already closed. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |
@@ -188,10 +189,9 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when no run with this id exists in the namespace; every other field is then empty. |
-| `run` | `RunRow \| None` | The run row; `None` when not found. |
-| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, wrote, observed and cost. |
+| `run` | `RunRow \| None` | The run row, its `memories_written` read live; `None` when not found. |
+| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, observed and cost. |
 | `recalled_keys` | `list[str]` | Keys memory.search returned under the run plus keys the hooks reported as served; empty when neither is known. |
-| `memories_written` | `list[str]` | Keys written under this run's id, read live from `loom.memory`. |
 | `observations` | `int` | Episodic observations (`observe.record`) tagged with this run's id. |
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |

@@ -279,9 +279,11 @@ def test_a_close_records_the_retain_mode_it_applied(env, monkeypatch) -> None:
     # With no `retain` on the call, the deployment's default is the mode applied.
     monkeypatch.setattr(settings, "memory_run_complete_retain", "expire")
     assert _closed_with(env, _run_row()) == {"k": 1, "retain": "expire"}
-    # A close that replaces an earlier one records its own mode.
-    closed = _run_row(status="completed", completed_at=T0, metadata='{"retain":"expire"}')
-    assert _closed_with(env, closed, retain="keep") == {"retain": "keep"}
+    # A close that replaces the server's records its own mode.
+    closed = _run_row(
+        status="completed", completed_at=T0, metadata='{"retain":"keep","closed_by":"idle"}'
+    )
+    assert _closed_with(env, closed, retain="demote") == {"retain": "demote"}
 
 
 def test_a_cut_metadata_keeps_the_mode_the_close_applied(env) -> None:
@@ -631,10 +633,22 @@ def test_get_derives_written_observed_recalled_and_run_cost(env) -> None:
     assert out.found and out.run is not None
     assert out.run.status == "completed" and out.run.memories_used == ["ci:flaky"]
     assert out.run.started_at == "2026-09-11T12:00:00.000Z" and out.run.metadata == {"k": 1}
-    assert out.memories_written == ["w1", "w2"] and out.observations == 3
+    assert out.run.memories_written == ["w1", "w2"] and out.observations == 3
     assert out.recalled == -1 and out.turns == 12 and out.cost_usd == 0.4321
     cost_call = [c for c in fake.calls if "agent_turn_usage" in c[1]][0]
     assert cost_call[2]["sid"] == "s1"
+
+
+def test_get_answers_an_active_runs_writes_once_read_live(env) -> None:
+    """Fails when run.get answers the run's writes twice: `run.memories_written` is the
+    live read, which an active run's stored column (written at the close) lacks."""
+    fake, _, h = env
+    fake.one.append(_run_row())
+    fake.all.append([{"memory_key": "dash.slow.cause"}])
+    fake.one.append({"n": 0})
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert out.run is not None and out.run.memories_written == ["dash.slow.cause"]
+    assert "memories_written" not in out.model_dump()
 
 
 def test_begin_stores_the_budget_and_complete_carries_it(env) -> None:
@@ -1266,7 +1280,7 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     """The Runs page's fold runs inside the query so LIMIT counts visible
     runs — otherwise the newest 100 of a chatty consumer can all be hollow."""
     fake, _, h = env
-    fake.all.append([_run_row(run_id="r9", memories_used=["k"])])
+    fake.all.append([_run_row(run_id="r9", status="completed", memories_used=["k"])])
     fake.one.append({"n": 1})
     out = asyncio.run(
         h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="with", limit=100))
@@ -1315,6 +1329,7 @@ def test_list_memory_activity_keeps_off_record_runs() -> None:
     )
     ch = LocalCH(
         ddl("agent_runs"),
+        ddl("memory"),
         "INSERT INTO loom.agent_runs "
         "(org, namespace, agent, run_id, goal, memories_used, memories_written, metadata) "
         f"VALUES {values}",
@@ -1331,6 +1346,113 @@ def test_list_memory_activity_keeps_off_record_runs() -> None:
 
     assert listed(runs_store.MEMORY_ACTIVE) == (["cut", "off", "used", "written"], 4)
     assert listed(runs_store.HOLLOW) == (["hollow", "not-off", "said-off"], 3)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_list_memory_activity_reads_an_active_runs_writes_live() -> None:
+    """Fails when the fold reads an active run's writes from the stored column, which
+    stays empty until the close: an active run that wrote a memory is `with`, as run.get
+    counts it; one whose rows are an observation, a reflection, a deleted memory or a
+    memory of another namespace is `without`. The page and its count agree."""
+    runs = ["writing", "observing", "reflecting", "deleted", "elsewhere", "quiet"]
+    memories = [
+        # namespace, memory_key, run_id, memory_type, version, tombstoned
+        ("n", "dash.slow.cause", "writing", "semantic", 1, "NULL"),
+        ("n", "obs", "observing", "episodic", 1, "NULL"),
+        ("n", "refl", "reflecting", "reflection", 1, "NULL"),
+        ("n", "gone", "deleted", "semantic", 1, "NULL"),
+        ("n", "gone", "deleted", "semantic", 2, "now()"),
+        ("other", "far", "elsewhere", "semantic", 1, "NULL"),
+    ]
+    run_values = ", ".join(f"('o', 'n', 'a', '{run_id}', 'g')" for run_id in runs)
+    memory_values = ", ".join(
+        f"('o', '{ns}', 'a', '-', '-', '{key}', '{kind}', 'v', {version}, {gone}, '{run_id}')"
+        for ns, key, run_id, kind, version, gone in memories
+    )
+    ch = LocalCH(
+        ddl("agent_runs"),
+        ddl("memory"),
+        f"INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal) VALUES {run_values}",
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version, tombstoned_at, run_id) VALUES {memory_values}",
+    )
+
+    def listed(fold: str) -> tuple[list[str], int]:
+        page = asyncio.run(
+            runs_store.list_runs(
+                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
+            )
+        )
+        n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
+        return sorted(r["run_id"] for r in page), n
+
+    assert listed(runs_store.MEMORY_ACTIVE) == (["writing"], 1)
+    assert listed(runs_store.HOLLOW) == (
+        ["deleted", "elsewhere", "observing", "quiet", "reflecting"],
+        5,
+    )
+
+
+def test_list_reads_an_active_runs_writes_live(env) -> None:
+    """Fails when run.list answers an active run's `memories_written` from the stored
+    column, empty until the close: the page's active runs take the keys written under
+    them, read live in one statement; a closed run keeps the keys its close counted."""
+    fake, _, h = env
+    fake.all.append(
+        [
+            _run_row(run_id="r2"),
+            _run_row(run_id="r1", status="completed", memories_written=["closed.key"]),
+        ]
+    )
+    fake.one.append({"n": 2})
+    fake.all.append([{"run_id": "r2", "memory_key": "dash.slow.cause"}])
+    out = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+    assert [(r.run_id, r.memories_written) for r in out.runs] == [
+        ("r2", ["dash.slow.cause"]),
+        ("r1", ["closed.key"]),
+    ]
+    (live,) = [(sql, p) for _, sql, p in fake.calls if "FROM loom.memory" in sql]
+    assert live[1]["rids"] == ["r2"]
+
+    # A page that asks for no `memories_written`, or holds no active run, reads nothing more.
+    for fields, rows in (
+        (["run_id"], [_run_row(run_id="r2")]),
+        (None, [_run_row(status="failed")]),
+    ):
+        fake.calls.clear()
+        fake.all.append(rows)
+        fake.one.append({"n": 1})
+        asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=fields)))
+        assert not [sql for _, sql, _ in fake.calls if "FROM loom.memory" in sql]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_written_by_runs_counts_as_written_keys_does() -> None:
+    """The page's live read on the production tables: each run's keys in key order, at
+    most `DERIVED_LIMIT`, with no observation, reflection or deleted memory; a run that
+    wrote none is absent."""
+    memories = [
+        ("b", "r1", "semantic", 1, "NULL"),
+        ("a", "r1", "semantic", 1, "NULL"),
+        ("a", "r1", "semantic", 2, "NULL"),
+        ("obs", "r1", "episodic", 1, "NULL"),
+        ("gone", "r2", "semantic", 1, "NULL"),
+        ("gone", "r2", "semantic", 2, "now()"),
+        ("c", "r3", "procedural", 1, "NULL"),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '-', '-', '{key}', '{kind}', 'v', {version}, {gone}, '{run_id}')"
+        for key, run_id, kind, version, gone in memories
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version, tombstoned_at, run_id) VALUES {values}",
+    )
+    written = asyncio.run(
+        runs_store.written_by_runs(ch, "o", "n", ["r1", "r2", "r3"], scope=WHOLE_NAMESPACE)
+    )
+    assert written == {"r1": ["a", "b"], "r3": ["c"]}
 
 
 def test_run_ops_are_registered_and_run_list_is_mcp_hidden() -> None:
@@ -1642,3 +1764,86 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
     written = fake.inserted[-1][1][0]
     assert written["status"] == "failed" and "version" not in written  # the clock's version
     assert json.loads(written["metadata"]) == {"k": 1, "pr": 7, "retain": "keep"}
+
+
+def test_a_run_its_client_closed_takes_no_second_close(env) -> None:
+    """Fails when a close sent after the client's own credits the run's memories again or
+    writes over its record: it credits nothing, writes nothing and says the run was
+    already closed, with the status and duration the first close stored."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
+            final_response="Raised the login timeout.",
+            memories_used=["auth.login.timeout"],
+            metadata='{"k": 1, "retain": "keep"}',
+        )
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                memories_used=["auth.login.timeout"],
+            )
+        )
+    )
+    assert out.already_closed is True
+    assert (out.status, out.duration_ms) == ("completed", 5)
+    assert (out.used_applied, out.evidence_applied, out.harm_applied) == (0, 0, 0)
+    assert events == [] and fake.inserted == []
+    assert not [c for c in fake.calls if c[0] == "execute"]
+
+
+@pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])
+def test_a_run_the_server_closed_takes_its_clients_close_once(env, closed_by: str) -> None:
+    """A close the server made (the idle sweep, an MCP session's end) judged nothing: the
+    client's close after it lands and credits, and the row it writes names no server
+    close, so a third close is the second of the client's."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=1,
+            metadata=json.dumps({"k": 1, "closed_by": closed_by}),
+        )
+    )
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o", namespace="n", run_id="r1", status="failed", memories_used=["ci:flaky"]
+            )
+        )
+    )
+    assert out.already_closed is False and out.harm_applied == 1
+    assert [e["event_type"] for e in events] == ["used", "harm"]
+    written = fake.inserted[-1][1][0]
+    assert written["status"] == "failed" and "closed_by" not in json.loads(written["metadata"])
+
+
+def test_a_client_cannot_mark_a_close_as_the_servers(env) -> None:
+    """Only the server writes `closed_by`: one a client sends on a begin or a close is
+    dropped, or the client's close could be completed again."""
+    fake, _, h = env
+    _begin(h, metadata={"closed_by": "idle", "pr": 7})
+    assert _stored_metadata(fake) == {"pr": 7}
+    assert _closed_with(env, _run_row(), metadata={"closed_by": "idle", "pr": 7}) == {
+        "k": 1,
+        "pr": 7,
+        "retain": "keep",
+    }
+
+
+def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
+    """Fails when metadata past the limit drops `closed_by`: the run would then read as
+    closed by its client, which takes no close after its own."""
+    _, _, h = env
+    cut = json.loads(h._metadata_json({"closed_by": "idle", "notes": "x" * h._METADATA_LIMIT}))
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == {"closed_by": "idle"}

@@ -15,7 +15,6 @@ const getRun = vi.fn(async () => ({
   run: null,
   recalled: -1,
   recalled_keys: [],
-  memories_written: [],
   over_budget: [],
   unpriced_turns: 0,
   elapsed_seconds: 0,

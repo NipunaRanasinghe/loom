@@ -104,8 +104,9 @@ def _row(metadata: dict[str, Any], run_id: str = "cc-s1") -> dict[str, Any]:
 
 
 def _closed(sent: dict[str, Any], stored: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The metadata a close sending `sent` stores over a run whose metadata is `stored`."""
-    ch = _FakeCH([_row(stored or {})], [])
+    """The metadata a close sending `sent` stores over an open run whose metadata is
+    `stored`."""
+    ch = _FakeCH([{**_row(stored or {}), "status": "active", "completed_at": None}], [])
     with patch.object(h, "get_client", return_value=ch), acting_as(_person(ANA)):
         asyncio.run(
             h.handle_run_complete(

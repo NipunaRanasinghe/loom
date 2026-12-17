@@ -95,7 +95,6 @@ const detail = (over: Partial<RunGetResponse> = {}): RunGetResponse => ({
   run: null,
   recalled: 0,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   cost_usd: 0,
@@ -254,7 +253,7 @@ describe("Runs page", () => {
     });
     listRuns.mockResolvedValue([codex]);
     // run.get reads the run's memories live: one written after the close counts too.
-    getRun.mockResolvedValue(detail({ run: codex, memories_written: ["note_b", "note_late"] }));
+    getRun.mockResolvedValue(detail({ run: { ...codex, memories_written: ["note_b", "note_late"] } }));
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");

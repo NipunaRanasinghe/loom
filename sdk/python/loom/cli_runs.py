@@ -595,7 +595,7 @@ def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str
     recalled = _number(answer.get("recalled", -1))
     lines = [
         _fact("relied on", _keys(run.get("memories_used"))),
-        _fact("wrote", _keys(answer.get("memories_written"))),
+        _fact("wrote", _keys(run.get("memories_written"))),
         _fact("recalled", "not recorded" if recalled < 0 else recalled),
         _fact("observations", _number(answer.get("observations"))),
     ]

@@ -19080,6 +19080,7 @@ type RunCompleteOutput struct {
 	RunID                 string             `json:"run_id"`
 	Status                string             `json:"status"`
 	DurationMs            int64              `json:"duration_ms"`
+	AlreadyClosed         *bool              `json:"already_closed,omitempty"`
 	UsedApplied           *int64             `json:"used_applied,omitempty"`
 	Undelivered           *int64             `json:"undelivered,omitempty"`
 	EvidenceApplied       *int64             `json:"evidence_applied,omitempty"`
@@ -19106,34 +19107,33 @@ type RunGetInput struct {
 
 // RunGetOutput is the response from run.get.
 type RunGetOutput struct {
-	IgnoredArgs     *[]string              `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string     `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                  `json:"mirrored,omitempty"`
-	Degraded        *[]string              `json:"degraded,omitempty"`
-	Found           bool                   `json:"found"`
-	Run             Optional[RunRow]       `json:"run,omitempty"`
-	Recalled        *int64                 `json:"recalled,omitempty"`
-	RecalledKeys    *[]string              `json:"recalled_keys,omitempty"`
-	MemoriesWritten *[]string              `json:"memories_written,omitempty"`
-	Observations    *int64                 `json:"observations,omitempty"`
-	Turns           *int64                 `json:"turns,omitempty"`
-	UnpricedTurns   *int64                 `json:"unpriced_turns,omitempty"`
-	CostUsd         *float64               `json:"cost_usd,omitempty"`
-	ElapsedSeconds  *int64                 `json:"elapsed_seconds,omitempty"`
-	OverBudget      *[]string              `json:"over_budget,omitempty"`
-	Summary         Optional[RunSummary]   `json:"summary,omitempty"`
-	Requirements    *[]RequirementView     `json:"requirements,omitempty"`
-	Decisions       *[]DecisionRow         `json:"decisions,omitempty"`
-	State           Optional[RunStateView] `json:"state,omitempty"`
-	Own             *bool                  `json:"own,omitempty"`
-	Checks          *[]CheckSummaryView    `json:"checks,omitempty"`
-	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
-	Intents         *[]IntentView          `json:"intents,omitempty"`
-	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
-	Code            *RunCode               `json:"code,omitempty"`
-	Questions       *[]QuestionSummary     `json:"questions,omitempty"`
-	VisibleTo       Optional[[]VisibleTo]  `json:"visible_to,omitempty"`
-	Cwd             Optional[string]       `json:"cwd,omitempty"`
+	IgnoredArgs    *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                  `json:"mirrored,omitempty"`
+	Degraded       *[]string              `json:"degraded,omitempty"`
+	Found          bool                   `json:"found"`
+	Run            Optional[RunRow]       `json:"run,omitempty"`
+	Recalled       *int64                 `json:"recalled,omitempty"`
+	RecalledKeys   *[]string              `json:"recalled_keys,omitempty"`
+	Observations   *int64                 `json:"observations,omitempty"`
+	Turns          *int64                 `json:"turns,omitempty"`
+	UnpricedTurns  *int64                 `json:"unpriced_turns,omitempty"`
+	CostUsd        *float64               `json:"cost_usd,omitempty"`
+	ElapsedSeconds *int64                 `json:"elapsed_seconds,omitempty"`
+	OverBudget     *[]string              `json:"over_budget,omitempty"`
+	Summary        Optional[RunSummary]   `json:"summary,omitempty"`
+	Requirements   *[]RequirementView     `json:"requirements,omitempty"`
+	Decisions      *[]DecisionRow         `json:"decisions,omitempty"`
+	State          Optional[RunStateView] `json:"state,omitempty"`
+	Own            *bool                  `json:"own,omitempty"`
+	Checks         *[]CheckSummaryView    `json:"checks,omitempty"`
+	CheckRuns      *[]CheckRowView        `json:"check_runs,omitempty"`
+	Intents        *[]IntentView          `json:"intents,omitempty"`
+	IntentsExpired *bool                  `json:"intents_expired,omitempty"`
+	Code           *RunCode               `json:"code,omitempty"`
+	Questions      *[]QuestionSummary     `json:"questions,omitempty"`
+	VisibleTo      Optional[[]VisibleTo]  `json:"visible_to,omitempty"`
+	Cwd            Optional[string]       `json:"cwd,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.

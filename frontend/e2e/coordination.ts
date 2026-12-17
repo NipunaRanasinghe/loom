@@ -58,7 +58,6 @@ const NO_RUN = {
   run: null,
   recalled: -1,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   unpriced_turns: 0,

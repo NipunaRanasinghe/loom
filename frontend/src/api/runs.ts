@@ -214,10 +214,10 @@ export interface QuestionSummary {
 
 export interface RunGetResponse {
   found: boolean;
+  /** The run, its `memories_written` read live. */
   run: RunRow | null;
   recalled: number; // -1 = recall telemetry off
   recalled_keys: string[];
-  memories_written: string[];
   observations: number;
   turns: number;
   cost_usd: number;

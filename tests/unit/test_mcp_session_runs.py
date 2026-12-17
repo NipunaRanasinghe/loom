@@ -66,6 +66,8 @@ class _Ledger:
     def __init__(self) -> None:
         self.begins: list[Any] = []
         self.completes: list[Any] = []
+        # The server's name of each close (`closed_by`), in the order of `completes`.
+        self.closed_by: list[str] = []
         self.fail_begin = False
         # run_id -> the namespace its row was begun in.
         self.active: dict[str, str] = {}
@@ -84,8 +86,9 @@ class _Ledger:
     async def fetch(self, ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
         return {"status": "active", "metadata": "{}"} if run_id in self.active else None
 
-    async def complete(self, ch: Any, inp: Any, existing: Any, **_: Any) -> None:
+    async def complete(self, ch: Any, inp: Any, existing: Any, **options: Any) -> None:
         self.completes.append(inp)
+        self.closed_by.append(options["closed_by"])
         self.active.pop(inp.run_id, None)
 
 
@@ -470,7 +473,7 @@ def test_close_session_completes_with_outcome_none(ledger: _Ledger) -> None:
         assert (c.org, c.namespace, c.run_id) == ("clickhouse", "ns-a", rid("s"))
         assert c.status == "completed" and c.outcome == "none" and c.memories_used == []
         assert c.duration_ms == 0  # from the run's start, which every process shares
-        assert c.metadata == {"closed_by": "mcp_session_end"}  # the ledger holds the calls
+        assert ledger.closed_by == ["mcp_session_end"]  # the ledger holds the calls
         assert len(mcp_runs._RUNS) == 0
 
     asyncio.run(_run())
@@ -1450,9 +1453,9 @@ def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch)
     seen: list[str] = []
     complete = ledger.complete
 
-    async def counted(ch: Any, inp: Any, existing: Any, **_: Any) -> None:
+    async def counted(ch: Any, inp: Any, existing: Any, **options: Any) -> None:
         seen.append(quota_key_var.get())
-        await complete(ch, inp, existing)
+        await complete(ch, inp, existing, **options)
 
     monkeypatch.setattr(h, "_complete", counted)
 

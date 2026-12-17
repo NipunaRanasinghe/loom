@@ -56,7 +56,8 @@ run_complete = Operation(
     input_model=RunCompleteInput,
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
-    # Re-completing appends usage events again; callers complete once.
+    # A close after the client's changes nothing, but two racing on an open run may
+    # each credit its memories.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,

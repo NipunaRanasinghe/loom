@@ -136,12 +136,13 @@ async def test_proposal_lifecycle_on_graded_runs(control_plane_url: str, mint_te
         assert (p1["graded_passes"], p1["graded_fails"], p1["ready"]) == (2, 0, "accept")
         assert listing["policy"]["mode"] == "manual"
 
-        # a re-sent run.complete must not clear the grade (every column carried)
-        await _call(
+        # a run.complete sent again changes nothing, the grade included
+        resent = await _call(
             c,
             "run.complete",
             {**scope, "run_id": run_ids[0], "status": "completed", "memories_used": ["lesson_p1"]},
         )
+        assert resent["already_closed"] is True
         run = (await _call(c, "run.get", {**scope, "run_id": run_ids[0]}))["run"]
         assert run["grade"] == "pass" and run["grade_source"] == "maintainer"
         assert len((await _call(c, "run.list", {**scope, "grade": "ungraded"}))["runs"]) == 1

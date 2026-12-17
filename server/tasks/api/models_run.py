@@ -561,6 +561,10 @@ class RunCompleteOutput(BaseModel):
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int
+    # True when the run's client had closed it already: this call credited and changed
+    # nothing, and `status` and `duration_ms` are the stored close's. A run the server
+    # closed (`metadata.closed_by`) takes one close from its client.
+    already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0
     # memories_used keys left uncredited because memories_delivered did not name them.
@@ -572,7 +576,8 @@ class RunCompleteOutput(BaseModel):
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
     # distinct memory_keys memory.search returned under this run_id — needs
-    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off.
+    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off or the run was already
+    # closed.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0
@@ -904,6 +909,9 @@ class RunRow(ProjectedRow):
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version.
     used_versions: list[str] = Field(default_factory=list)
+    # The memory_keys written under the run's id, read live from `loom.memory` by run.get
+    # and, while the run is active, by run.list; a closed run's run.list row has those its
+    # close counted.
     memories_written: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
@@ -1035,16 +1043,14 @@ class RunStateView(BaseModel):
 class RunGetOutput(BaseModel):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
-    # The run row; `None` when not found.
+    # The run row, its `memories_written` read live; `None` when not found.
     run: RunRow | None = None
-    # Live derivations (not stored on the row): what the run recalled, wrote,
+    # Live derivations (not stored on the row): what the run recalled,
     # observed and cost. Recalled needs the trace log (-1 = off).
     recalled: int = -1
     # Keys memory.search returned under the run plus keys the hooks reported as served;
     # empty when neither is known.
     recalled_keys: list[str] = Field(default_factory=list)
-    # Keys written under this run's id, read live from `loom.memory`.
-    memories_written: list[str] = Field(default_factory=list)
     # Episodic observations (`observe.record`) tagged with this run's id.
     observations: int = 0
     # The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes
@@ -1489,7 +1495,8 @@ class RunListInput(BaseModel):
     # The Runs page folds runs that neither relied on nor wrote a memory, unless they
     # went off the record. Folding on the client, after `limit`, can leave a chatty
     # consumer's page empty: its newest runs are all hollow while filled runs sit
-    # further back. `with` keeps only runs with a relied-on or written memory or an
+    # further back. `with` keeps only runs with a relied-on or written memory (as
+    # `memories_written` counts it: live while the run is active) or an
     # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
     # (default) every run. It is a WHERE clause, so `limit` counts the rows the
     # caller will actually see.

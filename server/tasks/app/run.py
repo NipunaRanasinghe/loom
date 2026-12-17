@@ -99,6 +99,10 @@ _METADATA_LIMIT = 8_000
 # The metadata key a close writes the retain mode it applied under. Only the server's
 # value stands on a closed run: a close writes it over one a client sent.
 RETAIN = "retain"
+# The metadata key that names a close the server made (`idle`, `mcp_idle`,
+# `mcp_session_end`). Only the server writes it: a run closed with it takes one close
+# from its client, and a run closed without it takes none.
+CLOSED_BY = "closed_by"
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -138,13 +142,14 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     """The keys a cut metadata keeps: `implicit` and `subject`, by which a session's run
-    is found and closed, `retain` when it holds a mode, the one a close applied and a row
-    a deferred extraction inserts under the run later takes, `session_run` in its
-    session-run form, which ties a run to the reads of the session it was opened in, and
-    a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
-    run.list never folds the run. Every other key goes, `role` and `recalled_keys`
-    included, which the server also reads from the row."""
-    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
+    is found and closed, `closed_by`, by which a run the server closed takes its client's
+    close, `retain` when it holds a mode, the one a close applied and a row a deferred
+    extraction inserts under the run later takes, `session_run` in its session-run form,
+    which ties a run to the reads of the session it was opened in, and a coding plugin's
+    off-the-record mark (`off_record`, `off_record_spans`), by which run.list never folds
+    the run. Every other key goes, `role` and `recalled_keys` included, which the server
+    also reads from the row."""
+    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", CLOSED_BY) if k in meta}
     # A begin stores the client's own `retain`, of any size: only a mode is kept.
     if meta.get(RETAIN) in run_retention.RETAIN_MODES:
         kept[RETAIN] = meta[RETAIN]
@@ -161,11 +166,13 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
 
 def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
     """The metadata a begin stores: the client's, with its role, and the session run.
-    Only the server writes `session_run`, so one the client sent is dropped: it is the
-    run of the MCP session the call came in, else the one the run's row already names
-    (a begin re-sent outside the session keeps it). Store-write counts are a close's
-    (`run_privacy`): a begin's are dropped."""
-    metadata = {k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, STORE_WRITES)}
+    Only the server writes `session_run` and `closed_by`, so one the client sent is
+    dropped: `session_run` is the run of the MCP session the call came in, else the one
+    the run's row already names (a begin re-sent outside the session keeps it).
+    Store-write counts are a close's (`run_privacy`): a begin's are dropped."""
+    metadata = {
+        k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY, STORE_WRITES)
+    }
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
     session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
@@ -545,9 +552,9 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
             retain="keep",
             # At least 1: 0 means "from the start until now".
             duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
-            metadata={"closed_by": "idle"},
         ),
         existing,
+        closed_by="idle",
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
         # Under FINAL, whatever the insert order, a begin or complete that landed since
@@ -586,9 +593,9 @@ async def _complete_session_run(
             retain="keep",
             # 0: from the run's start, which every web process shares.
             duration_ms=0,
-            metadata={"closed_by": f"mcp_{reason}"},
         ),
         existing,
+        closed_by=f"mcp_{reason}",
         drop_claim=False,  # begin_session_run takes no claim
         # The run id already binds the org, token and session: count every write
         # under it, whoever closes the run.
@@ -855,6 +862,15 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
+    if _closed_by_client(existing):
+        # The client's own close stands: another would credit the run's memories again
+        # and write over its record.
+        return RunCompleteOutput(
+            run_id=input.run_id,
+            status=existing["status"],
+            duration_ms=int(existing.get("duration_ms") or 0),
+            already_closed=True,
+        )
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
@@ -868,6 +884,12 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     return out
 
 
+def _closed_by_client(row: RunLedgerRow) -> bool:
+    """Whether `row` is closed by a close its client sent: one the server made names
+    itself in `closed_by`."""
+    return row.get("status") != "active" and not _parse_metadata(row.get("metadata")).get(CLOSED_BY)
+
+
 async def _complete(
     ch: Any,
     input: RunCompleteInput,
@@ -877,8 +899,10 @@ async def _complete(
     scope: ReadFilters | None = None,
     version: int | None = None,
     idle_since: datetime | None = None,
+    closed_by: str = "",
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
+    `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's.
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
@@ -944,10 +968,12 @@ async def _complete(
 
     meta = _parse_metadata(existing.get("metadata"))
     # `closed_by` names who wrote the close it sits on: a close that replaces that one
-    # carries its own or none.
-    meta.pop("closed_by", None)
-    # `session_run` is the server's, written at the begin: a close cannot set or change it.
-    meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
+    # carries its own or none. `session_run` is the server's, written at the begin: a close
+    # cannot set or change either.
+    meta.pop(CLOSED_BY, None)
+    meta.update({k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY)})
+    if closed_by:
+        meta[CLOSED_BY] = closed_by
     stamp_store_writes(meta, input.metadata, input.org)
     # The mode this close applied, over a caller's own key: a row written under the run
     # after the close takes it (`closed_retain`).
@@ -1541,12 +1567,14 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         turns, unpriced, cost = await runs_store.run_cost(
             ch, input.org, input.namespace, run.session_id, since, until
         )
+    # The row's column holds the writes the close counted, none while the run is active,
+    # and none written after the close: the live read answers.
+    run.memories_written = written
     return RunGetOutput(
         found=True,
         run=run,
         recalled=-1 if recalled is None else len(recalled),
         recalled_keys=recalled or [],
-        memories_written=written,
         observations=observations,
         turns=turns,
         unpriced_turns=unpriced,
@@ -1755,9 +1783,27 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
             total = offset + len(rows)
 
     runs = [_row_to_model(r) for r in rows]
+    await _written_while_active(ch, input, runs)
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     return RunListOutput(runs=runs, total=total, coverage=coverage)
+
+
+async def _written_while_active(ch: Any, input: RunListInput, runs: list[RunRow]) -> None:
+    """Give the page's active runs the keys written under them, read live as run.get reads
+    them: the stored column is written at the close. run.list is refused to a narrowed
+    token, so the read covers the whole namespace."""
+    if input.fields is not None and "memories_written" not in input.fields:
+        return
+    active = [r.run_id for r in runs if r.status == "active"]
+    if not active:
+        return
+    written = await runs_store.written_by_runs(
+        ch, input.org, input.namespace, active, scope=WHOLE_NAMESPACE
+    )
+    for r in runs:
+        if r.status == "active":
+            r.memories_written = written.get(r.run_id, [])
 
 
 async def recent_run_heads(

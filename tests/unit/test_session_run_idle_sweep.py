@@ -67,7 +67,8 @@ async def test_an_idle_run_is_completed_with_outcome_none(monkeypatch) -> None:
     assert ledger.params == [{"idle": 1800, "lim": 500}]
     (c,) = ledger.completes
     assert (c.org, c.namespace, c.run_id) == ("o", "n", "a")
-    assert (c.status, c.outcome, c.metadata) == ("completed", "none", {"closed_by": "mcp_idle"})
+    assert (c.status, c.outcome, c.metadata) == ("completed", "none", {})
+    assert [o["closed_by"] for o in ledger.complete_options] == ["mcp_idle"]
 
 
 @pytest.mark.asyncio
@@ -171,9 +172,11 @@ async def test_closes_racing_for_one_run_judge_nothing(monkeypatch) -> None:
     assert ledger.completes and {c.run_id for c in ledger.completes} == {"a"}
     assert {(c.outcome, c.retain) for c in ledger.completes} == {("none", "keep")}
     # A session's run holds no Keeper claim to drop, and every close counts the
-    # run's writes alike, whoever closes it.
+    # run's writes alike, whoever closes it, and names itself the server's.
     closes = {"drop_claim": False, "scope": WHOLE_NAMESPACE}
-    assert all(options == closes for options in ledger.complete_options)
+    for options in ledger.complete_options:
+        assert options.pop("closed_by") in ("mcp_idle", "mcp_session_end")
+        assert options == closes
 
 
 @pytest.mark.asyncio

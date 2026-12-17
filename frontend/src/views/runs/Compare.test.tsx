@@ -24,7 +24,6 @@ const detail = (runId: string, over: Partial<RunGetResponse> = {}): RunGetRespon
   run: { run_id: runId, status: "active", started_at: "2026-12-15T11:00:00Z" } as RunRow,
   recalled: 0,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   cost_usd: 0,

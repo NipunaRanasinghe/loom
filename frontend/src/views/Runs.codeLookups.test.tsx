@@ -59,7 +59,6 @@ const answer = (run: RunRow | null): RunGetResponse => ({
   run,
   recalled: 0,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   cost_usd: 0,

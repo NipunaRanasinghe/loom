@@ -28,7 +28,7 @@
 // run.get shows the session's observations, writes and cost without the
 // agent doing anything. What only the agent knows — memories_used, a
 // reflection — arrives through the run.complete MCP tool when it calls it;
-// the server treats a second complete on the same run as a replace.
+// the server takes one close a run from its client, so a second changes nothing.
 //
 // Bounded; a viewer-only token gets a 403 and nothing is
 // recorded. LOOM_RUN_LEDGER=off disables.

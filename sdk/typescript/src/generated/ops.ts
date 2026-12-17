@@ -18248,6 +18248,7 @@ export interface RunCompleteOutput {
   run_id: string;
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
+  already_closed?: boolean;
   used_applied?: number;
   undelivered?: number;
   evidence_applied?: number;
@@ -18404,7 +18405,6 @@ export interface RunGetOutput {
   run?: RunRow | null;
   recalled?: number;
   recalled_keys?: string[];
-  memories_written?: string[];
   observations?: number;
   turns?: number;
   unpriced_turns?: number;

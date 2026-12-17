@@ -369,13 +369,13 @@ WHOLE = _row(
     grade_ref=REF,
     graded_at="2030-01-02T08:00:00Z",
     memories_used=[f"k{n}" for n in range(22)],
+    memories_written=["w1", "w2"],
     metadata={"store_writes": 3, "closed_by": "idle", "off_record": True, "note": "n" * 200},
     budget_usd=1.5,
     budget_seconds=600,
 )
 FIGURES = {
     "recalled": -1,
-    "memories_written": ["w1", "w2"],
     "observations": 4,
     "turns": 7,
     "unpriced_turns": 2,
