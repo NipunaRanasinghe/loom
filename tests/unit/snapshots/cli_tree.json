@@ -55569,7 +55569,7 @@
         "deleted": {
          "prog": "loom docs deleted",
          "usage": null,
-         "description": "List the namespace's deleted documents that can still be restored, newest\nfirst, with why each was deleted and the decisions a restore brings back. PREFIX keeps the\naddresses that start with it. Documents deleted for good are not listed.\n\nEach document is one line, then the command that restores it, as `loom call` takes it.\nA document its source's exclusion list names is let back in through the source instead:\na restored copy would be deleted again at the source's next sync.\n\nExit 0 when a document was listed, 1 when none was, 2 when it could not run or the server\ndoes not support it.",
+         "description": "List the namespace's deleted documents that can still be restored, newest\nfirst, with why each was deleted and the decisions a restore brings back. PREFIX keeps the\naddresses that start with it. Documents deleted for good are not listed.\n\nEach document is one line, then the command that restores it, as `loom call` takes it.\nA document its source's exclusion list names is let back in through the source instead:\na restored copy would be deleted again at the source's next sync. A moved document is\nrestored, or moved back, from where it went: a restore here would leave it in both places.\n\nExit 0 when a document was listed, 1 when none was, 2 when it could not run or the server\ndoes not support it.",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,

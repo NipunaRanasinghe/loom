@@ -336,7 +336,7 @@ def test_a_token_scoped_by_ns_write_is_handed_no_name_outside_it(store: _Store) 
             write_namespaces=("col-elsewhere",),
         )
     )
-    with pytest.raises(collections.AuthInsufficientError, match="writes only"):
+    with pytest.raises(collections.AuthInsufficientError, match=r"write set \(ns_write\) must"):
         _create(title="Specs", derive_name=True)
 
 

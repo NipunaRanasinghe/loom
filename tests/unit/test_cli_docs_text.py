@@ -155,6 +155,7 @@ KEYS = {
     "cli.deleted.past_retention",
     "cli.deleted.not_restorable",
     "cli.deleted.let_in",
+    "cli.deleted.move_back",
     "cli.deleted.more",
     "cli.hidden.counts",
     "cli.hidden.effect",

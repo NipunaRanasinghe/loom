@@ -788,7 +788,7 @@ class KnowledgeClient:
         `deleted_source`, `deleted_by` and the decisions a restore brings back
         (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
         `decisions_restorable_ids`). An `excluded` document is let back in through
-        `knowledge.source.exclude` `remove`, not restored.
+        `knowledge.source.exclude` `remove`, and a `moved` one moved back, not restored.
 
         Raises `NotAppliedError` when the server that answered does not know `delimiter`,
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
@@ -925,8 +925,11 @@ class KnowledgeClient:
         to restore), `revision_mismatch`, `not_restorable` (no delete retired it,
         or an erasure reached it), `expired` (the delete is past the 89-day
         window), `purged` (deleted for good for privacy; `purge_cause` says why and
-        `purged_at` when). `original` says whether the stored original downloads
-        again. `if_revision` restores only that deleted revision."""
+        `purged_at` when), `moved` (a move took it to another namespace, which
+        `moved_to` names when the caller reads it; restore it, or move it back, from
+        there).
+        `original` says whether the stored original downloads again. `if_revision`
+        restores only that deleted revision."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         if if_revision is not None:

@@ -2810,7 +2810,7 @@
  "loom docs deleted": [
   "usage: loom docs deleted [-h] [--namespace NAMESPACE] [--org ORG] [--server SERVER] [--profile PROFILE] [--json] [--limit LIMIT] [--cursor CURSOR] [PREFIX]",
   "List the namespace's deleted documents that can still be restored, newest first, with why each was deleted and the decisions a restore brings back. PREFIX keeps the addresses that start with it. Documents deleted for good are not listed.",
-  "Each document is one line, then the command that restores it, as `loom call` takes it. A document its source's exclusion list names is let back in through the source instead: a restored copy would be deleted again at the source's next sync.",
+  "Each document is one line, then the command that restores it, as `loom call` takes it. A document its source's exclusion list names is let back in through the source instead: a restored copy would be deleted again at the source's next sync. A moved document is restored, or moved back, from where it went: a restore here would leave it in both places.",
   "Exit 0 when a document was listed, 1 when none was, 2 when it could not run or the server does not support it.",
   "positional arguments: PREFIX only addresses under it",
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace to act in (default: your token's first namespace) --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --json print the operation's answer --limit LIMIT documents to list (default 50) --cursor CURSOR continue from the cursor a listing printed"

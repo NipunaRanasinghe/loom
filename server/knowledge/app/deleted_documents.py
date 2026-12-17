@@ -253,6 +253,8 @@ def _entry(
         retirement=retirement,
     )
     actor = event.actor if event is not None else retirement.actor if retirement else ""
+    if reason == "moved":  # moved back, never restored: no restore brings its decisions back
+        counts = RestorableCounts(retired=counts.retired)
     link, date = source_fields.served(r["source_link"], r["source_modified_at"])
     return _KnowledgeListEntry(
         namespace=r["namespace"],

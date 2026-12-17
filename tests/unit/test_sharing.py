@@ -1503,13 +1503,19 @@ def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
     monkeypatch.setattr(collections, "account_change", _claimed)
     monkeypatch.setattr(collections, "resolve_subject", lambda *_a, **_k: "sa:ci")
     context.set_current_auth(_person(namespaces=tuple(n for n, _ in ns_roles), ns_roles=ns_roles))
+    # The refusal says what the token's claim must say.
+    bound = r"its role map \(ns_roles\) must name it as writer"
     try:
         named = handle_collection_create(CollectionCreateInput(org=ORG, namespace="col-x"))
-        with pytest.raises(_PastTheToken if creates else AuthInsufficientError):
+        with (
+            pytest.raises(_PastTheToken)
+            if creates
+            else pytest.raises(AuthInsufficientError, match=f"may not write {ORG}/col-x: {bound}")
+        ):
             asyncio.run(named)
         if not creates:
             titled = CollectionCreateInput(org=ORG, title="Q4 plans", derive_name=True)
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AuthInsufficientError, match=bound):
                 asyncio.run(handle_collection_create(titled))
     finally:
         context.set_current_auth(None)

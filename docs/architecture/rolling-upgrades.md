@@ -69,9 +69,9 @@ those tables in ClickHouse as before.
    A moved document's row is a new key (its new namespace). A move N-1 makes after N's
    migration added a `loom.documents` column fills that column from the new key's newest row
    (a document deleted there, or the column's default), not from the source's: the copy
-   lacks that value for good, and a restore of the source, whose deleted row keeps it,
-   brings it back there. A move N makes builds the row with every column; its chunks and
-   table rows are copied with `SELECT *` and keep every column.
+   lacks that value for good, which the source's deleted row keeps. A move N makes builds
+   the row with every column; its chunks and table rows are copied with `SELECT *` and
+   keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
      in the background each time it renews its acknowledgement (every 7.5 s, below),
      and then re-reads the column lists.

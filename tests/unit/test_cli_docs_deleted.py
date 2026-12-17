@@ -121,7 +121,7 @@ def test_a_source_that_may_delete_a_restored_copy_again_says_so(
     assert lines[2].startswith("  restore: ")
 
 
-@pytest.mark.parametrize("reason", ["", "moved", "source_retired"])
+@pytest.mark.parametrize("reason", ["", "source_retired"])
 def test_no_note_for_a_reason_whose_source_cannot_delete_it_again(
     wired: Wire, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
@@ -331,6 +331,18 @@ def test_a_refused_listing_exits_2(wired: Wire, capsys: pytest.CaptureFixture[st
     code, out, _ = docs(capsys, "deleted", "--namespace", "team")
     assert code == 2 and out == ""
     assert len(server.sent("knowledge.list")) == 1
+
+
+def test_a_moved_document_prints_no_restore_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a moved document is offered a restore: the server refuses it, which would
+    leave the document live in both places."""
+    row = _row("moved", deleted_by="dana", decisions_retired=2)
+    _, code, lines, _ = _deleted(wired, capsys, _page(row))
+    assert code == 0
+    assert lines[0].endswith("  moved to another namespace by dana")
+    assert lines[1:] == [CLI_TEXT["cli.deleted.move_back"]]
 
 
 def test_a_copy_past_its_sources_retention_prints_no_restore_command(

@@ -1,5 +1,5 @@
 """knowledge.move: a document goes to another namespace whole (chunks, original,
-metadata), is deleted where it was, and comes back there with knowledge.restore."""
+metadata) and is deleted where it was, where knowledge.restore answers where it went."""
 
 from __future__ import annotations
 
@@ -120,10 +120,15 @@ async def test_a_moved_document_keeps_its_chunks_original_and_metadata(
         )
         assert uri in {h["source_uri"] for h in hits["results"]}
 
-        # Deleted where it was, so a restore there brings it back.
-        restored = await a.knowledge.restore(uri)
-        assert restored["restored"] is True
-        assert _live(ch_client, src, uri) == before
+        # Deleted where it was; a restore there says where it went and brings nothing back,
+        # which would leave it live in both places.
+        refused = await a.knowledge.restore(uri)
+        assert (refused["restored"], refused["reason"], refused["moved_to"]) == (
+            False,
+            "moved",
+            dst,
+        )
+        assert _live(ch_client, src, uri) == []
 
 
 @pytest.mark.asyncio

@@ -4521,6 +4521,11 @@ fn knowledge_restore() {
         "knowledge.restore:reason"
     );
     assert_eq!(
+        encoded["moved_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.restore:moved_to"
+    );
+    assert_eq!(
         encoded["purge_cause"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.restore:purge_cause"

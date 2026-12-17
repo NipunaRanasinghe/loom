@@ -335,14 +335,19 @@ const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
+  moved: "a move took it to another place; restore it from that place's Recently deleted, or move it back",
 };
 
-/** The toast of a restore that left `label` deleted. */
+/** The toast of a restore that left `label` deleted; `movedTo` names the place a move took
+ *  it to, its one restore point, when the caller reads it. */
 function restoreRefusedText(
   label: string,
   r: { reason: RestoreRefusal; purge_cause?: string; purged_at?: string | null },
+  movedTo = "",
 ): string {
   if (r.reason === "purged") return purgedText(label, r.purge_cause, r.purged_at);
+  if (r.reason === "moved" && movedTo)
+    return `${label} was not restored: it was moved to ${movedTo}; restore it from ${movedTo}'s Recently deleted, or move it back`;
   return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
 }
 
@@ -1334,7 +1339,7 @@ export function Documents() {
         );
         reloadAfterWrite();
       } else {
-        toast(restoreRefusedText(label, r), "info");
+        toast(restoreRefusedText(label, r, r.moved_to ? placeLabel(r.moved_to) : ""), "info");
       }
     } catch (e) {
       // Refused for now (another write holds the source, or a delivery may still land, which
@@ -3456,7 +3461,9 @@ export function Documents() {
             </div>
           )}
           {showText && !previewLoading && previewEntry && !previewDoc && !pastPanel && (
-            <div className="text-xs text-text-muted px-1 pb-4">The text could not be read; open the document again.</div>
+            <div className="text-xs text-text-muted px-1 pb-4">
+              The text could not be read; open the document again.
+            </div>
           )}
           {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.

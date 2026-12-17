@@ -20,19 +20,20 @@ from server.core.repo_base import _CHClient, _default_client
 RETIREMENTS_MAX: Final = 10_000
 
 _REMOVAL_EVENTS: Final = """SELECT src AS source_uri,
-       argMax(event_type, at) AS event_type, argMax(actor, at) AS actor, max(at) AS ts
+       argMax(event_type, at) AS event_type, argMax(actor, at) AS actor, max(at) AS ts,
+       argMax(dest, at) AS moved_to
 FROM (
-    SELECT ts AS at, actor, event_type,
+    SELECT ts AS at, actor, event_type, if(namespace = {ns:String}, '', namespace) AS dest,
            arrayJoin(if(JSONHas(subject, 'source_uris'),
                         JSONExtract(subject, 'source_uris', 'Array(String)'),
                         [JSONExtractString(subject, 'source_uri')])) AS src
     FROM loom.audit_log
     WHERE org = {org:String} AND ts >= {since:DateTime64(3)}
-      -- a move's own row is written where the documents went and names where they came
-      -- from: one naming another namespace is a move into this one, not out of it
+      -- a delete's row is written where the document was; a move's own row where the
+      -- documents went, naming where they came from and only the documents that moved
+      -- (the row the transport writes here names every document the call asked for)
       AND ((namespace = {ns:String}
-            AND event_type IN ('knowledge.delete', 'knowledge.bulk_delete', 'knowledge.move')
-            AND JSONExtractString(subject, 'from_namespace') IN ('', {ns:String}))
+            AND event_type IN ('knowledge.delete', 'knowledge.bulk_delete'))
            OR (event_type = 'knowledge.move'
                AND JSONExtractString(subject, 'from_namespace') = {ns:String}))
 )
@@ -45,7 +46,8 @@ async def removal_events(
     org: str, namespace: str, uris: Sequence[str], since: datetime, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest `knowledge.delete`, `knowledge.bulk_delete` or `knowledge.move` row of
-    each address since `since`, with its actor and time: one row per address that has one."""
+    each address since `since`, with its actor and time, and for a move the namespace it
+    went to (`moved_to`, '' for a delete): one row per address that has one."""
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(uris))):
         out += await (ch or _default_client()).query_all(

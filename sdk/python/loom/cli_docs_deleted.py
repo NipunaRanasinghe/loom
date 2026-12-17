@@ -38,7 +38,8 @@ addresses that start with it. Documents deleted for good are not listed.
 
 Each document is one line, then the command that restores it, as `loom call` takes it.
 A document its source's exclusion list names is let back in through the source instead:
-a restored copy would be deleted again at the source's next sync.
+a restored copy would be deleted again at the source's next sync. A moved document is
+restored, or moved back, from where it went: a restore here would leave it in both places.
 
 Exit 0 when a document was listed, 1 when none was, 2 when it could not run or the server
 does not support it."""
@@ -131,6 +132,8 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
             f"{head}  {words}{past}",
             CLI_TEXT["cli.deleted.not_restorable"].format(source=name),
         ]
+    if reason == "moved":  # a restore would leave it in both places
+        return [f"{head}  {words}", CLI_TEXT["cli.deleted.move_back"]]
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))

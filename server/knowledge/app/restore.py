@@ -1,4 +1,6 @@
-"""knowledge.restore: undo a `knowledge.delete` or `knowledge.bulk_delete`.
+"""knowledge.restore: undo a `knowledge.delete` or `knowledge.bulk_delete`. A document a
+`knowledge.move` took elsewhere answers `moved` with where it went, its one restore point:
+restoring it here would leave it live in both places.
 
 It restores only what carries a delete's signature (the revision's chunks listed in
 `loom.chunk_supersessions` at the row's own `superseded_at`), never what an erasure
@@ -22,9 +24,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from server.auth.authz import row_in_scope
 from server.core import org_quota
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.datetimes import as_aware_utc, naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -49,9 +52,11 @@ from server.knowledge.app import (
     document_gate,
     document_removals,
     document_rules,
+    document_state,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id
 from server.knowledge.store import blobs
@@ -152,6 +157,8 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        if (moved_to := await _moved_to(doc, doc.superseded_at)) is not None:
+            return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # An agent's restore of a protected document (a tombstone keeps its protection);
         # the claim's re-read refuses a version other than this one.
         await document_rules.judge(
@@ -410,6 +417,22 @@ async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None
         await chunks_repo.mark_doc_superseded(
             doc.org, doc.namespace, doc.source_uri, only_version=version, when=at
         )
+
+
+async def _moved_to(doc: DocumentRow, deleted_at: datetime) -> str | None:
+    """Where a move took the document, when its delete at `deleted_at` is a move's (the
+    address's newest removal row since then is `knowledge.move`): the namespace, or '' when
+    the caller may not read it, so the answer names no place it cannot see. None for a
+    delete."""
+    since = as_aware_utc(deleted_at) - RETIREMENT_MATCH
+    events = await document_state.removal_events(doc.org, doc.namespace, [doc.source_uri], since)
+    event = events.get(doc.source_uri)
+    if event is None or event.event_type != "knowledge.move":
+        return None
+    there = event.moved_to
+    if there and await row_in_scope(doc.org, there, hides_answer=False):
+        return there
+    return ""
 
 
 def _answer(doc: DocumentRow, **fields: Any) -> KnowledgeRestoreOutput:

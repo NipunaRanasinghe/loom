@@ -1046,7 +1046,11 @@ nothing was deleted.
 
 `knowledge.move` ([moving documents](../features/knowledge.md#moving-documents)) writes each
 document into the namespace it goes to, then deletes it where it was, so a cut-off move
-leaves the document in both places and never in neither. Per document, it reads the place it
+leaves the document in both places and never in neither. A restore where it was answers
+`moved` from the move's own audit row, written once the call's documents have moved: a
+restore before that row lands, or after an audit write that failed (audit writes fail
+open), finds a plain delete and restores the document, which then stands in both places
+as after a cut-off move. Per document, it reads the place it
 goes and answers `exists` for another live document there before it writes anything; under
 the claims it reads both again. It then stores the original and the extraction artifact in
 the new namespace, outside any claim (an original no row names yet is the sweep's, as any

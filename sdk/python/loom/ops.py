@@ -20218,8 +20218,18 @@ class KnowledgeRestoreBody(TypedDict, total=False):
 class KnowledgeRestoreOutput(TypedDict, total=False):
     restored: Required[bool]
     reason: NotRequired[
-        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"]
+        Literal[
+            "",
+            "not_found",
+            "live",
+            "revision_mismatch",
+            "not_restorable",
+            "expired",
+            "purged",
+            "moved",
+        ]
     ]
+    moved_to: NotRequired[str]
     purge_cause: NotRequired[
         Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
     ]

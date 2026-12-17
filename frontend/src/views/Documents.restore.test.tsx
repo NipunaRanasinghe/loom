@@ -141,6 +141,24 @@ describe("Library delete Undo", () => {
     ).toBeInTheDocument();
   });
 
+  it("names the place a move took the document to as the one it is restored from", async () => {
+    api.restoreKnowledge.mockResolvedValue({
+      restored: false,
+      reason: "moved",
+      moved_to: "archive",
+      doc_id: "d1",
+      revision: 2,
+      chunks_restored: 0,
+      original: "none",
+    });
+    await userEvent.click(await deleteRow());
+    expect(
+      await screen.findByText(
+        "Refund escalation was not restored: it was moved to archive; restore it from archive's Recently deleted, or move it back",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("says a document deleted for good for privacy can't be restored, what removed it and when", async () => {
     api.restoreKnowledge.mockResolvedValue({
       restored: false,

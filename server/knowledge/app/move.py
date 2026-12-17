@@ -1,8 +1,9 @@
 """knowledge.move: documents moved to another namespace of the org, each with its chunks
 and their vectors, its original file, its tables and its metadata. The source keeps the
-document deleted, as `knowledge.delete` leaves it, so `knowledge.restore` there brings it
-back. The ordering, a cut-off move and an erasure meanwhile are in
-docs/architecture/failure-and-recovery.md, "Knowledge move"."""
+document deleted, and `knowledge.restore` there answers `moved` from the call's own audit
+row (`_audit_moved`): it is restored, or moved back, from where it went. The ordering, a
+cut-off move and an erasure meanwhile are in docs/architecture/failure-and-recovery.md,
+"Knowledge move"."""
 
 from __future__ import annotations
 

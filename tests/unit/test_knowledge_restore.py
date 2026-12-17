@@ -88,6 +88,10 @@ class _World:
         # The address's removed and purged records, per read (the last one repeats).
         self.removal_reads: list[list[Removal]] = [[]]
         self.removal_calls = 0
+        # The address's newest delete or move row since its tombstone, and the namespaces
+        # the caller reads.
+        self.events: dict[str, Any] = {}
+        self.readable: set[str] = set()
         w = self
 
         async def emit_strict(
@@ -186,6 +190,15 @@ class _World:
         monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
         monkeypatch.setattr(restore.audit, "emit", emit)
         monkeypatch.setattr(restore.document_removals, "removed_records_of", removed_records_of)
+
+        async def removal_events(*_a: Any) -> dict[str, Any]:
+            return w.events
+
+        async def row_in_scope(_org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
+            return namespace in w.readable
+
+        monkeypatch.setattr("server.knowledge.app.document_state.removal_events", removal_events)
+        monkeypatch.setattr(restore, "row_in_scope", row_in_scope)
 
 
 def _restore(**over: Any) -> Any:
@@ -343,6 +356,28 @@ def test_a_held_source_is_refused_as_busy(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(BackendUnavailableError):
         _restore()
     assert not w.inserted
+
+
+def test_a_moved_document_is_not_restored_and_says_where_it_went(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restore brings back a document a move took to another namespace: it
+    would then be live in both places."""
+    from server.knowledge.app.document_state import RemovalEvent
+
+    w = _World(monkeypatch, _doc())
+    moved = RemovalEvent("knowledge.move", "human:ana", _AT.replace(tzinfo=UTC), "col-q3")
+    w.events, w.readable = {"doc://a": moved}, {"col-q3"}
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to, out.doc_id) == (False, "moved", "col-q3", "d1")
+    assert (w.inserted, w.unretired, w.records) == ([], [], [])
+    assert w.notes[-1]["reason"] == "moved"
+    # A place the caller cannot read is not named.
+    w.readable = set()
+    assert (_restore().reason, _restore().moved_to) == ("moved", "")
+    # A delete's row restores.
+    w.events = {"doc://a": moved._replace(event_type="knowledge.delete", moved_to="")}
+    assert _restore().restored
 
 
 def test_a_delete_past_the_window_is_expired(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -159,6 +159,24 @@ async def test_a_persons_delete_names_them_to_a_writer_only(world: _World) -> No
     assert row["deleted_by"] == ""
 
 
+async def test_a_moved_document_offers_no_decisions_to_restore(world: _World) -> None:
+    """Fails when a moved document's retired decisions are offered to a restore, which the
+    server refuses for a moved document: its decisions come back with a move back."""
+    world.rows = [doc("q4.md")]
+    world.events = {
+        "q4.md": RemovalEvent("knowledge.move", "human:ana", AT.replace(tzinfo=UTC), "col-q3")
+    }
+    world.counts = {
+        "q4.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    (row,) = (await world.page()).rows
+    assert row["deleted_reason"] == "moved"
+    assert (row["decisions_retired"], row["decisions_restorable"]) == (4, 0)
+    assert (row["decisions_restorable_until"], row["decisions_restorable_ids"]) == (None, [])
+
+
 async def test_a_document_removed_for_privacy_is_not_listed(world: _World) -> None:
     world.rows = [doc("gone.md", doc_id="d1"), doc("kept.md")]
     world.records = {"gone.md": [_privacy("gone.md", "d1")]}

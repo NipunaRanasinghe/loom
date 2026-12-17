@@ -111,11 +111,13 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
 
 class RemovalEvent(NamedTuple):
     """How an address last left its namespace, by its audit row: a `knowledge.delete`,
-    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC)."""
+    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC), and for a move
+    the namespace it went to ('' for a delete)."""
 
     event_type: str
     actor: str
     ts: datetime
+    moved_to: str = ""
 
 
 async def removal_events(
@@ -129,7 +131,7 @@ async def removal_events(
     rows = await deletions.removal_events(org, namespace, list(uris), since)
     return {
         str(r["source_uri"]): RemovalEvent(
-            str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"])
+            str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
         for r in rows
     }

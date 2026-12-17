@@ -677,7 +677,14 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+export type RestoreRefusal =
+  | "not_found"
+  | "live"
+  | "revision_mismatch"
+  | "not_restorable"
+  | "expired"
+  | "purged"
+  | "moved";
 
 /** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
 export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
@@ -697,6 +704,8 @@ export type KnowledgeRestoreResult = {
   /** With reason `purged`: when it was purged, or when it was removed while its purge is
    *  still to run (UTC). */
   purged_at?: string | null;
+  /** With reason `moved`: the namespace it went to, when the caller reads it; "" otherwise. */
+  moved_to?: string;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an

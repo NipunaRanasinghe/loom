@@ -468,6 +468,9 @@ CLI_TEXT: Mapping[str, str] = {
         "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
     ),
     "cli.deleted.let_in": "  let back in: {command}",
+    "cli.deleted.move_back": (
+        "  not restorable here: restore it, or move it back, from where it went"
+    ),
     "cli.deleted.more": "more: {command}",
     # `loom docs from-code`: a drafted document, who publishes it and the review commands;
     # a tree's rows, why it stopped and the command that goes on; what was left out.
