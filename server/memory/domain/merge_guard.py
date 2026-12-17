@@ -52,19 +52,21 @@ _COMMON_STARTERS = frozenset(
     "she he they it we you i this that these those her his their its our your my "
     "there here then now yes no not later earlier last first next also however".split()
 )
-# "cant" and "wont" are words of their own, so an apostrophe-less contraction is listed.
+# "not only" and "not just" affirm; a contraction counts with either apostrophe or none.
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|no|none|nobody|nothing|nowhere|neither|nor|cannot|without|"
-    r"stopped|quit|\w+n['\u2019]t|(?:do|does|did|is|was|are|were|has|have|had|would|"
-    r"should|could)nt)\b",
+    r"\b(?:not(?!\s+(?:only|just)\b)|never|no longer|no|none|nobody|nothing|nowhere|"
+    r"neither|nor|cannot|without|stopped|quit|\w+n['\u2019]t|(?:do|does|did|is|was|are|"
+    r"were|has|have|had|would|should|could|ca|wo|ai|must|need|sha)nt)\b",
     re.I,
 )
 
 
 def negates(text: str) -> bool:
-    """Whether `text` states a negation: "not", "never", "no", "no longer", "none",
-    "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without", "stopped",
-    "quit" or a "n't" contraction, with either apostrophe or none ("doesnt")."""
+    """Whether `text` states a negation: "not" (but not "not only" or "not just"),
+    "never", "no", "no longer", "none", "nobody", "nothing", "nowhere", "neither", "nor",
+    "cannot", "without", "stopped", "quit" or a "n't" contraction, with either apostrophe
+    or none ("doesnt", "wont"). A word test: negation by meaning ("fails to") is not
+    read, and "no doubt" is."""
     return _NEGATION_RE.search(text) is not None
 
 

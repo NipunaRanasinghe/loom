@@ -226,6 +226,8 @@ _NEGATED = [
         "The importer retries neither uploads nor downloads",
     ),
     ("The importer skips failed uploads", "The importer doesnt skip failed uploads"),
+    ("The build starts on push", "The build wont start on push"),
+    ("Uploads are resumable in Safari", "Uploads are resumable (not in Safari)"),
 ]
 
 

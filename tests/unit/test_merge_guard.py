@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.memory.domain.merge_guard import distinguishing_values, merge_preserves
+from server.memory.domain.merge_guard import distinguishing_values, merge_preserves, negates
 
 
 def test_values_are_extracted_by_kind() -> None:
@@ -72,14 +72,25 @@ def test_counts_name_the_kinds_lost_and_never_the_values() -> None:
         "The bot doesnt merge it.",
         "The bot merges nothing.",
         "The bot merges neither branch.",
+        "The bot merges it for nobody.",
+        "The bot merges it nowhere.",
+        "The bot wont merge it.",
+        "The bot cant merge it.",
     ],
 )
 def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
     assert not merge_preserves([negated], "The bot merges it.").ok
 
 
-@pytest.mark.parametrize("plain", ["The client wants it.", "The bot can merge it.", "It is noted."])
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "The client wants it.",
+        "The bot can merge it.",
+        "It is noted.",
+        "The importer not only retries uploads but also resumes them.",
+        "The guard checks not just dates.",
+    ],
+)
 def test_words_that_only_look_negative_are_no_negation(plain: str) -> None:
-    from server.memory.domain.merge_guard import negates
-
     assert not negates(plain)

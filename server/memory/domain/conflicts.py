@@ -209,8 +209,10 @@ def same_content_words(a: str, b: str) -> bool:
     its words hold all of the other's ("supports X" / "does not support X"); a
     negation on one side only counts wherever it stands, so a restatement that adds
     a negated clause goes to the conflict check too."""
+    if negates(a) != negates(b):  # before the asides go: "resumable (not in Safari)"
+        return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
-    if values_differ(a, b) or negates(a) != negates(b):
+    if values_differ(a, b):
         return False
 
     def words(t: str) -> set[str]:
