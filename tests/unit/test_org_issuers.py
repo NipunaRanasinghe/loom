@@ -34,12 +34,21 @@ from server.identity.app import org_issuers as handlers
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests import end_user_issuer
+from tests.unit.principals import acting_as, principal
 
 ISSUER = "https://chat.acme.example"
 JWKS = "https://chat.acme.example/.well-known/jwks.json"
 GLOBEX_JWKS = "https://keys.globex.example/jwks"
 _PRIVATE, _PUBLIC = end_user_issuer.new_key()
 _GLOBEX_PRIVATE, _GLOBEX_PUBLIC = end_user_issuer.new_key()
+
+
+@pytest.fixture(autouse=True)
+def _platform_admin():
+    """These ops change how the org's people sign in: a platform admin calls them here
+    (`org_admin.own_authority`)."""
+    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+        yield
 
 
 def _jwk(public_pem: str) -> dict[str, Any]:

@@ -26,7 +26,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app.org_admin import one_org
+from server.identity.app.org_admin import one_org, own_authority
 from server.settings import settings
 
 
@@ -76,6 +76,7 @@ async def _refuse_issuer(issuer: str) -> None:
 async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
     org = input.org
     one_org(org)
+    own_authority(org)
     _require_postgres()
     if refusal := org_connections.serve_refusal():
         raise PreconditionFailedError(refusal)
@@ -131,6 +132,7 @@ async def handle_get(input: OrgSsoGetInput) -> OrgSsoOutput:
 
 async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_postgres()
     return OrgSsoDeleteOutput(
         deleted=await org_connections.delete(input.org, input.connection_id),

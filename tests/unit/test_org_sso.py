@@ -21,8 +21,17 @@ from server.identity.api.models_org_sso import (
 from server.identity.app import org_sso
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.principals import acting_as, principal
 
 ISSUER = "https://idp.acme.example"
+
+
+@pytest.fixture(autouse=True)
+def _platform_admin():
+    """These ops change how the org's people sign in: a platform admin calls them here
+    (`org_admin.own_authority`)."""
+    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+        yield
 
 
 class _Table:

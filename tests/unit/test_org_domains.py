@@ -33,6 +33,15 @@ from server.identity.api.models_org_domains import (
 from server.identity.app import org_domains
 from server.router import identity_routes
 from server.settings import settings
+from tests.unit.principals import acting_as, principal
+
+
+@pytest.fixture(autouse=True)
+def _platform_admin():
+    """These ops change how the org's people sign in: a platform admin calls them here
+    (`org_admin.own_authority`)."""
+    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+        yield
 
 
 # ── one spelling of a domain ──────────────────────────────────────────────

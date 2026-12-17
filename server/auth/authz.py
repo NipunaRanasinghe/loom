@@ -1177,19 +1177,20 @@ async def _platform_covers(
     org the same way (`org_reach`). The gate asks it after mirrors, code stores,
     collections, delegated tokens and restricted namespaces have gone to their own checks.
 
-    For a viewer check, a repository is a configured or snapshot entry (`code_entry`), so
-    the read check of a member write (`member_writes`) stays the grant's. At writer or
-    above (a write, or a read's admin check), a check outside the token's `ns_write` claim
-    is not covered, and the registry row is read at the call (inside
-    `directory.repositories_read_once`, read for the whole org at the scope's first check
-    in it); when that registry read fails it raises `ClassificationUnavailable`, which
-    the gate answers with a 503 unless a grant admits the call. A blank, `-` or `*` org
-    is no tenant. Only a token that wields the role holds this authority
-    (`platform_reach`), or one of `org` holding org_admin that its principal uses itself
-    (`org_reach`)."""
+    For a platform admin's viewer check, a repository is a configured or snapshot entry
+    (`code_entry`): it reads every repository anyway, and the read check of a member write
+    (`member_writes`) stays the grant's. At writer or above (a write, or a read's admin
+    check), a check outside the token's `ns_write` claim is not covered, and the registry
+    row is read at the call (inside `directory.repositories_read_once`, read for the whole
+    org at the scope's first check in it); so is it for an org admin's viewer check, which
+    nothing else keeps from a repository the snapshot does not hold yet. When that
+    registry read fails it raises `ClassificationUnavailable`, which the gate answers with
+    a 503 unless a grant admits the call. A blank, `-` or `*` org is no tenant. Only a
+    token that wields the role holds this authority (`platform_reach`), or one of `org`
+    holding org_admin that its principal uses itself (`org_reach`)."""
     if not own_reach(auth, org):
         return False
-    if required_role.value < Role.WRITER.value:
+    if required_role.value < Role.WRITER.value and platform_reach(auth, org):
         repository = _is_code_namespace(org, namespace)
     elif _reach_covers(auth, required_role, org, namespace, repository=False):
         repository = await directory().is_repository(org, namespace)  # read only where it decides

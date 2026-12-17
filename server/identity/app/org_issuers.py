@@ -21,7 +21,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
-from server.identity.app.org_admin import one_org
+from server.identity.app.org_admin import one_org, own_authority
 from server.settings import settings
 
 
@@ -63,6 +63,7 @@ async def _refuse(issuer: str, jwks_url: str | None) -> None:
 
 async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_postgres()
     await _refuse(input.issuer, input.jwks_url)
     audiences = None if input.audiences is None else sorted(set(input.audiences))
@@ -94,6 +95,7 @@ async def handle_get(input: OrgIssuersGetInput) -> OrgIssuersOutput:
 
 async def handle_delete(input: OrgIssuersDeleteInput) -> OrgIssuersDeleteOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_postgres()
     return OrgIssuersDeleteOutput(
         deleted=await org_issuers.delete(input.org, input.issuer),

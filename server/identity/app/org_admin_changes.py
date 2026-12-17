@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.auth import authz, org_claims, revocation, subject_revocation
+from server.auth import org_claims, revocation, subject_revocation
 from server.auth.context import current_auth
 from server.core import org_admins
 from server.core.errors import (
@@ -19,7 +19,7 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.identity.api.models_org_admins import OrgAdminChangeInput, OrgAdminChangeOutput
-from server.identity.app.org_admin import one_org
+from server.identity.app.org_admin import one_org, own_authority
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -103,11 +103,7 @@ def _changer(org: str) -> str:
     auth = current_auth()
     if not settings.auth_actually_required() or auth is None:
         raise AuthInsufficientError("org admins need a server with sign-in on")
-    if not (authz.is_platform_admin(auth) or authz.org_reach(auth, org)):
-        raise AuthInsufficientError(
-            f"changing the org admins of org {org!r} needs an org admin of it signed in "
-            "itself, or a platform admin"
-        )
+    own_authority(org)
     if not org_admins.kept():
         raise OrgRegistryUnavailableError(
             "this deployment keeps no org admins: under LOOM_STORAGE_AUTHORITY=postgres they "

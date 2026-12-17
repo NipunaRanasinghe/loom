@@ -1295,7 +1295,7 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Platform authority covers a check at writer or above only where the repository
+    """Platform authority covers a check at writer or above (an org admin's at viewer too) only where the repository
     registry holds no active row for the namespace that is not a maintainer's access row
     (`repo_registry.registered`, read at the check, or `registered_namespaces` once per
     org for a rollup). Unit fakes answer statements by shape, so the registry holds no

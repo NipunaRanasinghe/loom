@@ -33,7 +33,7 @@ from server.identity.api.models_org_domains import (
     OrgDomainVerifyInput,
     OrgDomainVerifyOutput,
 )
-from server.identity.app.org_admin import one_org
+from server.identity.app.org_admin import one_org, own_authority
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -79,6 +79,7 @@ def _claimable(value: str) -> str:
 
 async def handle_add(input: OrgDomainAddInput) -> OrgDomainAddOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_router()
     domain = _claimable(input.domain)
     return OrgDomainAddOutput(
@@ -91,6 +92,7 @@ async def handle_add(input: OrgDomainAddInput) -> OrgDomainAddOutput:
 
 async def handle_verify(input: OrgDomainVerifyInput) -> OrgDomainVerifyOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_router()
     domain = _claimable(input.domain)
     try:
@@ -121,6 +123,7 @@ async def handle_list(input: OrgDomainListInput) -> OrgDomainListOutput:
 
 async def handle_remove(input: OrgDomainRemoveInput) -> OrgDomainRemoveOutput:
     one_org(input.org)
+    own_authority(input.org)
     _require_router()
     domain = _domain(input.domain)
     removed = await identity_index.domain_release(input.org, domain)
