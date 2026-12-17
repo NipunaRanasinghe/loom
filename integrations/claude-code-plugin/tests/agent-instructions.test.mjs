@@ -1107,6 +1107,20 @@ test("a write or an import line through a link names the file it lands in, also 
   assert.equal(fs.readFileSync(empty, "utf8"), "@AGENTS.md\n");
 });
 
+test("a write to a missing file under a linked .claude folder names the file in the folder the link names", () => {
+  // The root's CLAUDE.md imports .claude/AGENTS.md, which the folder the link names does not hold yet.
+  const root = plant({ "CLAUDE.md": "Mine.\n\n@.claude/AGENTS.md\n" });
+  const shared = scratch();
+  fs.symlinkSync(shared, path.join(root, ".claude"), "junction");
+  const agents = path.join(root, ".claude", "AGENTS.md");
+  const landed = path.join(fs.realpathSync(shared), "AGENTS.md");
+  assert.equal(
+    setup(root, [], { LOOM_MODE: "code" }).stdout,
+    `loom: wrote the Loom block to ${agents} (through a symbolic link, in ${landed})\n`,
+  );
+  assert.equal(fs.readFileSync(landed, "utf8"), `${BLOCK}\n`);
+});
+
 test("a write that fails after another names the file setup wrote first", (t) => {
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));

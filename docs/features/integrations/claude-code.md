@@ -769,15 +769,15 @@ What a run of setup does and leaves alone:
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
   checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name
-  the command, except for a `CLAUDE.md` a link shares, where they say to move the block
-  yourself. Neither appears in memory mode or in a checkout a lookup found in no index,
-  nor where prompts get pointers and the file holds no block. The SessionStart line
-  appears only when that session's own lookup found the checkout in an index: not in a
-  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
-  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
-  declines the block and for a harness that runs each session in a fresh directory. No
-  hook writes to the repository, and the command the line names prints the change
-  without making it.
+  the command, except, where prompts get no pointers, for a `CLAUDE.md` a link shares,
+  where they say to move the block yourself. Neither appears in memory mode or in a
+  checkout a lookup found in no index, nor where prompts get pointers and the file holds
+  no block. The SessionStart line appears only when that session's own lookup found the
+  checkout in an index: not in a checkout with no git remote, with `LOOM_CODE_MAP=false`,
+  or when the lookup did not answer. `LOOM_SETUP_LINE=off` drops the SessionStart line,
+  for a repository that declines the block and for a harness that runs each session in a
+  fresh directory. No hook writes to the repository, and the command the line names
+  prints the change without making it.
 - **Repository documents off.** When the session's lookup found that the repository's
   own Markdown files are not Loom documents, setup prints one more line: `loom:` and the
   server's notice, which says what turning them on does and who can, with the
@@ -795,14 +795,15 @@ occurred.
 
 ### Where prompts get pointers
 
-Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at
-its default in a checkout whose own repository is indexed, or `on`) setup adds no
-block, and shows the one it finds to remove, as `--remove` does; `--write` removes it. Where that leaves a `CLAUDE.md`
-without text, Claude Code reads the `AGENTS.md` beside it, so a block in that file goes
-in the same run. A line that imports `AGENTS.md` stays: it may be your own. Neither setting covers an index that is
-still being built or that stopped on an error: searches of it are incomplete, so a
-prompt there may get no pointers. The `pointers` line of `/clickhouse-loom:loom-status` warns of
-such an index, and setup prints the block there until a lookup finds the index ready.
+Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at its
+default in a checkout whose own repository is indexed, or `on`) setup adds no block, and
+shows the one it finds to remove, as `--remove` does; `--write` removes it. Where that
+leaves a `CLAUDE.md` without text, Claude Code reads the `AGENTS.md` beside it, so a
+block in that file goes in the same run. A line that imports `AGENTS.md` stays: it may be
+your own. Neither setting covers an index that is still being built or that stopped on an
+error: searches of it are incomplete, so a prompt there may get no pointers. The
+`pointers` line of `/clickhouse-loom:loom-status` warns of such an index, and setup
+prints the block there until a lookup finds the index ready.
 The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
 ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
@@ -833,13 +834,14 @@ have no option: there setup reads `LOOM_PROMPT_PACK`. Under `on` it adds no bloc
 Under `auto`, the default, it adds none where the hooks' last repository lookup found
 the checkout's own repository in an index of the Loom they talk to, which is where its
 prompts get pointers, and the block anywhere else; it makes no lookup of its own. Under
-`off` it adds the block, and under either other setting where that lookup found an
-index that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
-the SessionStart line and `/clickhouse-loom:loom-status` say so, and `/clickhouse-loom:loom-setup` shows how
-to take it out, and takes it out with `--write`. Under `auto` both leave a current block
-alone: the block is in a file of the repository that a clone of it and a clone of a fork of it share, and the fork's prompts
-get no pointers. They still name a block from an older plugin or with edits, and a
-`CLAUDE.md` that holds only the block beside an `AGENTS.md` with text of its own. Commit
+`off` it adds the block, and under either other setting where that lookup found an index
+that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
+the SessionStart line and `/clickhouse-loom:loom-status` say so, and
+`/clickhouse-loom:loom-setup` shows how to take it out, and takes it out with `--write`.
+Under `auto` both leave a current block alone: the block is in a file of the repository
+that a clone of it and a clone of a fork of it share, and the fork's prompts get no
+pointers. They still name a block from an older plugin or with edits, and a `CLAUDE.md`
+that holds only the block beside an `AGENTS.md` with text of its own. Commit
 the file as the checkouts most of the team works in need it. Setup's line names what it
 read: the `prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
 repository. Under `on` the choice between writing the block and removing it depends on
@@ -865,9 +867,9 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 Check the setup in this order:
 
 1. Where prompts get no code pointers, check that the repository's `CLAUDE.md`, or its
-   `AGENTS.md` where no `CLAUDE.md` holds text
-   or one imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
-   `/clickhouse-loom:loom-setup` prints it, and writes it with `--write`. Without it the agent rarely calls a Loom code tool. With
+   `AGENTS.md` where no `CLAUDE.md` holds text or one imports `AGENTS.md`, holds [the
+   instruction block](#the-instruction-block); `/clickhouse-loom:loom-setup` prints it,
+   and writes it with `--write`. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
    Where prompts get the index's pointers there is no block, and the agent

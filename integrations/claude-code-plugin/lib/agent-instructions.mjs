@@ -244,7 +244,7 @@ function tried(read) {
 }
 
 /** Whether `file` has another name through a hard link, which changes with
- *  it; false where it cannot be read. */
+ *  it; false where `statSync` fails (a missing file). */
 function hardLinked(file) {
   return (tried(() => statSync(file).nlink) ?? 1) > 1;
 }
