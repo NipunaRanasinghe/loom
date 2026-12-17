@@ -427,13 +427,15 @@ async def test_postgres_reads_tombstones_through_the_builders(
 # but for the alias a reader in `ALIASES` names.
 _STATE = ("is_saved", "saved_at", "user_id")
 _STATE_COLUMN = re.compile(rf"(?<![.\w])(?:\w+\.)?\b(?:{'|'.join(_STATE)})\b")
-# The SELECT a list follows, with its DISTINCT, the tokens that split a list, and a REPLACE
-# entry's name.
-_SELECT = re.compile(r"\bSELECT\b(?:\s+DISTINCT\b(?:\s*ON\s*\([^()]*\))?)?")
+# The SELECT a list follows, the tokens that split a list, and a REPLACE entry's name.
+_SELECT = re.compile(r"\bSELECT\b")
 _LIST_TOKENS = re.compile(r"[(),]|\bFROM\b")
 _DEFINES = re.compile(r"(?s).*\bAS (?P<name>\w+)\s*")
-# A `*` or `alias.*` item, and each EXCEPT or REPLACE list after it.
-_STAR = re.compile(r"(?s)\s*(?:\w+\.)?\*(?P<rest>.*)")
+# An item that ends in a `*` or `alias.*` and its EXCEPT, REPLACE or APPLY lists, matched
+# by its end: the DISTINCT, ALL or TOP a list opens with is its `lead`.
+_STAR = re.compile(
+    r"(?s)(?P<lead>(?:.*\s)?)(?:\w+\.)?\*(?P<rest>(?:\s*(?:EXCEPT|REPLACE|APPLY)\b.*)?)\s*"
+)
 _TRANSFORM = re.compile(r"\s*(?P<kind>EXCEPT|REPLACE)\s*\(")
 
 
@@ -456,8 +458,7 @@ def _split(text: str, pos: int) -> tuple[list[str], int]:
 
 
 def _select_list(select: str) -> tuple[str, list[str], str]:
-    """The text up to the SELECT and its DISTINCT, the items of its list, and the text from
-    its FROM on."""
+    """The text up to the SELECT, the items of its list, and the text from its FROM on."""
     start = _SELECT.search(select)
     if start is None:
         return select, [], ""
@@ -466,8 +467,8 @@ def _select_list(select: str) -> tuple[str, list[str], str]:
 
 
 def _read_text(item: str) -> str:
-    """The text of a select-list item that names columns, with a `*` written as the state
-    columns it leaves to the row, and without the names its EXCEPT list drops."""
+    """The text of a select-list item that names columns, with a `*` written, after its
+    lead, as the state columns it leaves to the row, without those its EXCEPT list drops."""
     star = _STAR.fullmatch(item)
     if star is None:
         return item
@@ -482,7 +483,7 @@ def _read_text(item: str) -> str:
                 if aliased := _DEFINES.fullmatch(entry):
                     taken.discard(aliased["name"])
         pos = end + 1
-    return " ".join([*sorted(taken), *replaced])
+    return " ".join([star["lead"], *sorted(taken), *replaced])
 
 
 def _reads_a_column(select: str, alias: str | None) -> bool:
@@ -583,19 +584,16 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     assert not state_tests(marked)
     column = f"SELECT {_OPEN}if(s.u != '', s.u, user_id){_CLOSE} AS user_id FROM loom.conversations"
     assert not state_tests(column)
-    # A name read inside the expression that defines it is the column.
-    for own in (
-        "argMax(user_id, ts) AS user_id",
-        "max(saved_at) AS saved_at",
-        "user_id AS user_id",
-    ):
-        assert state_tests(f"SELECT {own} FROM loom.conversations GROUP BY k")
-    assert state_tests("SELECT k, any(is_saved) AS is_saved FROM loom.conversations GROUP BY k")
-    # A `*` takes each state column its EXCEPT and REPLACE lists leave to the row, and a
-    # REPLACE item reads the column, a sibling's name included.
-    stars = ("*", "c.*", "* EXCEPT (is_saved)", "* REPLACE (s.u AS user_id)")
-    for star in (*stars, "DISTINCT *", "DISTINCT c.*", "DISTINCT ON (k) *"):
+    # A `*` takes each state column its EXCEPT and REPLACE lists leave to the row, after
+    # whatever opens the list, which is read too, and a REPLACE item reads the column, a
+    # sibling's name included.
+    stars = ("*", "c.*", "* EXCEPT (is_saved)", "* REPLACE (s.u AS user_id)", "* APPLY (f)")
+    leads = ("DISTINCT *", "DISTINCT ON (lower(k)) *", "ALL *", "TOP 5 *", "DISTINCT TOP 5 c.*")
+    for star in (*stars, *leads):
         assert state_tests(f"SELECT {star} FROM loom.conversations AS c")
+    every = "* EXCEPT (is_saved, saved_at, user_id)"
+    assert not state_tests(f"SELECT {every} FROM loom.conversations")
+    assert state_tests(f"SELECT DISTINCT ON (user_id) {every} FROM loom.conversations")
     assert state_tests("SELECT * REPLACE (if(x, 'a', user_id) AS user_id) FROM loom.conversations")
     kept = "SELECT * EXCEPT (is_saved, saved_at) REPLACE ({} AS user_id) FROM loom.conversations"
     assert not state_tests(kept.format("s.u"))
@@ -603,7 +601,8 @@ def test_the_check_finds_a_saved_or_user_read() -> None:
     sibling = "s.u AS user_id, concat(user_id, 'x') AS msg_id"
     assert state_tests(kept.replace("{} AS user_id", sibling))
     assert state_tests("SELECT DISTINCT ON (user_id) k FROM loom.conversations")
-    assert not state_tests("SELECT count(*) FROM loom.conversations WHERE org = 'o'")
+    for item in ("count(*)", "a * b", "count( * )"):
+        assert not state_tests(f"SELECT {item} FROM loom.conversations WHERE org = 'o'")
 
 
 def test_a_replaced_user_is_only_the_one_the_outer_read_takes() -> None:

@@ -648,9 +648,10 @@ tombstone heads; save and unsave write saved heads and version rows of the
   those whose `user_id` is nobody's or the saver's, by lightweight `DELETE`, then
   releases the head (`release_saved`) (`server/knowledge/app/state_saves.py`). Postgres
   cannot store a head for some keys and savers (see the copy below), so such a save answers
-  422; another user may still save the message. The boot copy may have written such a save
-  to the projection alone. Its saver's unsave reads that saved version and writes the
-  unsaved version to the projection in a waited insert, at a version past the saved one.
+  422; another user may still save the message. The boot copy may have written that saver's
+  earlier save to the projection alone. The saver's unsave reads that saved version and
+  writes the unsaved version to the projection in a waited insert, at a version past the
+  saved one.
   Each holds `saved_message_write_lock` and publishes as the tombstones do.
   The point reads of one key's saved state (`saved_message_owner`, `message_state`) read its
   head, so a save's replay decides from it. An append that finds its key saved claims the
