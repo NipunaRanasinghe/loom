@@ -114,6 +114,14 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
     return tx[2:]
 
 
+def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+    """A user page's statements after its lock and its plan mode: each page plans its read
+    with the user's keys, never a generic plan."""
+    rest = _locked(tx)
+    assert rest[0] == ("SET LOCAL plan_cache_mode = force_custom_plan", ())
+    return rest[1:]
+
+
 def _ids(n: int, size: int, start: int = 0) -> list[dict[str, Any]]:
     return [{"report_id": f"r{start + i:04}", "size": size} for i in range(n)]
 
@@ -222,7 +230,7 @@ def test_a_user_page_deletes_what_the_user_filed_and_clears_the_user_from_the_re
     conn = _Conn([page])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1", "Ünn", "u\x00"])) == 9
-    (read, drop, clear), mark = (_locked(tx) for tx in conn.transactions)
+    (read, drop, clear), mark = _planned(conn.transactions[0]), _locked(conn.transactions[1])
     assert read == (
         steps_pg._REPORTS_USER_PAGE,
         ("o", ["o/u1", "o/ünn"], settings.pg_erasure_page_rows),
@@ -264,7 +272,8 @@ def test_a_user_page_keeps_its_leading_rows_and_reads_the_rest_next(
     conn = _Conn([rows, rows[2:]])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1"])) == 3
-    first, second, mark = (_locked(tx) for tx in conn.transactions)
+    first, second = (_planned(tx) for tx in conn.transactions[:2])
+    mark = _locked(conn.transactions[2])
     assert first[1][1][2] == ["r0", "r1"] and second[1][1][2] == ["r2"]
     assert mark == [("MARK", ("o",))]
 

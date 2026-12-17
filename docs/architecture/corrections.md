@@ -896,6 +896,19 @@ an erasure.
 Both steps run inside the write fence, after any write in flight, and the residue census
 counts the table in both scopes.
 
+Under the Postgres authority the step `pg_corrections.delete`
+(`server/erasure/store/steps_pg.py`) does the same to the corrections' Postgres table after
+the ClickHouse step, a page per transaction that holds the org's corrections lock
+(`pg.CORRECTIONS_LOCK_KEY`) alone; a caller of the table's writes
+(`server/knowledge/store/pg_corrections.py`) must hold it shared. A page stops at
+`pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, plans
+included, so such a writer waits for one bounded page. A user's pages read only the
+corrections that name the user, through the GIN index on `person_keys`: `<org>/<name>` for
+each person in `people`, the user id and `decided_by`, lower-cased, which every write of a
+row sets. The Postgres row is the newest version alone, and a stage only adds to `people`,
+so the row names everyone a correction rests on. A cleared correction keeps its version. No
+op writes the Postgres table yet, so the step finds no row there.
+
 ## Rolling upgrades
 
 A build one release behind has no op, no reader and no erasure step for the table. While

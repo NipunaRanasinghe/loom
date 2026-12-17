@@ -7883,6 +7883,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/integration/test_pg_reports_writes.py` check the paths; the mixed-version
      gate does not check this rule.
 
+404. **Corrections have a Postgres table under the Postgres authority** (`loom.corrections`,
+     Postgres migration `088_corrections.sql`): N holds the table and its erasure step
+     `pg_corrections.delete`, which deletes a namespace's corrections and those that rest on
+     a user, and clears the user's name and words from the corrections they only decided, a
+     page per transaction under the org's corrections lock. No correction write of N
+     commits a row there: under the Postgres authority a correction write inserts into
+     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
+     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
+     ignores the Postgres table. `tests/unit/test_pg_corrections.py`,
+     `tests/unit/test_pg_corrections_erasure.py` and
+     `tests/integration/test_pg_corrections_erasure.py` check the paths; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -69,6 +69,7 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
+    ("server/knowledge/store/pg_corrections.py", "<module>"): "the Postgres corrections",
     ("server/knowledge/store/pg_reports.py", "<module>"): "the Postgres knowledge reports",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"

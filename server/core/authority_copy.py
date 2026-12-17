@@ -68,6 +68,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "auth_attempt_slots": "empty by design",
     "oauth_signin_state": "empty by design",
     "knowledge_reports": "empty by design",
+    "corrections": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

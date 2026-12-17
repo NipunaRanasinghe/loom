@@ -405,9 +405,9 @@ FROM generate_series(1, 100000) AS i,
 
 
 async def test_a_users_page_reads_only_the_reports_that_name_the_user(admin: Any) -> None:
-    """Its generic plan, which a cached statement may move to, reads the GIN index: over
-    100,000 reports of which 100 name the user, and 100,000 of another org filed under the
-    same user id, the page reads 100 rows."""
+    """Planned with the user's keys, as the step plans each page, it reads the GIN index:
+    over 100,000 reports of which 100 name the user, and 100,000 of another org filed under
+    the same user id, the page reads 100 rows."""
     org, other_org = unique_org("pg-reports"), unique_org("pg-reports")
     at = NOW.replace(tzinfo=UTC)
     await admin.execute(_SEED_MANY, org, "-", 1_000, at)
@@ -416,7 +416,7 @@ async def test_a_users_page_reads_only_the_reports_that_name_the_user(admin: Any
     keys = rules.person_keys(org, ["u-1"])
     statement = (steps_pg._REPORTS_USER_PAGE, (org, keys, settings.pg_erasure_page_rows))
     async with pg.dedicated() as conn:  # a session of its own: the plan sets session state
-        nodes = await plan_nodes(conn, statement, "force_generic_plan")
+        nodes = await plan_nodes(conn, statement, "force_custom_plan")
     scans = [n for n in nodes if n["Node Type"] == "Bitmap Index Scan"]
     assert [n["Index Name"] for n in scans] == ["knowledge_reports_person_keys"]
     heap = next(n for n in nodes if n["Node Type"] == "Bitmap Heap Scan")

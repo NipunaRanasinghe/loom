@@ -16,9 +16,12 @@ import json
 import math
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+from server.knowledge.domain.reports import person_keys
 
 # The migration that adds loom.corrections; an older replica's erasure saga has no step
 # for it, so no correction is written while one serves in any deployment kind.
@@ -88,6 +91,14 @@ class CorrectionRefused(ValueError):
 def writer_lease_name(org: str) -> str:
     """The durable write fence every correction write and both correction erasers take."""
     return f"corrections.writer/{org}"
+
+
+def row_person_keys(row: Mapping[str, Any]) -> list[str]:
+    """The `person_keys` of a correction row (`reports.person_keys`): each name a user
+    erasure reads (`predicates.CORRECTION_PERSON`), the persons it rests on, the user id it
+    was opened under and who decided it."""
+    names = [*row["people"], row["user_id"], row["decided_by"]]
+    return person_keys(str(row["org"]), (str(name) for name in names))
 
 
 def claim_name(org: str, namespace: str, base: str) -> str:

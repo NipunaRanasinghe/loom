@@ -80,9 +80,10 @@ PERSON_COLUMNS: tuple[str, ...] = ("reporter", "user_id", "assignee", "reason_by
 def person_keys(org: str, names: Iterable[str]) -> list[str]:
     """'<org>/<name>' for each of `names` lower-cased, '' and '-' left out, each once and
     sorted: under the Postgres authority, the keys a report row holds of its names
-    (`row_person_keys`), and those a user erasure looks up of the user's spellings. Folded
-    with Python's lower(), as the erasure folds a name: Postgres's lower() folds ASCII
-    only under COLLATE "C". The org in each key keeps a lookup to the org's rows."""
+    (`row_person_keys`; a correction's are `corrections.row_person_keys`), and those a user
+    erasure looks up of the user's spellings. Folded with Python's lower(), as the erasure
+    folds a name: Postgres's lower() folds ASCII only under COLLATE "C". The org in each
+    key keeps a lookup to the org's rows."""
     return sorted({f"{org}/{name.lower()}" for name in names if name not in ("", "-")})
 
 
