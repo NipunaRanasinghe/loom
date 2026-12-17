@@ -107,10 +107,13 @@ test("the Has draft filter leads to the review, and a person publishes the text 
     client_channel: "dashboard",
   });
   await expect(review.getByRole("button", { name: "Publish" })).toHaveCount(0);
-  // The preview under the review was read again: it shows the published text.
+  // The preview under the review was read again: it shows the published text, open, as a
+  // document with no original file opens.
   await review.getByRole("button", { name: "Close" }).click();
   const preview = page.getByRole("dialog", { name: "Deploy runbook" });
-  await preview.getByRole("button", { name: "Extracted text (what your agents search)" }).click();
+  await expect(
+    preview.getByRole("button", { name: "Extracted text (what your agents search)", expanded: true }),
+  ).toBeVisible();
   await expect(preview.getByText(/Run deploy\.sh/)).toBeVisible();
 });
 

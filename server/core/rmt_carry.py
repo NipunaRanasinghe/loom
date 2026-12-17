@@ -29,7 +29,7 @@ import os
 import socket
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,9 +115,10 @@ class _Pin:
 _carried: contextvars.ContextVar[_Write | None] = contextvars.ContextVar(
     "rmt_carry_write", default=None
 )
-# When (monotonic) the lease this task's sends are made under ends (`under_lease`).
-_lease_end: contextvars.ContextVar[float | None] = contextvars.ContextVar(
-    "rmt_carry_lease_end", default=None
+# The ends (monotonic) of the leases this task's sends are made under (`under_lease`),
+# each read at a send: the end of a lease its holder renews moves.
+_lease_ends: contextvars.ContextVar[tuple[Callable[[], float], ...]] = contextvars.ContextVar(
+    "rmt_carry_lease_ends", default=()
 )
 # All enclosing claims retain unanswered sends, including sends in nested claims.
 _claim_writes: contextvars.ContextVar[tuple[set[str], ...]] = contextvars.ContextVar(
@@ -387,17 +388,29 @@ def server_now() -> float | None:
     return server_s + (time.monotonic() - mono)
 
 
+def _lease_end() -> float | None:
+    """When the first of the leases this task's sends are made under ends; None outside
+    any."""
+    ends = _lease_ends.get()
+    return min(end() for end in ends) if ends else None
+
+
+def _fixed(at: float) -> Callable[[], float]:
+    return lambda: at
+
+
 @contextlib.contextmanager
-def under_lease(ends_at: float) -> Iterator[None]:
+def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
     """Every insert in this block starts by `ends_at` (monotonic: the publisher's
     deadline, at or before its lease's end) plus the transit allowance, however long it
-    waits to be sent; one not carried is sent guarded all the same."""
-    previous = _lease_end.get()
-    token = _lease_end.set(ends_at if previous is None else min(previous, ends_at))
+    waits to be sent; one not carried is sent guarded all the same. A lease its holder
+    renews passes a callable, read at each send, so a renewal moves the end."""
+    end = ends_at if callable(ends_at) else _fixed(ends_at)
+    token = _lease_ends.set((*_lease_ends.get(), end))
     try:
         yield
     finally:
-        _lease_end.reset(token)
+        _lease_ends.reset(token)
 
 
 @contextlib.contextmanager
@@ -419,14 +432,14 @@ def unanswered_claim_writes() -> bool:
 
 
 def sent_under_lease() -> bool:
-    return _lease_end.get() is not None
+    return bool(_lease_ends.get())
 
 
 def lease_writes_end() -> float | None:
     """When (monotonic) a send made under the current lease can no longer be running on
     the server: the lease's end, the latest a send may start, plus `send_bound_s`; None
     outside a lease."""
-    end = _lease_end.get()
+    end = _lease_end()
     return None if end is None else end + send_bound_s()
 
 
@@ -476,7 +489,7 @@ def clock_send_deadline(anchor: tuple[float, float]) -> float:
 
 
 def _deadline_at(now: float) -> float:
-    lease = _lease_end.get()
+    lease = _lease_end()
     start = now if lease is None else min(now, now + lease - time.monotonic())
     return start + _TRANSIT_S
 

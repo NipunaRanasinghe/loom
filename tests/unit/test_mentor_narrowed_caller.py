@@ -483,7 +483,8 @@ def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport
     assert sets[4] is not None and sets[4][0] == "set_churn", sets
     assert "'mine' was set 5 times" in sets[4][1]
     state = m._sessions.get(("o", "ns", "user-a", "s1"))
-    assert state is not None and state["set_keys"] == {"mine": 5} and len(m._sessions) == 1
+    assert state is not None and len(m._sessions) == 1
+    assert state["set_counts"] == {mentor_rules._set_key_digest("mine"): 5}
 
 
 # --- a narrowed call is told no hint that points at an operation refused to it -------

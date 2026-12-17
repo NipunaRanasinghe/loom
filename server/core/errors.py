@@ -1532,15 +1532,20 @@ class AssistantSelfCallError(LoomServerError):
 
 
 class AssistantUpstreamError(LoomServerError):
-    """The native assistant could not complete its answer: a model or tool failed,
-    a citation was unverified, or an answer budget was exhausted. Each answer spends
-    model budget, so clients ask again explicitly rather than retrying it."""
+    """The native assistant could not complete its answer: a model or tool failed, the
+    model provider refused the request or could not be reached, or an answer budget was
+    exhausted. A provider's refusal is category `configuration` and not retryable: the
+    same request meets it again until the configuration changes. Each answer spends model
+    budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 5) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, configuration: bool = False) -> None:
+        if configuration:
+            super().__init__(message, category="configuration", retryable=False)
+        else:
+            super().__init__(message, retry_after_s=5)
 
 
 # How a caller acts on an error without knowing its code: `category` says whose move it

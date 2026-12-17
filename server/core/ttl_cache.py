@@ -14,8 +14,9 @@ Each cache has a `name`, unique in the code. `process_cache_entries` (a setting,
 when the cache is built) may replace its `maxsize`, unless the cap is a setting of its
 own, passed as a callable that reads it. `evicted` counts the entries the bound dropped
 while a request could still have been served from them: unexpired, and put or read
-within the entry's `fresh_s`. `loom.cache.evictions` reports that count per name, so a
-rising one names the cache whose cap its working set outgrew.
+within the entry's `fresh_s`. A bound the cache's owner keeps under the cap (a caller's
+share of it) drops with `evict`, which counts the same. `loom.cache.evictions` reports
+that count per name, so a rising one names the cache whose cap its working set outgrew.
 
 Every cache registers itself; `clear_all()` empties them all, which is how the
 unit suite starts each test from cold caches.
@@ -325,6 +326,13 @@ class TtlCache[K, V]:
             self.weight -= self._weigh(entry.value)
         return entry
 
+    def _evict(self, key: K, now: float) -> None:
+        """Drop `key` for a bound, counted when a request could still have been served
+        from it."""
+        dropped = self._drop(key)
+        if dropped.expires > now and dropped.used_at + dropped.fresh_s > now:
+            self.evicted += 1
+
     @property
     def ttl_s(self) -> float:
         """The TTL a `put` gives its entry by default, read now."""
@@ -387,9 +395,7 @@ class TtlCache[K, V]:
         while len(self._items) > cap or (
             self.maxweight and self.weight > self.maxweight and len(self._items) > 1
         ):
-            dropped = self._drop(next(iter(self._items)))
-            if dropped.expires > now and dropped.used_at + dropped.fresh_s > now:
-                self.evicted += 1
+            self._evict(next(iter(self._items)), now)
 
     @overload
     def pop(self, key: K) -> V | None: ...
@@ -402,10 +408,22 @@ class TtlCache[K, V]:
         entry = self._drop(key)
         return entry.value if entry.expires > time.monotonic() else default
 
+    def evict(self, key: K) -> None:
+        """Drop `key` for a bound the cache's owner keeps under the cap, counted in
+        `evicted` as the cap's drops are."""
+        if key in self._items:
+            self._evict(key, time.monotonic())
+
     def pop_where(self, drop: Callable[[K, V], bool]) -> None:
         """Drop every entry for which `drop(key, value)` is true. O(size): the cap bounds it."""
         for key in [k for k, e in self._items.items() if drop(k, e.value)]:
             self._drop(key)
+
+    def keys_where(self, keep: Callable[[K], bool]) -> list[K]:
+        """The live keys for which `keep(key)` is true, least recently used first: the
+        order the bound drops them in. It reads nothing as used. O(size): the cap bounds it."""
+        now = time.monotonic()
+        return [k for k, e in self._items.items() if e.expires > now and keep(k)]
 
     def clear(self) -> None:
         self._items.clear()

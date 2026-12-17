@@ -251,6 +251,7 @@ _MEMBERSHIP_DEFAULTS: dict[str, Any] = {
     "visibility": "private",
     "kind": "memory",
     "pending_role": None,
+    "token_role": None,
     "pending_since": None,
     "pending_admins": [],
 }

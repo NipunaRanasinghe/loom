@@ -4,9 +4,9 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Health, OpMixPanel, WorkersPanel, colourOf, parseOpMix } from "./Health";
 
-// The Workers tab shows the freshest report per worker from either this process's
-// registry or loom.worker_status, says which colour it came from, and reads "no workers
-// reporting" only when neither has one.
+// Health's workers section shows the freshest report per worker from either this
+// process's registry or loom.worker_status, says which colour it came from, and reads "no
+// workers reporting" only when neither has one.
 
 function respond(body: unknown) {
   vi.stubGlobal(
@@ -19,6 +19,17 @@ const recent = new Date(Date.now() - 20_000).toISOString();
 
 const NEEDS_PLATFORM_ADMIN =
   "Needs platform admin: the workers serve every org on this Loom. An operator of it can grant that.";
+
+/** The toggle that holds the table while every worker is healthy. */
+const FOLD = /^Workers \(\d+\)$/;
+
+/** The panel with its table on screen: with every worker healthy the toolbar's all-clear
+ *  stands for the table, which opens from its toggle. */
+async function renderListed() {
+  const view = render(<WorkersPanel />);
+  fireEvent.click(await screen.findByRole("button", { name: FOLD }));
+  return view;
+}
 
 describe("WorkersPanel", () => {
   // workers.status admits a platform admin alone: auth off is the operator, so the panel reads it.
@@ -177,7 +188,7 @@ describe("WorkersPanel", () => {
       state: "healthy",
     };
     respond({ workers: { embedding_worker: worker } });
-    render(<WorkersPanel />);
+    await renderListed();
     await waitFor(() => expect(screen.getByText("embedding_worker")).toBeInTheDocument());
     let answer: (v: unknown) => void = () => undefined;
     vi.stubGlobal(
@@ -262,7 +273,7 @@ describe("WorkersPanel", () => {
         audit_verifier: { ...worker, description: "" },
       },
     });
-    render(<WorkersPanel />);
+    await renderListed();
     const name = await screen.findByText("copy_rule_runs");
     expect(name).toHaveClass("font-mono");
     // As sent: a backtick is drawn, not rendered.
@@ -329,7 +340,7 @@ describe("WorkersPanel", () => {
         },
       },
     });
-    render(<WorkersPanel />);
+    await renderListed();
     await waitFor(() => expect(screen.getByText("embedding_worker")).toBeInTheDocument());
     expect(screen.getByText("All systems running")).toBeInTheDocument();
     expect(screen.queryByText(/Error:/)).not.toBeInTheDocument();
@@ -365,7 +376,7 @@ describe("WorkersPanel", () => {
         },
       },
     });
-    render(<WorkersPanel />);
+    await renderListed();
     const row = (await screen.findByText("knowledge_source_retire")).closest("tr")!;
     expect(row).toHaveTextContent(
       "Last pass: 2 expired (worker stopped), 1 expired (waiting for a person), 4 not verified for over a day",
@@ -391,7 +402,7 @@ describe("WorkersPanel", () => {
     // Neither key, and keys of the wrong type, which read as absent.
     for (const extra of [{}, { counts: "2", counts_28d: [1] }]) {
       respond({ workers: { knowledge_source_retire: { ...worker, ...extra } } });
-      render(<WorkersPanel />);
+      await renderListed();
       const row = (await screen.findByText("knowledge_source_retire")).closest("tr")!;
       expect(row).toHaveTextContent("No counts recorded");
       expect(row).not.toHaveTextContent("Last pass:");
@@ -441,7 +452,10 @@ describe("WorkersPanel state, mode and details", () => {
   async function show(workers: Record<string, unknown>) {
     respond({ workers });
     const view = render(<WorkersPanel />);
-    await screen.findByRole("table", { name: "Workers" });
+    // Read: the toolbar counts the rows. With every worker healthy the table opens from its toggle.
+    await waitFor(() => expect(toolbar()).toHaveTextContent(/\d+ workers?$/));
+    const fold = screen.queryByRole("button", { name: FOLD });
+    if (fold) fireEvent.click(fold);
     await waitFor(() => expect(screen.getByTestId("workers-list")).toBeInTheDocument());
     return view;
   }
@@ -838,94 +852,194 @@ describe("WorkersPanel state, mode and details", () => {
 });
 
 describe("Health tabs", () => {
-  // Each operator tab follows its endpoint's gate: Workers reads /v1/admin/workers.status
-  // (PLATFORM_ADMIN), Operation mix reads ops.health (ORG_ADMIN). A tab for the org or the
-  // platform is hidden from a role that cannot read it.
+  // Two tabs, one per question a reader brings: "Is it working" holds the workers, the
+  // projection failures and the repairs; "Is it good" the extraction quality, the operation
+  // mix, the namespace's memory and the consolidations. A section for the org or the platform
+  // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
+  // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
       whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles },
     });
+  const healthy = { enabled: true, effective: true, interval_seconds: 30, last_run_at: recent, state: "healthy" };
+  const paths = () => vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+  const tab = (name: string) => screen.getByRole("tab", { name });
+  const heading = (name: string) => screen.queryByRole("heading", { name, level: 2 });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
   beforeEach(() => respond({ rows: [], workers: {} }));
   afterEach(() => {
     cleanup(); // unmount before identity goes null under it
     vi.unstubAllGlobals();
-    useStore.setState({ whoami: null, identity: null });
+    vi.restoreAllMocks();
+    window.history.replaceState(null, "", "/");
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("shows the Namespace tab to a role that cannot read it, with why, and reads nothing for it", async () => {
+  it("has two tabs, one per question", () => {
+    as(["PLATFORM_ADMIN"]);
+    render(<Health />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good"]);
+  });
+
+  it("shows the namespace's section to a role that cannot read it, with why, and reads nothing for it", async () => {
     as(["VIEWER"]);
     // list_mine never answers: the role is still loading.
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
     );
-    useStore.setState({ myNamespaces: null });
     render(<Health />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Namespace/ }));
-    expect(await screen.findByText("Your role on this namespace is still loading.")).toBeInTheDocument();
-    expect(vi.mocked(fetch).mock.calls.some((c) => String(c[0]).includes("memory.health"))).toBe(false);
+    // A viewer sees neither the workers nor the projection failures: it opens on Is it good.
+    expect(tab("Is it good")).toHaveAttribute("aria-selected", "true");
+    const section = screen.getByRole("region", { name: "This namespace's memory" });
+    expect(await within(section).findByText("Your role on this namespace is still loading.")).toBeInTheDocument();
+    expect(paths().some((u) => u.includes("memory.health"))).toBe(false);
     cleanup();
     // list_mine read, no grant here: the role it needs.
     respond({ rows: [], workers: {} });
     useStore.setState({ myNamespaces: [] });
     render(<Health />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Namespace/ }));
     expect(await screen.findByText("Needs viewer on team-a. An admin of it can grant that.")).toBeInTheDocument();
-    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
-    expect(paths.some((u) => u.includes("memory.health"))).toBe(false);
-    useStore.setState({ myNamespaces: null });
+    expect(paths().some((u) => u.includes("memory.health"))).toBe(false);
   });
 
-  it("an ADMIN claim sees neither Workers nor Operation mix", () => {
+  it("an ADMIN claim sees neither the workers, the projection failures nor the operation mix", async () => {
     as(["ADMIN"]);
     render(<Health />);
-    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: /Operation mix/ })).not.toBeInTheDocument();
+    // Its Is it working holds the repairs alone, so it opens on what the namespace stores.
+    expect(tab("Is it good")).toHaveAttribute("aria-selected", "true");
+    expect(heading("Extraction quality")).toBeInTheDocument();
+    expect(heading("How agents use memory")).toBeNull();
+    fireEvent.mouseDown(tab("Is it working"));
+    expect(heading("Repairs")).toBeInTheDocument();
+    expect(heading("Background workers")).toBeNull();
+    expect(heading("Writes not fully indexed")).toBeNull();
+    await settle();
+    expect(paths().some((u) => /workers\.status|projection_failures/.test(u))).toBe(false);
   });
 
-  it("an ORG_ADMIN claim sees Operation mix but not Workers", () => {
+  it("an ORG_ADMIN claim opens on the projection failures, without the workers, and never reads workers.status", async () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
-    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Operation mix/ })).toBeInTheDocument();
+    expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    expect(heading("Writes not fully indexed")).toBeInTheDocument();
+    expect(heading("Background workers")).toBeNull();
+    fireEvent.mouseDown(tab("Is it good"));
+    expect(heading("How agents use memory")).toBeInTheDocument();
+    await settle();
+    expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
   });
 
-  it.each([
-    ["an org admin", "ORG_ADMIN"],
-    ["a flat admin token", "ADMIN"],
-  ])("%s opens on Extraction quality and never reads workers.status", async (_, role) => {
-    as([role]);
-    render(<Health />);
-    expect(screen.getByRole("tab", { name: /Extraction quality/ })).toHaveAttribute("aria-selected", "true");
-    await new Promise((r) => setTimeout(r, 20));
-    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
-    expect(paths.some((u) => u.includes("workers.status"))).toBe(false);
-  });
-
-  it("a platform admin opens on Workers and reads them", async () => {
+  it("reads the open tab's sections alone: Is it good reads nothing until it opens", async () => {
     as(["PLATFORM_ADMIN"]);
-    respond({
-      rows: [],
-      workers: {
-        embedding_worker: {
-          enabled: true,
-          effective: true,
-          interval_seconds: 30,
-          last_run_at: recent,
-          state: "healthy",
-        },
-      },
-    });
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByText("embedding_worker")).toBeInTheDocument();
-    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
-    expect(paths.some((u) => u.endsWith("/v1/admin/workers.status"))).toBe(true);
+    await settle();
+    expect(paths()).toEqual(expect.arrayContaining(["/v1/admin/workers.status", "/v1/ops.projection_failures.list"]));
+    const good = /learnings\.quality|ops\.health|memory\.health|consolidations\.list/;
+    expect(paths().filter((u) => good.test(u))).toEqual([]);
+    fireEvent.mouseDown(tab("Is it good"));
+    await settle();
+    expect(paths()).toEqual(expect.arrayContaining(["/v1/learnings.quality", "/v1/consolidations.list"]));
+  });
+
+  it("with every worker healthy and no projection failure, Is it working is two one-line all-clears and folded repairs", async () => {
+    as(["PLATFORM_ADMIN"]);
+    respond({ rows: [], workers: { embedding_worker: healthy } });
+    render(<Health />);
+    expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("All systems running")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Workers" })).toBeNull();
+    expect(await screen.findByText("No write here is waiting on a projection.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry failures" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Repairs" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Apply expiries now" })).toBeNull();
+    // The fold opens the table and closes it again.
+    const fold = screen.getByRole("button", { name: "Workers (1)" });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("table", { name: "Workers" })).toHaveTextContent("embedding_worker");
+    fireEvent.click(fold);
+    expect(screen.queryByRole("table", { name: "Workers" })).toBeNull();
     expect(screen.queryByText(NEEDS_PLATFORM_ADMIN)).toBeNull();
   });
 
-  it("keeps the open Repairs tab across a switch to a namespace the role cannot repair, each repair unavailable", async () => {
+  it("a worker with an issue keeps the table open, with no fold", async () => {
+    as(["PLATFORM_ADMIN"]);
+    respond({ rows: [], workers: { embedding_worker: { ...healthy, state: "stalled" } } });
+    render(<Health />);
+    expect(await screen.findByText("embedding_worker")).toBeInTheDocument();
+    expect(screen.getByText("1 issue")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: FOLD })).toBeNull();
+  });
+
+  it.each([
+    ["workers", "Is it working", "Background workers"],
+    ["projections", "Is it working", "Writes not fully indexed"],
+    ["extraction", "Is it good", "Extraction quality"],
+    ["opmix", "Is it good", "How agents use memory"],
+    ["namespace", "Is it good", "This namespace's memory"],
+  ])("?tab=%s opens %s scrolled to its section", (value, tabName, title) => {
+    as(["PLATFORM_ADMIN"]);
+    window.history.replaceState(null, "", `/admin/health?tab=${value}`);
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<Health />);
+    expect(tab(tabName)).toHaveAttribute("aria-selected", "true");
+    expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: title })]);
+  });
+
+  it("?tab=consolidations scrolls to the section once the namespace's run shows it", async () => {
+    as(["VIEWER"]);
+    const run = { run_id: "r1", status: "written", source_memory_keys: [], ran_at: "2000-01-01 00:00:00" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => ({
+        ok: true,
+        json: async () => ({ rows: String(url).endsWith("/consolidations.list") ? [run] : [] }),
+      })),
+    );
+    window.history.replaceState(null, "", "/admin/health?tab=consolidations");
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<Health />);
+    const section = await screen.findByRole("region", { name: "Merged memories" });
+    expect(scrolled.mock.contexts).toEqual([section]);
+  });
+
+  it("?tab=repairs opens the repairs, which are folded otherwise", () => {
+    as(["VIEWER"]);
+    window.history.replaceState(null, "", "/admin/health?tab=repairs");
+    render(<Health />);
+    expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Repairs" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Apply expiries now" })).toBeInTheDocument();
+    cleanup();
+    window.history.replaceState(null, "", "/admin/health");
+    render(<Health />);
+    fireEvent.mouseDown(tab("Is it working"));
+    expect(screen.getByRole("button", { name: "Repairs" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Apply expiries now" })).toBeNull();
+  });
+
+  it("the tab picked rides the address, the opening one as none; a value naming neither tab nor section opens on it", () => {
+    as(["PLATFORM_ADMIN"]);
+    // Another page's tab rides a navigation here.
+    window.history.replaceState(null, "", "/admin/health?tab=explore");
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<Health />);
+    expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    fireEvent.mouseDown(tab("Is it good"));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("good");
+    fireEvent.mouseDown(tab("Is it working"));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", "/admin/health?tab=good");
+    render(<Health />);
+    expect(tab("Is it good")).toHaveAttribute("aria-selected", "true");
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it("keeps the open repairs across a switch to a namespace the role cannot repair, each repair unavailable", async () => {
     as(["VIEWER"]);
     useStore.setState({
       myNamespaces: [
@@ -934,11 +1048,12 @@ describe("Health tabs", () => {
       ],
     });
     render(<Health />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Repairs/ }));
-    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.mouseDown(tab("Is it working"));
+    fireEvent.click(screen.getByRole("button", { name: "Repairs" }));
     expect(screen.getByRole("button", { name: "Apply expiries now" })).not.toHaveAttribute("aria-disabled");
     act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
-    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Repairs" })).toHaveAttribute("aria-expanded", "true");
     const reason = "Needs admin on team-b. An admin of it can grant that.";
     const sweep = screen.getByRole("button", { name: "Apply expiries now" });
     expect(sweep).toHaveAttribute("aria-disabled", "true");
@@ -955,19 +1070,17 @@ describe("Health tabs", () => {
       "Restore a snapshot",
     ])
       fireEvent.click(screen.getByRole("button", { name }));
-    await new Promise((r) => setTimeout(r, 20));
-    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    await settle();
     expect(
-      paths.some((u) =>
+      paths().some((u) =>
         /memory\.sweep_expired|memory\.reindex|namespace\.rollback|facts\.expire_by_adapter|namespace\.snapshot|namespace\.restore/.test(
           u,
         ),
       ),
     ).toBe(false);
-    useStore.setState({ myNamespaces: null });
   });
 
-  it("the keys a rollback of one namespace holds leave the Repairs tab when the namespace is switched", async () => {
+  it("the keys a rollback of one namespace holds leave the repairs when the namespace is switched", async () => {
     as(["VIEWER"]);
     useStore.setState({
       myNamespaces: [
@@ -989,15 +1102,14 @@ describe("Health tabs", () => {
         json: async () => (String(url).includes("namespace.rollback") ? plan : { rows: [], workers: {} }),
       })),
     );
+    window.history.replaceState(null, "", "/admin/health?tab=repairs");
     render(<Health />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Repairs/ }));
     fireEvent.change(screen.getByLabelText("As of"), { target: { value: "2000-01-02T03:04" } });
     fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("holds 1 of these memories");
     act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
-    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Repairs" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    useStore.setState({ myNamespaces: null });
   });
 });
 
@@ -1205,7 +1317,7 @@ describe("WorkersPanel count, times and failure", () => {
 
   it("counts the workers shown at the end of the toolbar, and shows the last pass as a list time", async () => {
     respond({ workers: { embedding_worker: worker, erasure_recovery: worker } });
-    render(<WorkersPanel />);
+    await renderListed();
     await waitFor(() => expect(screen.getByText("embedding_worker")).toBeInTheDocument());
     const bar = document.querySelector<HTMLElement>('[role="group"][aria-label="Workers status"]');
     expect(bar).toHaveTextContent("2 workers");
@@ -1224,7 +1336,8 @@ describe("WorkersPanel count, times and failure", () => {
     expect(document.querySelector('[role="group"][aria-label="Workers status"]')).not.toHaveTextContent(/worker/);
     respond({ workers: { embedding_worker: worker } });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByText("embedding_worker")).toBeInTheDocument());
+    fireEvent.click(await screen.findByRole("button", { name: FOLD }));
+    expect(screen.getByText("embedding_worker")).toBeInTheDocument();
   });
 });
 

@@ -80,7 +80,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
-    monkeypatch.setattr(namespaces.registration, "refused_as_in_use", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)
+    )
     monkeypatch.setattr(pg_publish, "commit", commit)
     monkeypatch.setattr(pg_publish, "publish", publish)
     monkeypatch.setattr(namespaces.audit, "emit_strict", AsyncMock(return_value="receipt"))

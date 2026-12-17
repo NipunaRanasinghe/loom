@@ -12077,6 +12077,7 @@ export interface MemoryGetOutput {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   found: boolean;
+  next?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -12781,6 +12782,7 @@ export interface MemoryDeleteOutput {
   tombstoned: boolean;
   version: number;
   found?: boolean;
+  next?: string;
   dependents_tombstoned?: number;
   dependents_downgraded?: number;
 }
@@ -13222,7 +13224,7 @@ export interface MemoryForFileOutput {
 export interface MemoryGetInput {
   org: string;
   namespace: string;
-  agent: string;
+  agent?: string;
   user_id?: string;
   session_id?: string;
   run_id?: string;
@@ -14208,6 +14210,7 @@ export interface MemoryOwnerReportOutput {
 
 export interface MemorySetInput {
   org: string;
+  /** The namespace to write to; MCP fills your default one. */
   namespace: string;
   agent: string;
   user_id?: string;
@@ -14237,6 +14240,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];
@@ -16146,6 +16150,7 @@ export interface NamespaceListMineInput {
 export interface MineEntry {
   namespace: string;
   role: string;
+  token_role?: string | null;
   status?: string;
   pending_role?: string | null;
   pending_since?: string | null;

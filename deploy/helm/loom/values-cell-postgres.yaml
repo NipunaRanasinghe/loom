@@ -8,6 +8,9 @@
 #     --set postgres.host=... --set settingsFile.document_s3_bucket=...
 # The cell's Postgres sets max_connections to 5000. A ClickHouse-only deployment that holds
 # many orgs takes values-cell.yaml without this overlay.
+# Compiler-tier upload parts go to the bucket under `<document_s3_prefix>-scip/`: give it a
+# lifecycle rule that expires them 7 days after they are written
+# (docs/operations/backup-and-recovery.md#compiler-tier-upload-parts).
 
 # One web Deployment serves every op and /mcp, two processes a pod. The HPA's 30% of the
 # pod's 1-CPU request is 0.15 of each process's CPU, and a process's main thread at most 15%

@@ -378,13 +378,7 @@ async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> Scip
     batch_id, producer = str(batch["batch_id"]), str(batch.get("producer") or "")
     recorded = await pg_scip_jobs.recorded_parts(job)
     await _require_under_cap(repo, job, recorded)
-    hashes = {seq: part.payload_hash for seq, part in recorded.items()}
-    stored = await repo.scip_parts_named(org, ns, batch_id, list(hashes.values()))
-    named = {
-        int(p["seq"]): p
-        for p in stored
-        if hashes.get(int(p["seq"])) == sha_text(p.get("payload_hash"))
-    }
+    named = await _stored_parts(repo, job, recorded)
     parts = []
     for seq in range(int(batch["total_parts"])):
         if seq not in named:
@@ -394,7 +388,7 @@ async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> Scip
             )
         parts.append(named[seq])
     delta = await asyncio.to_thread(_decode, parts, producer)
-    del parts, stored, named
+    del parts, named
     at = watermark_time(delta.indexed_at)
 
     @contextlib.asynccontextmanager
@@ -413,6 +407,32 @@ async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> Scip
         key = watermark_key_for(producer)
         await repo.set_state(org, ns, key, commit, detail=batch_id, at=at)
     return stats
+
+
+async def _stored_parts(
+    repo: CodeRepo, job: jobs.Job, recorded: dict[int, pg_scip_jobs.Recorded]
+) -> dict[int, ScipPart]:
+    """The recorded part of each seq that its store still holds: the object of the put it
+    names under the job's recorded bucket prefix, or the `code_scip_parts` row of its
+    hash."""
+    from server.code.store.index import scip_objects
+
+    org, ns = job.org, job.namespace
+    if job.payload.get("parts_in") == "bucket":
+        puts = {seq: p.put_id for seq, p in recorded.items() if p.put_id is not None}
+        found = await scip_objects.read(str(job.payload["parts_at"]), puts)
+        return {
+            seq: {"seq": seq, "payload": payload, "payload_hash": recorded[seq].payload_hash}
+            for seq, payload in found.items()
+        }
+    hashes = {seq: part.payload_hash for seq, part in recorded.items()}
+    batch_id = str(job.payload["batch_id"])
+    stored = await repo.scip_parts_named(org, ns, batch_id, list(hashes.values()))
+    return {
+        int(p["seq"]): p
+        for p in stored
+        if hashes.get(int(p["seq"])) == sha_text(p.get("payload_hash"))
+    }
 
 
 async def _require_under_cap(

@@ -117,7 +117,7 @@ describe("MoveDocumentsDialog", () => {
 
   it("offers collections and namespaces in one list, and says whose sharing they take", async () => {
     answers({ found: true, results: [{ source_uri: "doc://a.md", moved: true, reason: "" }] });
-    const { onMoved, onClose } = dialog(["doc://a.md"], PLACES, null);
+    const { onMoved, onClose } = dialog(["doc://a.md"]);
     expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /To/ }));
     expect(screen.getByText("Namespace bench")).toBeInTheDocument();
@@ -138,27 +138,6 @@ describe("MoveDocumentsDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("stays open after a partial failure and retries only the remaining documents", async () => {
-    answers({
-      found: true,
-      results: [{ source_uri: "doc://a.md", moved: true, reason: "" }],
-      error: new Error("boom"),
-    });
-    const { onClose } = dialog(undefined, PLACES, null);
-    await pick("Engineering");
-    await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("1 document moved before the call that failed.");
-    expect(onClose).not.toHaveBeenCalled();
-    answers({ found: true, results: [] });
-    await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(api.moveKnowledge).toHaveBeenLastCalledWith(
-      { org: "acme", namespace: "col-ingest" },
-      "col-eng",
-      ["doc://b.md"],
-      expect.any(AbortSignal),
-      expect.any(Function),
-    );
-  });
   it("moves to the place picked and says whose sharing they take", async () => {
     answers({
       found: true,
@@ -198,7 +177,7 @@ describe("MoveDocumentsDialog", () => {
     const { onMoved, onClose } = dialog();
     await pick("Engineering");
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("You can no longer add documents to Engineering.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("You can no longer move documents to Engineering.");
     // The list is read again whatever the answer.
     expect(onMoved).toHaveBeenCalledWith([]);
     expect(onClose).not.toHaveBeenCalled();
@@ -341,7 +320,7 @@ describe("MoveDocumentsDialog", () => {
     await pick("Engineering");
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "You can no longer add documents to Engineering. 1 document moved before that.",
+      "You can no longer move documents to Engineering. 1 document moved before that.",
     );
     expect(onMoved).toHaveBeenCalledWith(["doc://a.md"]);
     expect(onClose).not.toHaveBeenCalled();

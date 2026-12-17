@@ -852,7 +852,7 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
     case "admin:review_queue":
       return <ReviewQueue />; // Conflicts + Learnings merged
     case "admin:health":
-      return <Health />; // Workers + Consolidations merged
+      return <Health />;
     case "admin:guardrails":
       return <Blacklist />; // file unchanged, just relabelled
     case "admin:policies":

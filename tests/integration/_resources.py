@@ -327,8 +327,8 @@ _PG_TABLES = (
     "loom.knowledge_heads",
     "loom.memory_deliveries",
     "loom.memory_revisions",
-    # A cell-wide read of the journal (a restore's `hold_for_republish`) would hold a
-    # purged org's rows again, against the deliveries' foreign key to the revisions.
+    # A cell-wide read of the journal (a restore's republication, `restore_backlog`) would
+    # publish a purged org's rows into ClickHouse again.
     "loom.memory_journal",
     "loom.memory_journal_floor",
     "loom.memory_redactions",

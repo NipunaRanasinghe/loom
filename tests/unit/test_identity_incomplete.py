@@ -66,7 +66,10 @@ def test_deployment_scoped_op_admits_a_scoped_token_by_its_best_role() -> None:
         asyncio.run(check_authorized(_scoped(), Role.VIEWER, org="acme", namespace=None))
 
 
-def test_only_the_org_level_listings_are_deployment_scoped() -> None:
+def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
+    """The ops the gate checks no namespace for that a scoped token reaches: each names
+    no namespace, or names namespaces only its handler can authorize. Whoever adds one
+    says which, and what its handler checks."""
     from server.operations.registry import ALL_OPERATIONS
 
     scoped = sorted(o.name for o in ALL_OPERATIONS if o.deployment_scoped)
@@ -88,6 +91,9 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
     # group, or every repository): their handlers read only the repositories the caller
     # reads, and on a group only when the caller reads every member. A session's timeline
     # names none: its handler reads the session's rows on the repositories the caller reads.
+    # A copy names two namespaces, and the registration and membership ops one the caller
+    # may not hold yet: each handler acts for a scoped token only where its role map
+    # reaches (tests/unit/test_scoped_token_cross_namespace_ops.py).
     assert scoped == [
         "code.agent_sessions",
         "code.agent_use",
@@ -101,9 +107,17 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
         "grants.pending_for_me",
         "help.get",
         "help.search",
+        "memory.copy_to",
+        "memory.cross_promote",
         "mentor.guide",
         "namespace.browse",
+        "namespace.cancel_request",
+        "namespace.join",
+        "namespace.leave",
         "namespace.list_mine",
+        "namespace.mark_seen",
+        "namespace.register",
+        "namespace.restore",
         "ops.capabilities",
         "ops.incidents",
         "tracker.contract",

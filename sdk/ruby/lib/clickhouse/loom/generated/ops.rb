@@ -329,7 +329,7 @@ module ClickHouse
         "memory.extraction_status" => OpSpec.new("memory.extraction_status", "memory", "extraction_status", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id queue_id status limit].freeze, %w[org namespace].freeze),
         "memory.extraction_status_mine" => OpSpec.new("memory.extraction_status_mine", "memory", "extraction_status_mine", true, true, "viewer", "experimental", %w[org namespace queue_ids].freeze, %w[org namespace queue_ids].freeze),
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces include_taken_up include_documents document_token_budget session_document_tokens].freeze, %w[org namespace path].freeze),
-        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow include_reviews].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow include_reviews].freeze, %w[org namespace memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value include_reviews].freeze, %w[org memory_id].freeze),
         "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only correction_weeks].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
@@ -2810,7 +2810,7 @@ module ClickHouse
         end
 
         # `memory.get` (viewer, read-only).
-        # Required: org, namespace, agent, memory_key.
+        # Required: org, namespace, memory_key.
         def get(body = nil, request_options: nil, **fields)
           call_op("memory.get", body, fields, request_options)
         end

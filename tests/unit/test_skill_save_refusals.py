@@ -156,6 +156,27 @@ async def test_a_stored_source_repo_with_user_info_is_answered_without_it(store:
     assert "made-up" not in got.model_dump_json()
 
 
+@pytest.mark.parametrize(
+    "repo",
+    ["ci:made-up@git.example/acme/api", "https://git.example/acme/" + "a" * 1000],
+    ids=["not-a-url-with-user-info", "over-the-cap"],
+)
+async def test_a_stored_origin_the_type_refuses_is_answered_empty(store: Skills, repo: str) -> None:
+    """Fails when `skill.get` answers a stored `origin.source.repo` that the wire type of
+    a repository reference refuses (a value that is not read as a URL and may hold user
+    info, or one over the cap) as written, fails on it, or answers the source's `path`
+    or `commit` otherwise than stored."""
+    source = {"repo": repo, "path": "skills/review", "commit": "a" * 40}
+    with acting_as(ALICE):
+        out = await handle_skill_save(save_input(folder(), source={"repo": NAMED}))
+        store.rows[-1]["origin"] = json.dumps({"source": source})
+        got = await skills.handle_skill_get(
+            SkillGetInput(org=ORG, namespace=NAMESPACE, name=out.name, revision=out.revision)
+        )
+    assert got.origin.source.model_dump() == {**source, "repo": ""}
+    assert "made-up" not in got.model_dump_json()
+
+
 async def test_a_save_with_no_source_stores_an_empty_origin(store: Skills) -> None:
     with acting_as(ALICE):
         await handle_skill_save(save_input(folder()))

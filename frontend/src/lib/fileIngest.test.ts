@@ -13,7 +13,16 @@ vi.mock("../api", async (importOriginal) => ({
 }));
 import { ingestKnowledge, type KnowledgeFormats, knowledgeIngestStatus, uploadKnowledgeFile } from "../api";
 import { readableFormats } from "../flows/FileIngest";
-import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
+import {
+  FollowLost,
+  fileKinds,
+  fileVerdict,
+  heldBySuite,
+  ingestClock,
+  ingestFile,
+  ingestStep,
+  titleFromName,
+} from "./fileIngest";
 
 const realSleep = ingestClock.sleep;
 
@@ -33,6 +42,31 @@ const FORMATS: KnowledgeFormats = {
 };
 
 const file = (name: string, type = "", size = 10) => ({ name, type, size });
+
+describe("fileKinds", () => {
+  const all = (available: boolean | null, transcript = true): KnowledgeFormats => ({
+    ...FORMATS,
+    formats: FORMATS.formats.map((f) => ({ ...f, available: f.format === "transcript" ? transcript : available })),
+  });
+
+  it("names the kinds read, none when only paste works, and nothing known when it could not be asked", () => {
+    expect(fileKinds(FORMATS)).toBe("PDF, Markdown or text");
+    expect(fileKinds(all(false))).toBe("");
+    // The extractor could not be asked: the files may read, so nothing is said of them.
+    expect(fileKinds(all(null))).toBeNull();
+    expect(fileKinds(null)).toBeNull();
+  });
+
+  it("names at most six", () => {
+    const every = ["pdf", "docx", "pptx", "xlsx", "markdown", "text", "html", "csv"].map((format) => ({
+      format,
+      extensions: [format],
+      media_types: [],
+      available: true,
+    }));
+    expect(fileKinds({ ...FORMATS, formats: every })).toBe("PDF, Word, slide deck, spreadsheet, Markdown or text");
+  });
+});
 
 describe("fileVerdict", () => {
   it("names the format by extension, then media type, then the default", () => {

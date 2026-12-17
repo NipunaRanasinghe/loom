@@ -1,5 +1,5 @@
 /**
- * The Library's living-documents pieces: the Possibly stale and Mine to act on filters, what
+ * The Library's living-documents pieces: the Possibly stale and Assigned to me filters, what
  * was checked above the stale list with the group confirm of the sections whose code came
  * back, the filters' empty views, and each listed document's stewardship state.
  */

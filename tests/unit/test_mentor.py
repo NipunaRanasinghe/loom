@@ -1039,6 +1039,13 @@ def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
     assert _call("memory.get", {"memory_key": "deploy_window"}, miss, session="loud") is not None
 
 
+def test_get_miss_says_nothing_when_the_answer_names_the_user_that_holds_the_key() -> None:
+    """A miss whose answer names the user the key is live under is no "no row at that
+    key": the answer's own `next` says how to read it."""
+    held = {"found": False, "next": "No row of this key without a user_id; ..."}
+    assert _call("memory.get", {"memory_key": "deploy_window"}, held, session="held") is None
+
+
 def test_get_miss_fires_once_per_session() -> None:
     hint = _call("memory.get", {"memory_key": "deploy_window"}, {"found": False})
     # the hint points at the call's own key, never a copy the clip could change
@@ -1128,19 +1135,20 @@ def test_a_caller_with_no_session_is_counted_under_its_org_namespace_and_agent()
         assert hint is not None and hint[0] == "get_miss"
 
 
-def test_a_sessions_entry_holds_a_bounded_number_of_key_names() -> None:
+def test_a_sessions_state_counts_the_sets_of_a_bounded_number_of_keys() -> None:
     """A key the session set before its entry was full keeps its count and reaches
-    `set_churn`; a key first set once the entry is full is not held or counted."""
+    `set_churn`; a key first set once the entry is full is not counted."""
     stored = {"memory_id": "1"}
     hot = {"memory_key": "hot", "value": "v"}
     assert _call("memory.set", hot, stored) is None
     for i in range(mentor_rules.SET_KEYS_MAX + 10):
         assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
-    held = m._session("o", "ns", "-", "s1")["set_keys"]
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "hot" in held
+    held = m._session("o", "ns", "-", "s1")["set_counts"]
+    digest = mentor_rules._set_key_digest
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("hot") in held
     late = {"memory_key": "late", "value": "v"}
     assert [_call("memory.set", late, stored) for _ in range(6)] == [None] * 6
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "late" not in held
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("late") not in held
     assert [_call("memory.set", hot, stored) for _ in range(3)] == [None] * 3
     churn = _call("memory.set", hot, stored)
     assert churn is not None and churn[0] == "set_churn" and "5 times" in churn[1]
@@ -1520,8 +1528,9 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
         assert misses == ["get_miss", "get_miss", None, None]
     finally:
         ledger.set_hint_context("")
-    assert m._session("o", "ns", "u1", "s1")["set_keys"] == {"hot": 5}
-    assert m._session("o", "ns", "u2", "s1")["set_keys"] == {"hot": 1}
+    digest = mentor_rules._set_key_digest("hot")
+    assert m._session("o", "ns", "u1", "s1")["set_counts"] == {digest: 5}
+    assert m._session("o", "ns", "u2", "s1")["set_counts"] == {digest: 1}
 
 
 @_transports
@@ -3052,7 +3061,10 @@ _ECHOES: dict[str, Callable[[str], str]] = {
         {"tracker_tagged_sets": 12, "tracker_sources": [v, v + "-ci", v + "-qa"]},
     ),
     "set_churn": lambda v: _call_rule_hint(
-        mentor_rules._rule_set_churn, "memory.set", {"memory_key": v}, st={"set_keys": {v: 9}}
+        mentor_rules._rule_set_churn,
+        "memory.set",
+        {"memory_key": v},
+        st={"set_counts": {mentor_rules._set_key_digest(v): 9}},
     ),
     "search_identifier_query": lambda v: _call_rule_hint(
         mentor_rules._rule_search_identifier,

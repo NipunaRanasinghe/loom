@@ -42,6 +42,17 @@ class Step(NamedTuple):
     clear: Callable[[], Awaitable[None]] | None = None
 
 
+def cursor(key: Sequence[str]) -> list[str]:
+    """A page's last key as a step's record keeps it, each column the hex of its UTF-8: a
+    name in ClickHouse may hold a NUL, which a Postgres jsonb value cannot."""
+    return [part.encode().hex() for part in key]
+
+
+def key_of(cursor: Sequence[str]) -> tuple[str, ...]:
+    """The key a step's recorded `cursor` names."""
+    return tuple(bytes.fromhex(part).decode() for part in cursor)
+
+
 _LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.mode_step/' || $1::text, 0))"
 _READ = "SELECT cursor, passed_at FROM loom.mode_step_passes WHERE step = $1"
 _ADVANCE = (

@@ -273,11 +273,9 @@ describe("Ask about this in the document preview", () => {
     expect(screen.queryByRole("dialog", { name: /Add/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Preview Billing notes" }));
     await settle();
-    for (const name of ["Edit content", "Re-upload"]) {
-      const control = screen.getByRole("button", { name });
-      expect(control).toHaveAttribute("aria-disabled", "true");
-      expect(control).toHaveAccessibleDescription(reason);
-    }
+    const edit = screen.getByRole("button", { name: "Edit content" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription(reason);
   });
 
   it("shows Ask about this unavailable, with the role it needs, to a role the assistant's route does not admit", async () => {

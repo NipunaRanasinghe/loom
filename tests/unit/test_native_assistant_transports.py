@@ -13,7 +13,7 @@ import pytest
 
 from server.assistant.app import routes, tools
 from server.core import request_tail
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import AssistantUpstreamError, classified
 from server.llm import agent_http
 from server.llm.agent import Turn
 from server.llm.customer import Customer
@@ -402,29 +402,33 @@ def test_a_refusal_body_is_read_only_to_its_start_and_within_its_deadline(
     assert body.chunks == (0 if stalled else 1)
 
 
+# A 404 is a configuration the same request meets again; a server not started yet may be.
 @pytest.mark.parametrize(
-    ("reply", "said", "logged"),
+    ("reply", "said", "logged", "retryable"),
     [
         (
             httpx.Response(404, json={"error": {"message": "model 'qwen3:8b' not found"}}),
             "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
             "ollama pull qwen3:8b",
+            False,
         ),
         (
             # Ollama's answer to a base URL without /v1.
             httpx.Response(404, text="404 page not found"),
             "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
             "http://localhost:11434/v1/chat/completions",
+            False,
         ),
         (
             httpx.ConnectError("refused"),
             "no model server answers at LOOM_LOCAL_LLM_BASE_URL",
             "ollama serve",
+            True,
         ),
     ],
 )
 def test_a_local_model_server_that_cannot_answer_names_the_setting(
-    monkeypatch, caplog, reply, said, logged
+    monkeypatch, caplog, reply, said, logged, retryable
 ):
     async def customer():
         return Customer()
@@ -455,6 +459,7 @@ def test_a_local_model_server_that_cannot_answer_names_the_setting(
     # Every Ask AI viewer reads the error; a URL can carry a credential, so only the log has it.
     assert "localhost" not in str(raised.value) and "ollama" not in str(raised.value)
     assert logged in caplog.text and "secret" not in caplog.text
+    assert classified(raised.value.to_detail(), 503)["retryable"] is retryable
 
 
 def test_a_hosted_provider_that_cannot_be_reached_keeps_its_transport_error(monkeypatch):

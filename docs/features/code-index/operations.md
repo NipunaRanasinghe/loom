@@ -88,7 +88,12 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
-**CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
+**CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
+`loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
+`code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
+`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+`loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,

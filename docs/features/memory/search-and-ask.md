@@ -19,7 +19,7 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.ask`              | A synthesised, cited answer, or an abstain.                                                                                          |
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                               |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                    |
-| `memory.get`              | One row by exact key.                                                                                                                |
+| `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent. A miss that names no user gets the key's user in `next`. |
 | `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses. |
 | `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                      |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                          |

@@ -191,9 +191,18 @@ def _title_names(title: str, own: str, name: str, held: str) -> bool:
 
 
 def _token_writes(org: str, namespace: str) -> bool:
-    """A token that writes only its `ns_write` set is handed nothing outside it."""
+    """A token that writes only its `ns_write` set is handed nothing outside it, and a token
+    with a role map (`ns_roles`) nothing its map does not name at writer: it is its own
+    ceiling, as `namespace.register` holds it. Its map and claim, not the gate's check,
+    which refuses every collection nobody holds a grant on yet."""
     auth = current_auth()
-    return auth is None or not auth.write_namespaces or auth.can_write(org, namespace)
+    if auth is None:
+        return True
+    if auth.has_ns_roles():
+        role = auth.effective_role(org, namespace)
+        if role is None or role.value < Role.WRITER.value:
+            return False
+    return not auth.write_namespaces or auth.can_write(org, namespace)
 
 
 async def _titled_sibling(

@@ -13,6 +13,12 @@ another namespace's prefix.
 The bucket is written with the store's own SHA-256 check, so bytes that do not
 hash to the sha in their key are refused by the store, not kept.
 
+Under the Postgres authority the bucket also holds the parts of compiler-tier uploads
+placed there, under a root of their own beside the originals' (`scip_root`), so the
+originals' sweep, erasure and census never list them. Each upload job keeps its parts
+under a prefix of its own, `<scip root><org>/<namespace>/<placement>/`, drawn when the
+job is created and recorded with it, and each put is an object `<seq>-<put id>` there.
+
 boto3 is synchronous: every call runs in a worker thread. Credentials come from
 boto3's chain (environment, profile, instance role); none is a Loom setting.
 """
@@ -26,6 +32,7 @@ import importlib.util
 import logging
 import re
 import threading
+import time
 import uuid
 import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
@@ -37,6 +44,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
+from server.core import pg
 from server.core.ch import acquire_slot
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.slots import loop_semaphore
@@ -142,6 +150,70 @@ def new_location(org: str, namespace: str, sha: str) -> Location:
     return Location(
         settings.document_s3_bucket, f"{original_prefix(org, namespace, sha)}{uuid.uuid4().hex}"
     )
+
+
+# A compiler-tier upload's part below its namespace's prefix: `<placement>/<seq>-<put id>`.
+_SCIP_PART = re.compile(r"[0-9a-f]{32}/\d+-[0-9a-f]{32}")
+_S3_MAX_KEY = 1024  # not a setting: the S3 API's limit
+
+
+def scip_root() -> str:
+    """The root of the compiler-tier upload parts: beside `root_prefix()`, not under it."""
+    return f"{settings.document_s3_prefix}-scip/"
+
+
+def scip_bucket() -> str:
+    """The bucket compiler-tier upload parts may be in, '' for none: only the Postgres
+    authority keeps them there, and ClickHouse-only lists nothing under their root."""
+    return settings.document_s3_bucket if pg.enabled() else ""
+
+
+def scip_org_prefix(org: str) -> str:
+    return f"{scip_root()}{quote(org, safe='')}/"
+
+
+def scip_namespace_prefix(org: str, namespace: str) -> str:
+    return f"{scip_org_prefix(org)}{quote(namespace, safe='')}/"
+
+
+def new_scip_placement(org: str, namespace: str, max_seq: int) -> Location:
+    """A new upload job's own prefix in the bucket, `<namespace prefix><placement>/`: the
+    placement is drawn at random, so a job made again under the same id never shares the
+    old job's objects. Refuses an org and namespace whose part keys, up to seq `max_seq`,
+    would pass the S3 key limit: the rest of a key has a fixed length."""
+    key = f"{scip_namespace_prefix(org, namespace)}{uuid.uuid4().hex}/"
+    length = len(key) + len(f"{max_seq}-") + _WRITE_ID_LEN
+    if length > _S3_MAX_KEY:
+        raise ValidationError(
+            f"the org and namespace names are too long for an object key ({length} > {_S3_MAX_KEY})"
+        )
+    return Location(settings.document_s3_bucket, key)
+
+
+def scip_part_location(placement: Location, seq: int, put_id: uuid.UUID) -> Location:
+    """Where one put of a part goes under its job's `placement`: a name of its own, so a
+    re-upload never overwrites the object a job recorded, and a late put deletes only its
+    own."""
+    return Location(placement.bucket, f"{placement.key}{seq}-{put_id.hex}")
+
+
+def is_scip_part(key: str) -> bool:
+    """Whether `key` ends as a part's does, `<placement>/<seq>-<put id>`, under any root:
+    a job's recorded placement may sit under a former prefix."""
+    tail = key.rsplit("/", 2)[-2:]
+    return len(tail) == 2 and _SCIP_PART.fullmatch("/".join(tail)) is not None
+
+
+def in_scip_scope(key: str, org: str, namespaces: Collection[str] | None = None) -> bool:
+    """Whether `key` is a compiler-tier upload part of `org` under `scip_root()`, in one of
+    `namespaces` when they are given."""
+    root = scip_root()
+    if not key.startswith(root):
+        return False
+    parts = key[len(root) :].split("/", 2)
+    if len(parts) != 3 or not all(parts) or not _SCIP_PART.fullmatch(parts[2]):
+        return False
+    return unquote(parts[0]) == org and (namespaces is None or unquote(parts[1]) in namespaces)
 
 
 _CLIENT_LOCK = threading.Lock()
@@ -295,6 +367,45 @@ async def put(loc: Location, data: bytes, sha: str, lease: Lease) -> None:
         )
     except _store_errors() as e:
         raise _failed("write", loc.uri(), e) from e
+
+
+async def put_by(loc: Location, data: bytes, sha: str, lease: Lease, landed_by: float) -> bool:
+    """`put` for a write that must land by `landed_by` (`time.monotonic()`). One that ends
+    later deletes its object again: a written one answers False, and a failed one, which
+    may have left its object, raises its error. A bucket thread cannot be stopped, so the
+    write runs in a shielded task: a caller cancelled while it runs still has its object
+    deleted when it ends late."""
+    task = asyncio.ensure_future(_put_by(loc, data, sha, lease, landed_by))
+    task.add_done_callback(_settled)
+    return await asyncio.shield(task)
+
+
+async def _put_by(loc: Location, data: bytes, sha: str, lease: Lease, landed_by: float) -> bool:
+    try:
+        await put(loc, data, sha, lease)
+    except Exception:
+        if time.monotonic() > landed_by:
+            await _withdraw(loc)
+        raise
+    if time.monotonic() <= landed_by:
+        return True
+    await _withdraw(loc)
+    return False
+
+
+async def _withdraw(loc: Location) -> None:
+    try:
+        await delete(loc.bucket, [loc.key])
+    except Exception:
+        log.error("object store: a write that ended past its bound left %s", loc.uri())
+        raise
+
+
+def _settled(task: asyncio.Future[Any]) -> None:
+    """Read a shielded write's outcome, so one its cancelled caller never awaits is not
+    reported as lost: `put` and `_withdraw` logged any failure."""
+    if not task.cancelled():
+        task.exception()
 
 
 def require_client() -> None:

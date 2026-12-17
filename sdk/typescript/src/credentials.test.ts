@@ -62,8 +62,14 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-type Scripted = { status: number; body?: unknown; previousBuild?: boolean };
-type Sent = { url: string; path: string; form: URLSearchParams; auth: string | null };
+type Scripted = { status: number; body?: unknown; previousBuild?: boolean; headers?: Record<string, string> };
+type Sent = {
+  url: string;
+  path: string;
+  form: URLSearchParams;
+  auth: string | null;
+  redirect: RequestInit["redirect"];
+};
 
 /**
  * A fake Loom: discovery, the device grant (pending once, then approved),
@@ -90,13 +96,13 @@ function fakeServer() {
       const u = new URL(url);
       const form = new URLSearchParams(typeof init.body === "string" ? init.body : "");
       const auth = new Headers(init.headers).get("authorization");
-      s.sent.push({ url, path: u.pathname, form, auth });
+      s.sent.push({ url, path: u.pathname, form, auth, redirect: init.redirect });
       const a = await answer(u, form, auth);
       const marked =
         s.marks && !a.previousBuild && ["/oauth/token", "/oauth/device_authorization"].includes(u.pathname);
       return new Response(JSON.stringify(a.body ?? {}), {
         status: a.status,
-        headers: marked ? { "Loom-Sessions": "1" } : {},
+        headers: { ...(marked ? { "Loom-Sessions": "1" } : {}), ...a.headers },
       });
     },
   };
@@ -1083,6 +1089,121 @@ describe("logout and whoami", () => {
   });
 });
 
+describe("a sign-in request answered a redirect", () => {
+  const ELSEWHERE = "https://other.example/x";
+  /** A redirect whose JSON body holds made-up words in the fields a refusal's text is read from. */
+  const REDIRECT: Scripted = {
+    status: 307,
+    body: { error: "word-a", error_description: "word-b" },
+    headers: { Location: ELSEWHERE },
+  };
+  /** No part of the redirect's `Location` or of its body. */
+  const ANSWER_PARTS = ["word-a", "word-b", "other.example"];
+  const said = (doing: string, status = 307) =>
+    `${doing}: the server answered a redirect${status ? ` (HTTP ${status})` : ""}, which the client does not follow`;
+  const DISCOVERY = "/.well-known/oauth-authorization-server";
+
+  type Fake = ReturnType<typeof fakeServer>;
+  const signIn = (srv: Fake) =>
+    login(SERVER, { fetch: srv.fetch, echo: () => undefined, sleep: noSleep, openBrowser: false });
+  const renew = (srv: Fake) => accessToken("default", { fetch: srv.fetch });
+  const ask = (srv: Fake) => whoami("default", { fetch: srv.fetch });
+
+  /** The error `done` rejects with: the sign-in's own, with the fixed sentence and nothing of the answer. */
+  async function refused(done: Promise<unknown>, doing: string, status = 307): Promise<void> {
+    const err = (await done.catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(LoomError);
+    expect(err.constructor).toBe(LoomError);
+    expect([err.message, err.status, err.code]).toEqual([said(doing, status), status, ""]);
+    expect([err.category, err.retryable, err.cause]).toEqual(["input", false, undefined]);
+    const printed = `${JSON.stringify(err.detail)} ${inspect(err, { depth: 5, showHidden: true })}`;
+    for (const part of ANSWER_PARTS) expect(printed).not.toContain(part);
+  }
+
+  it("every sign-in request asks its fetch for redirect manual", async () => {
+    const srv = fakeServer();
+    await signIn(srv);
+    store("default", { expires_at: now() - 1 });
+    await renew(srv);
+    await ask(srv);
+    expect(await logout("default", { fetch: srv.fetch })).toBe(true);
+    // Discovery, the device grant, the token poll, the renewal, whoami and the revoke.
+    expect([...new Set(srv.paths())].sort()).toEqual([
+      DISCOVERY,
+      "/oauth/device_authorization",
+      "/oauth/revoke",
+      "/oauth/token",
+      "/v1/whoami",
+    ]);
+    expect(srv.sent.filter((c) => c.path === "/oauth/token").map((c) => c.form.get("grant_type"))).toEqual([
+      "urn:ietf:params:oauth:grant-type:device_code",
+      "urn:ietf:params:oauth:grant-type:device_code",
+      "refresh_token",
+    ]);
+    expect(srv.sent.map((c) => c.redirect)).toEqual(srv.sent.map(() => "manual"));
+  });
+
+  it.each([
+    ["a sign-in's discovery", DISCOVERY, signIn, undefined, "reading the server's sign-in endpoints"],
+    ["the device grant", "/oauth/device_authorization", signIn, undefined, "starting the sign-in"],
+    ["the token poll", "/oauth/token", signIn, undefined, "sign-in failed"],
+    ["a renewal's discovery", DISCOVERY, renew, now() - 1, "reading the server's sign-in endpoints"],
+    ["a renewal", "/oauth/token", renew, now() - 1, `refreshing the session at ${SERVER}`],
+    ["whoami()", "/v1/whoami", ask, now() + 3600, "asking the server who you are"],
+  ] as const)(
+    "%s raises the sign-in's error with the fixed sentence, is sent once and stores nothing",
+    async (_, path, send, expiresAt, doing) => {
+      const srv = fakeServer();
+      if (expiresAt !== undefined) store("default", { expires_at: expiresAt });
+      const before = existsSync(credentialsPath()) ? readFileSync(credentialsPath(), "utf8") : undefined;
+      srv.queue(path, REDIRECT);
+      await refused(send(srv), doing);
+      expect(srv.paths().filter((asked) => asked === path)).toHaveLength(1);
+      expect(srv.sent.every((c) => c.url.startsWith(SERVER))).toBe(true);
+      expect(existsSync(credentialsPath()) ? readFileSync(credentialsPath(), "utf8") : undefined).toBe(before);
+    },
+  );
+
+  it("a token poll answered a redirect ends the sign-in, whatever its body names", async () => {
+    const srv = fakeServer();
+    srv.pending = 0;
+    srv.queue("/oauth/token", { status: 307, body: { error: "authorization_pending" } });
+    await refused(signIn(srv), "sign-in failed");
+    expect(srv.paths().filter((asked) => asked === "/oauth/token")).toHaveLength(1);
+    expect(profiles()).toEqual({});
+  });
+
+  it("a revoke answered a redirect is no confirmation, and the session is forgotten here", async () => {
+    const srv = fakeServer();
+    store("default");
+    srv.queue("/oauth/revoke", REDIRECT);
+    expect(await logout("default", { fetch: srv.fetch })).toBe(false);
+    expect(srv.paths()).toEqual([DISCOVERY, "/oauth/revoke"]);
+    expect(profiles()).toEqual({});
+  });
+
+  it("an opaque redirect is the same error, with no status to name", async () => {
+    store("default");
+    // What a browser hands a caller for a redirect it was told not to follow.
+    const opaque = async () =>
+      ({ type: "opaqueredirect", status: 0, ok: false, headers: new Headers(), body: null }) as unknown as Response;
+    await refused(whoami("default", { fetch: opaque }), "asking the server who you are", 0);
+  });
+
+  it("an answer that came through a redirect its fetch followed is the same error, and is not read", async () => {
+    store("default");
+    const sent: string[] = [];
+    // A 200 with the flag set: what a `fetch` that does not honour `redirect: "manual"` hands over.
+    const followed = async (url: string) => {
+      sent.push(url);
+      const answer = Response.json({ subject: "word-a", org: "word-b" }, { headers: { Location: ELSEWHERE } });
+      return Object.defineProperty(answer, "redirected", { value: true });
+    };
+    await refused(whoami("default", { fetch: followed }), "asking the server who you are", 0);
+    expect(sent).toEqual([`${SERVER}/v1/whoami`]);
+  });
+});
+
 describe("StoredLogin through the transport", () => {
   it("refreshes once on a 401 and resends with the new token", async () => {
     const srv = fakeServer();
@@ -1273,10 +1394,15 @@ describe("the credential a client picks", () => {
 describe("a server address in the sign-in's texts", () => {
   const A = "https://ci:made-up@loom.example/base?key=word#frag";
   const S = "https://loom.example/base";
-  /** The address of a stored session that holds a user:password@. */
+  /** The address of a stored session that holds a user:password@: the client sends nothing to it. */
   const HELD = "https://ci:made-up@loom.example/base";
+  /** The address of a stored session that holds a query: no text shows it, and the client sends to it. */
+  const QUERIED = "https://loom.example/base?key=word";
+  /** The path of a request to `QUERIED`: the route it asks falls into the stored query. */
+  const QUERIED_PATH = "/base";
   /** The address of a stored session that `URL` does not read. */
-  const UNREAD = "https://ci:made/up@loom.example";
+  const UNREAD = "https://loom.example:port?key=word";
+  const UNREAD_PARTS = ["key=word", ":port"];
   const REFUSAL = "sign in at the server's address alone, without user:password@, query or fragment";
   const WRITTEN = "; an @ in its path is written %40";
   const DISCOVERY = "/base/.well-known/oauth-authorization-server";
@@ -1296,6 +1422,13 @@ describe("a server address in the sign-in's texts", () => {
     expect(srv.sent).toEqual([]);
     expect(lines).toEqual([]);
     return err;
+  }
+
+  /** Fails when `err`, its cause included, holds one of `parts`. */
+  function holdsNoPart(err: Error, parts: string[]): void {
+    // A stack frame names a file of the checkout, never the address.
+    const printed = inspect(err, { depth: 5, showHidden: true }).replace(/^\s+at .*$/gm, "");
+    for (const part of parts) expect(printed).not.toContain(part);
   }
 
   /** The message `accessToken` rejects with for profile `p`, whose stored entry must stay byte for byte. */
@@ -1354,35 +1487,104 @@ describe("a server address in the sign-in's texts", () => {
 
   it("whoami answers a stored session's server by the rule and asks the address as stored", async () => {
     const srv = fakeServer();
-    store("p", { server: HELD });
+    store("p", { server: QUERIED });
     const before = readFileSync(credentialsPath(), "utf8");
-    srv.queue("/base/v1/whoami", { status: 200, body: { subject: "ada", org: "acme" } });
+    srv.queue(QUERIED_PATH, { status: 200, body: { subject: "ada", org: "acme" } });
     expect(await whoami("p", { fetch: srv.fetch })).toEqual({ profile: "p", server: S, subject: "ada", org: "acme" });
-    expect(srv.sent.map((c) => c.url)).toEqual([`${HELD}/v1/whoami`]);
-    // An answer that is no JSON object names the request by the rule, its route kept.
-    srv.queue("/base/v1/whoami", { status: 200, body: [] });
+    expect(srv.sent.map((c) => c.url)).toEqual([`${QUERIED}/v1/whoami`]);
+    // An answer that is no JSON object names the request by the rule.
+    srv.queue(QUERIED_PATH, { status: 200, body: [] });
     const err = (await whoami("p", { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
-    expect(err.message).toBe(`${S}/v1/whoami answered something that is not a JSON object`);
+    expect(err.message).toBe(`${S} answered something that is not a JSON object`);
     // So does an answer that is not JSON.
     const page = async () => new Response("<html>");
     const unread = (await whoami("p", { fetch: page }).catch((e: unknown) => e)) as Error;
     expect(unread).toBeInstanceOf(BackendUnavailable);
-    expect(unread.message).toBe(`${S}/v1/whoami answered something that is not JSON`);
+    expect(unread.message).toBe(`${S} answered something that is not JSON`);
+    expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
+    // An address with nothing to cut keeps the route of the request in the same message.
+    store("q", { server: S });
+    srv.queue("/base/v1/whoami", { status: 200, body: [] });
+    const routed = (await whoami("q", { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
+    expect(routed.message).toBe(`${S}/v1/whoami answered something that is not a JSON object`);
+  });
+
+  /** The line that sends the person of profile `p` to sign in again at `named`. */
+  const signInAgain = (named: string) =>
+    "the session for profile 'p' is stored under an address the client does not send to; " +
+    `run \`loom login --server ${named} --profile p\``;
+
+  /** The refusal `done` rejects with: the sign-in line, classed as the caller's to fix by signing in. */
+  async function refusedSession(done: Promise<unknown>, named: string, parts: string[]): Promise<void> {
+    const err = (await done.catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.category, err.retryable, err.message]).toEqual(["auth", false, signInAgain(named)]);
+    holdsNoPart(err, parts);
+  }
+
+  it.each([
+    ["user information", HELD, S, ["ci:", "made-up", "@"]],
+    [
+      "user information and no address a URL reads",
+      "https://ci:made/up@loom.example",
+      "'<server-url>'",
+      ["ci:", "made"],
+    ],
+    ["an @ in its path", "https://loom.example/@team", "'<server-url>'", ["@", "team"]],
+  ])(
+    "a session stored under an address with %s names the sign-in command and is asked nothing",
+    async (_, server, named, parts) => {
+      const srv = fakeServer();
+      const opts: CredentialOptions = { fetch: srv.fetch };
+      store("p", { server });
+      const before = readFileSync(credentialsPath(), "utf8");
+      await refusedSession(whoami("p", opts), named, parts);
+      await refusedSession(accessToken("p", opts), named, parts);
+      // A token the server refused is not renewed there.
+      await refusedSession(accessToken("p", { ...opts, refused: "a0" }), named, parts);
+      expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
+      // Nor is an expired one.
+      store("p", { server, expires_at: now() - 1 });
+      const expired = readFileSync(credentialsPath(), "utf8");
+      await refusedSession(accessToken("p", opts), named, parts);
+      expect(readFileSync(credentialsPath(), "utf8")).toBe(expired);
+      expect(srv.sent).toEqual([]);
+      // Sign-out forgets the session here and asks the server nothing.
+      expect(await logout("p", opts)).toBe(false);
+      expect(profiles()).toEqual({});
+      expect(srv.sent).toEqual([]);
+    },
+  );
+
+  it("a client on the server's address alone does not use the session stored with user:password@", async () => {
+    const srv = fakeServer();
+    store("p", { server: HELD });
+    const before = readFileSync(credentialsPath(), "utf8");
+    vi.stubEnv("LOOM_PROFILE", "p");
+    const t = new Transport({ ...readEnv({ baseUrl: S, fetch: srv.fetch }), fetch: srv.fetch, logLevel: "off" });
+    await refusedSession(t.post("memory.get", {}), S, ["ci:", "made-up", "@"]);
+    // A login built on the stored address hands no token either.
+    await refusedSession(new StoredLogin("p", HELD, { fetch: srv.fetch }).token(), S, ["ci:", "made-up", "@"]);
+    // A client given the profile is told to sign in again, whatever is passed beside the profile.
+    for (const beside of [{}, { baseUrl: S }, { apiKey: "key-1" }]) {
+      const built = Promise.resolve().then(() => readEnv({ profile: "p", fetch: srv.fetch, ...beside }));
+      await refusedSession(built, S, ["ci:", "made-up", "@"]);
+    }
+    expect(srv.sent).toEqual([]);
     expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
   });
 
-  it("a client on the server's address alone still uses the session stored with user:password@", async () => {
+  it("login ends nothing at the address of a session it replaces when that address holds user:password@", async () => {
     const srv = fakeServer();
-    store("p", { server: HELD });
-    vi.stubEnv("LOOM_PROFILE", "p");
-    srv.queue("/base/v1/memory.get", { status: 200, body: { found: true } });
-    const t = new Transport({ ...readEnv({ baseUrl: S, fetch: srv.fetch }), fetch: srv.fetch });
-    await t.post("memory.get", {});
-    expect(srv.sent).toMatchObject([{ url: `${S}/v1/memory.get`, auth: "Bearer a0" }]);
+    store("default", { server: HELD });
+    await login(SERVER, { fetch: srv.fetch, echo: () => undefined, sleep: noSleep, openBrowser: false });
+    expect(srv.paths()).not.toContain("/oauth/revoke");
+    expect(srv.sent.every((c) => c.url.startsWith(SERVER))).toBe(true);
+    expect(profiles().default.server).toBe(SERVER);
   });
 
   it("names both addresses by the rule when the profile holds another session than the one asked for", async () => {
-    store("p", { server: HELD });
+    store("p", { server: QUERIED });
     const before = readFileSync(credentialsPath(), "utf8");
     const elsewhere = (await accessToken("p", { server: "https://ci:made-up@other.example" }).catch(
       (e: unknown) => e,
@@ -1398,8 +1600,8 @@ describe("a server address in the sign-in's texts", () => {
 
   it("names a stored session's server by the rule when its refresh runs past the deadline", async () => {
     const srv = fakeServer();
-    store("p", { server: HELD, expires_at: now() - 1 });
-    srv.queue(DISCOVERY, { status: 200, body: META });
+    store("p", { server: QUERIED, expires_at: now() - 1 });
+    srv.queue(QUERIED_PATH, { status: 200, body: META });
     srv.queue("/oauth/token", Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }));
     let skew = 0;
     const real = performance.now.bind(performance);
@@ -1438,18 +1640,18 @@ describe("a server address in the sign-in's texts", () => {
     "names a stored session's server by the rule when its refresh is answered by %s",
     async (_, discovery, token, text) => {
       const srv = fakeServer();
-      store("p", { server: HELD, expires_at: now() - 1 });
-      srv.queue(DISCOVERY, discovery);
+      store("p", { server: QUERIED, expires_at: now() - 1 });
+      srv.queue(QUERIED_PATH, discovery);
       if (token) srv.queue("/oauth/token", token);
       const message = await refreshRefusal(srv);
       expect(message).toBe(text);
       expect(showsTheAddressAlone(message)).toBe(true);
-      expect(srv.sent[0].url).toBe(`${HELD}/.well-known/oauth-authorization-server`);
+      expect(srv.sent[0].url).toBe(`${QUERIED}/.well-known/oauth-authorization-server`);
     },
   );
 
   it("names a stored session's server by the rule when a client is given the profile and a key", () => {
-    store("p", { server: HELD });
+    store("p", { server: QUERIED });
     expect(() => readEnv({ profile: "p", apiKey: "k" })).toThrow(
       `profile 'p' is a session for ${S}; pass one or the other`,
     );
@@ -1490,35 +1692,42 @@ describe("a server address in the sign-in's texts", () => {
     throw new Error("the runtime built the request");
   };
 
-  it.each([
-    [HELD, "cannot reach https://loom.example: TypeError"],
-    [UNREAD, "cannot reach <server-url>: ERR_INVALID_URL"],
-  ])(
-    "an error for a session stored at %s holds no part of its user:password@, its cause included",
-    async (server, text) => {
-      store("p", { server });
-      const err = (await whoami("p", { fetch: unbuilt }).catch((e: unknown) => e)) as Error;
-      expect(err).toBeInstanceOf(BackendUnavailable);
-      expect(err.message).toBe(text);
-      // A stack frame names a file of the checkout, never the address.
-      const printed = inspect(err, { depth: 5, showHidden: true }).replace(/^\s+at .*$/gm, "");
-      for (const part of ["ci:", "made", "@"]) expect(printed).not.toContain(part);
-    },
-  );
+  it("an error for a session stored at an address the runtime does not read holds no part of it, its cause included", async () => {
+    store("p", { server: UNREAD });
+    const err = (await whoami("p", { fetch: unbuilt }).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(BackendUnavailable);
+    expect(err.message).toBe("cannot reach <server-url>: ERR_INVALID_URL");
+    holdsNoPart(err, UNREAD_PARTS);
+  });
 
-  it("still tells a refused connection for an address with user:password@, and resends that refresh once", async () => {
+  it("an error for a token endpoint the server names with user:password@ holds no part of it, its cause included", async () => {
+    const srv = fakeServer();
+    store("p", { server: S, expires_at: now() - 1 });
+    srv.queue(DISCOVERY, {
+      status: 200,
+      body: { ...META, token_endpoint: "https://ci:made-up@loom.example/oauth/token" },
+    });
+    const fetch = (url: string, init: RequestInit) =>
+      new URL(url).pathname === "/oauth/token" ? unbuilt(url, init) : srv.fetch(url, init);
+    const err = (await accessToken("p", { fetch }).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(BackendUnavailable);
+    expect(err.message).toBe("cannot reach https://loom.example: TypeError");
+    holdsNoPart(err, ["ci:", "made", "@"]);
+  });
+
+  it("still tells a refused connection for an address the runtime does not read, and resends a refresh at a token endpoint named with user:password@ once", async () => {
     const refused = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
-    store("p", { server: HELD });
+    store("p", { server: UNREAD });
     const down = async () => {
       throw refused();
     };
     const err = (await whoami("p", { fetch: down }).catch((e: unknown) => e)) as Error;
-    expect(err.message).toBe("cannot reach https://loom.example: ECONNREFUSED");
+    expect(err.message).toBe("cannot reach <server-url>: ECONNREFUSED");
     expect(connectFailed(err)).toBe(true);
     expect(err.cause).toMatchObject({ name: "TypeError", message: "", code: "ECONNREFUSED" });
     // A token endpoint the server names with a user:password@: its refresh is sent once more.
     const srv = fakeServer();
-    store("p", { server: HELD, expires_at: now() - 1 });
+    store("p", { server: S, expires_at: now() - 1 });
     srv.queue(DISCOVERY, {
       status: 200,
       body: { ...META, token_endpoint: "https://ci:made-up@loom.example/oauth/token" },
@@ -1544,10 +1753,10 @@ describe("a server address in the sign-in's texts", () => {
     ["a refusal on the deepest error read", { cause: under(2, coded("ECONNREFUSED")) }, true],
     ["a refusal one error deeper", { cause: under(3, coded("ECONNREFUSED")) }, false],
   ])(
-    "tells %s for an address with user:password@ as for one without, in an error that holds no part of it",
+    "tells %s for an address the runtime does not read as for one it reads, in an error that holds no part of it",
     async (_, fields, unsent) => {
       const told: boolean[] = [];
-      for (const server of [S, HELD]) {
+      for (const server of [S, UNREAD]) {
         store("p", { server });
         const down = async (url: string) => {
           throw failure(url, fields);
@@ -1555,9 +1764,7 @@ describe("a server address in the sign-in's texts", () => {
         const err = (await whoami("p", { fetch: down }).catch((e: unknown) => e)) as Error;
         expect(err).toBeInstanceOf(BackendUnavailable);
         told.push(connectFailed(err));
-        if (server !== HELD) continue;
-        const printed = inspect(err, { depth: 5, showHidden: true }).replace(/^\s+at .*$/gm, "");
-        for (const part of ["ci:", "made", "@"]) expect(printed).not.toContain(part);
+        if (server === UNREAD) holdsNoPart(err, UNREAD_PARTS);
       }
       expect(told).toEqual([unsent, unsent]);
     },
@@ -1649,7 +1856,7 @@ describe("a message that tells you to sign in names the whole command", () => {
 
   it("a session with no refresh token names its server without a credential", async () => {
     const srv = fakeServer();
-    store("work", { server: "https://ci:made-up@loom.example/base?key=word#frag", refresh_token: "", expires_at: 0 });
+    store("work", { server: "https://loom.example/base?key=word#frag", refresh_token: "", expires_at: 0 });
     const message = await refusal(accessToken("work", { fetch: srv.fetch }));
     expect(message).toBe(
       "the session for profile 'work' ended; run `loom login --server https://loom.example/base --profile work`",

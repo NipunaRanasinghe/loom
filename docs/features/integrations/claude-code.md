@@ -1081,11 +1081,12 @@ headings.
 The recall's memory search reads the session's namespace and the namespaces you
 [took up](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)
 (`namespace_scope: "taken_up"` on `context.pack`). A team row that matches the prompt
-follows the memories under its own tag, one line that names its namespace and writer,
-also when your own namespace has nothing to say: the server leaves out the rows of a
-namespace whose own search abstains, and the section adds at most 300 tokens to the
-pack. On a deployment whose default scope is `all_mine` the search reads every namespace
-you read, up to the fan-out cap, and their rows are among the memories.
+follows your own namespace's records under its own tag, in the room they leave, one line
+that names its namespace and writer, also when your own namespace has nothing to say: the
+server leaves out the rows of a namespace whose own search abstains, so
+`LOOM_PROMPT_RECALL_MIN_CONF` does not apply to them, and the section adds at most 300
+tokens to the pack. On a deployment whose default scope is `all_mine` the search reads
+every namespace you read, up to the fan-out cap, and their rows are among the memories.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
@@ -2127,11 +2128,11 @@ Beyond the off switches in the table:
 
 | Variable                               | Default                   | Effect                                                                                                                                                                                                                                                                       |
 | -------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CONTEXT_TOKEN_BUDGET`            | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; the pack's `other_namespaces` section comes on top of it, at most 400 tokens                                                                                               |
+| `LOOM_CONTEXT_TOKEN_BUDGET`            | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; on top of it come the pack's `skills` (200 tokens at most), `other_namespaces` (400) and, in a primer that searches, `taken_up_memories` (300)                             |
 | `LOOM_CODE_MAP_TOKEN_BUDGET`           | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                                                                           |
 | `LOOM_CODE_PRIMER_BUNDLE`              | `0`                       | token budget of the primer bundle (500 to 2,500): an indexed checkout's files, less those it changed since the indexed commit, when they fit it and the primer stays within 10,000 characters; else one sentence; `0` is off                                                 |
 | `LOOM_CONTEXT_RUNS`                    | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                                                                 |
-| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                                                                                                     |
+| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects the home namespace's memories, decisions and procedures; the rows of the namespaces you took up follow the server's verdict for each namespace                                                               |
 | `LOOM_PROMPT_RECALL_MAX_CHARS`         | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                                                                          |
 | `LOOM_PROMPT_CONTEXT`                  | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall (the `prompt_context` option)                                                                                                 |
 | `LOOM_PROMPT_RECALL`                   | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                                                                       |

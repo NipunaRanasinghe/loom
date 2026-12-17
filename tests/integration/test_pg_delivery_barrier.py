@@ -659,19 +659,18 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
         try:
             await pg.init_connection(conn)
             # Settled deliveries of many namespaces, so a read that scans the table or the
-            # queue's index reads thousands.
+            # queue's index reads thousands; each points at its journal row, as a commit
+            # writes them.
             await conn.execute(
-                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-                "version, content_sha256, actor, source_class, audit) "
-                "SELECT o, 'n' || i, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
-                "'{}'::jsonb FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, "
-                "generate_series(1, 20) s",
+                f"WITH journal AS (INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                "SELECT o, 'n' || i, s, now(), '-', '', '', '', gen_random_uuid(), 1, "
+                """'x', 'a', 'derived', '', '{"row": {}, "audit": {}}' """
+                "FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, "
+                "generate_series(1, 20) s RETURNING org, namespace, seq, committed_at) "
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                "committed_at) SELECT org, namespace, seq, 0, now(), committed_at FROM journal",
                 ORG,
                 OTHER,
-            )
-            await conn.execute(
-                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-                "SELECT org, namespace, seq, 0, now() FROM loom.memory_revisions"
             )
 
             def version_row(
@@ -729,20 +728,9 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             async def owe(org: str, namespace: str, seq: int, targets: int, lease: str) -> None:
                 ids[seq] = str(uuid.uuid4())
                 row = version_row(org, namespace, f"k{seq}", seq, ids[seq])
-                # One transaction, as a commit writes them: the revision's commit time is
+                # One transaction, as a commit writes them: the delivery's commit time is
                 # its journal row's.
                 async with conn.transaction():
-                    await conn.execute(
-                        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
-                        "memory_id, version, content_sha256, actor, source_class, audit, row) "
-                        "VALUES ($1, $2, $3, '-', $4::uuid, $3, 'x', 'a', 'derived', '{}'::jsonb, "
-                        "$5::jsonb)",
-                        org,
-                        namespace,
-                        seq,
-                        ids[seq],
-                        row,
-                    )
                     committed_at = await conn.fetchval(
                         f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
                         "VALUES ($1, $2, $3, now(), '-', 'a', '-', $4, $5::uuid, $3, 'x', 'a', "
@@ -794,12 +782,16 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await current("n1", "k25", 30, str(uuid.uuid4()), sealed=True)
             await current("n1", "k26", 26, ids[26])
             await current("n1", "k26-restored", 31, ids[26])
+            # Generation 39 for every namespace of both orgs, n6's included, whose revisions
+            # come later.
             await conn.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) "
-                "SELECT org, namespace, 39 FROM loom.memory_revisions GROUP BY org, namespace"
+                "SELECT o, 'n' || i, 39 FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i",
+                ORG,
+                OTHER,
             )
             await conn.execute("ANALYZE loom.memory_deliveries")
-            await conn.execute("ANALYZE loom.memory_revisions")
+            await conn.execute("ANALYZE loom.memory_journal")
             await conn.execute("ANALYZE loom.scope_generations")
             sent: list[tuple[str, tuple[Any, ...], list[Any]]] = []
 
@@ -1017,17 +1009,14 @@ async def test_a_marked_search_documents_staged_vectors_stay_until_its_marker_go
                 (4, searched | audit),
             ):
                 await pg.execute(
-                    "WITH revision AS (INSERT INTO loom.memory_revisions (org, namespace, seq, "
-                    "user_id, memory_id, version, content_sha256, actor, source_class, audit) "
-                    "VALUES ($1, 'n', $2, '-', gen_random_uuid(), $2, 'x', 'a', 'derived', "
-                    "'{}'::jsonb) RETURNING memory_id), "
-                    f"journal AS (INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
-                    "SELECT $1, 'n', $2, now(), '-', 'a', '-', 'k', memory_id, $2, 'x', "
-                    "'a', 'derived', '', '{\"row\": {}, \"audit\": {}}' FROM revision), "
+                    "WITH journal AS (INSERT INTO loom.memory_journal "
+                    f"({pg_memory.JOURNAL_COLUMNS}) VALUES ($1, 'n', $2, now(), '-', 'a', '-', "
+                    "'k', gen_random_uuid(), $2, 'x', 'a', 'derived', '', "
+                    """'{"row": {}, "audit": {}}') RETURNING memory_id), """
                     "staged AS (INSERT INTO loom.memory_vector_stage (org, namespace, agent, "
                     "memory_id, version, content_sha256, embedding_model, embedding, "
                     "key_embedding) SELECT $1, 'n', 'a', memory_id, $2, 'x', 'm', "
-                    "'\\x803f'::bytea, '\\x803f'::bytea FROM revision) "
+                    "'\\x803f'::bytea, '\\x803f'::bytea FROM journal) "
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
                     "lease_until, committed_at) VALUES ($1, 'n', $2, $3, "
                     "now() + interval '30 seconds', now())",

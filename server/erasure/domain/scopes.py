@@ -290,6 +290,17 @@ class Unfinished:
             or (org in self.session_orgs and named(session_id) is not None)
         )
 
+    def refuse_unread(self) -> None:
+        """Raise while `orgs` is not empty, for a step that cannot copy an org's rows when
+        it cannot tell which of them an erasure reaches."""
+        if self.orgs:
+            raise RuntimeError(
+                "the erasure ledger holds an unfinished erasure whose namespace list cannot be "
+                f"read or whose scope type is unknown, of org(s) {sorted(self.orgs)!r}; "
+                "correct it before this build serves (docs/operations/upgrades.md, the full "
+                "stop from 1.4)"
+            )
+
 
 def unfinished(rows: Iterable[Mapping[str, Any]]) -> Unfinished:
     """The scopes of these ledger rows (`org`, `scope_type`, `scope_value`)."""

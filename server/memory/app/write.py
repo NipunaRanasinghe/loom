@@ -23,6 +23,7 @@ from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.llm import customer
+from server.memory.api.models_common import proposal_next_hint
 from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
@@ -804,6 +805,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         out._row = w.memory_row
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+    if out.status == "proposed" and not out.next:
+        out.next = proposal_next_hint(input.namespace)
     return out
 
 

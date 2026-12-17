@@ -132,6 +132,21 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
     return grant_role is not None and grant_role.value >= Role.ADMIN.value
 
 
+async def scoped_token_reaches(org: str, namespace: str, required_role: Role) -> bool:
+    """Whether a token with a role map (`ns_roles`) holds `required_role` on (org, namespace)
+    by the gate's own check (`row_in_scope`: its map entry, its write claim and its
+    subject's grant cap). True for any other caller, whom the path's own check decides. A
+    scoped token is its own ceiling: it registers a new name, restores into a new target
+    or completes a first write's registration only where its map reaches."""
+    from server.auth.authz import row_in_scope
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None or not auth.has_ns_roles():
+        return True
+    return await row_in_scope(org, namespace, required_role)
+
+
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
     """Insert the admin grant of the namespace `subject` created, or restored a snapshot
     into, on `(org, namespace)`: for `subject`, or a delegated token's creator
@@ -532,6 +547,10 @@ async def require_admin_of_existing(
     from server.auth.context import current_auth
 
     auth = current_auth()
+    # A token with a role map that names no role here is refused first, in the words a
+    # free or standard name gets: a restricted row's own refusal would tell it apart.
+    if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
+        raise await registration.not_admin_error(org, namespace, caller)
     # A restricted row is updated only by a principal who passes the two-factor ADMIN
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
@@ -552,10 +571,12 @@ async def require_admin_of_existing(
             )
     # A first write's row names its writer owner (none on a name in use), who may complete
     # the form while nobody else holds a live grant there (the form sets who may join);
-    # anyone else needs admin.
+    # anyone else needs admin. A token with a role map completes it only where it writes,
+    # as the first write that registered the name did.
     owner_completes = (
         owner_may_complete
         and _is_auto_registered_owner(existing, caller)
+        and await scoped_token_reaches(org, namespace, Role.WRITER)
         and not await grants_repo.held_by_another(
             org, namespace, await subject_aliases(org, caller), ch=get_client()
         )
@@ -742,11 +763,15 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
-async def _refuse_taken_name(input: NamespaceRegisterInput, caller: str, ch: Any) -> None:
-    """Refuse a first registration of a name single sign-on reserves or one in use."""
-    refuse_sso_name(input.namespace)
-    if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
-        raise await registration.not_admin_error(input.org, input.namespace, caller)
+async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
+    """Refuse a first registration of, or a restore into, a name single sign-on reserves,
+    one in use, or one a token with a role map does not write, with the in-use answer:
+    the refusal does not tell whether the name is in use."""
+    refuse_sso_name(namespace)
+    if not await scoped_token_reaches(
+        org, namespace, Role.WRITER
+    ) or await registration.refused_as_in_use(org, namespace, ch=ch):
+        raise await registration.not_admin_error(org, namespace, caller)
 
 
 async def handle_namespace_register(
@@ -785,7 +810,7 @@ async def handle_namespace_register(
                     "which ends its grants and its login."
                 )
         else:
-            await _refuse_taken_name(input, caller, ch)
+            await refuse_taken_name(input.org, input.namespace, caller, ch)
 
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)

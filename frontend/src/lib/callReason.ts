@@ -15,7 +15,7 @@ export const ACCESS_LOADING = "Your access is still loading.";
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
  *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
- *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
+ *  namespace section, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
  *  view's Identity section). Each has the
  *  registry's role (`callReason.test.ts` checks them against
  *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
@@ -152,7 +152,7 @@ export const PAGE_OP_MIN_ROLE = {
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Repairs tab shows every role the repairs, unavailable to one below admin.
+  // Health's Repairs section shows every role the repairs, unavailable to one below admin.
   "memory.sweep_expired": "admin",
   // Health's User corrections list reads the caller's own on open; a writer dismisses one.
   "memory.user_corrections.list": "viewer",

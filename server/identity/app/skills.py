@@ -72,6 +72,7 @@ from server import __version__
 from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.auth.single_user import reachable_only_locally
+from server.code.domain.index.remote import stored_reference
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import PastTimeUnsupportedError
@@ -732,9 +733,12 @@ _SOURCE_KEYS = ("repo", "path", "commit")
 
 
 def _origin(stored: str) -> SkillOrigin:
-    """`{source}` of a row's `origin`; a key a later build stores is not answered."""
+    """`{source}` of a row's `origin`; a key a later build stores is not answered, and a
+    `repo` the wire type refuses is answered as ''."""
     source = json.loads(stored or "{}").get("source") or {}
-    return SkillOrigin(source=SkillSource(**{k: str(source.get(k) or "") for k in _SOURCE_KEYS}))
+    read = {k: str(source.get(k) or "") for k in _SOURCE_KEYS}
+    read["repo"] = stored_reference(read["repo"])
+    return SkillOrigin(source=SkillSource(**read))
 
 
 def _note_fetch(namespace: str, name: str, revision: Revision) -> None:

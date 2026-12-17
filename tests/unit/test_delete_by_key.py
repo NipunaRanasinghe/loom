@@ -423,3 +423,124 @@ async def test_a_pinned_user_cannot_wildcard_delete_a_different_users_row(world,
     )
     assert not out.found and not out.tombstoned
     assert world["lookups"] == [] and world["ch"].inserts == []
+
+
+def _held(agent: str, user_id: str, version: int) -> Any:
+    """A live row of `coffee_type` under (agent, user_id)."""
+    return SimpleNamespace(
+        **{
+            **vars(_row(agent, "-")),
+            "memory_key": "coffee_type",
+            "user_id": user_id,
+            "version": version,
+            "value": f'"{user_id}"',
+        }
+    )
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]) -> list[Any]:
+    """The live rows of `coffee_type`, read as the store reads them: a named agent reads
+    its exact identity; `*` reads the newest row inside the scope the read passes."""
+    rows: list[Any] = []
+
+    async def _get_by_key(identity: Any, key: str, *, scope: Any, **kw: Any) -> Any:
+        world["lookups"].append((identity.agent, identity.user_id, identity.session_id, key))
+        if identity.agent != "*":
+            mine = (identity.agent, identity.user_id, identity.session_id)
+            exact = [r for r in rows if (r.agent, r.user_id, r.session_id) == mine]
+            return exact[0] if exact else None
+        seen = [r for r in rows if not scope.narrowed or r.user_id == scope.user_id]
+        return max(seen, key=lambda r: r.version) if seen else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    return rows
+
+
+def _get(**identity: str) -> Any:
+    from server.memory.api.models_crud import MemoryGetInput
+
+    return asyncio.run(
+        hm.handle_memory_get(
+            MemoryGetInput(org="clickhouse", namespace="jdoe", memory_key="coffee_type", **identity)
+        )
+    )
+
+
+def test_get_serves_the_users_own_row_when_another_users_row_is_newer(held) -> None:
+    """The fallback across agents reads the caller's user's rows: another user's newer row
+    of the key does not hide the caller's own."""
+    held.extend([_held("claude-code", "-", 1), _held("claude-desktop", "alice", 2)])
+    out = _get(agent="some-agent")
+    assert (out.found, out.agent, out.user_id) == (True, "claude-code", "-")
+
+
+def test_get_without_a_user_names_the_user_that_holds_the_key(held) -> None:
+    """A get that names no user misses a key held only under a user; the answer says
+    which user holds it and how to read it, and a get that named a user is told nothing
+    of another user's row."""
+    held.append(_held("claude-desktop", "alice", 2))
+    out = _get(agent="some-agent")
+    assert out.found is False
+    assert out.next == (
+        "No row of this key without a user_id; it is live under user_id 'alice'. Send "
+        "that user_id to read it."
+    )
+    assert out.model_dump()["next"] == out.next
+    named = _get(agent="some-agent", user_id="bob")
+    assert (named.found, named.next) == (False, "")
+    assert "next" not in named.model_dump()
+    assert _get(agent="some-agent", user_id="alice").found is True
+
+
+def test_a_get_under_every_agent_that_misses_reads_the_key_once(held, world) -> None:
+    """A get under `*` already read the key across users: its miss asks nothing again."""
+    out = _get(agent="*")
+    assert (out.found, out.next) == (False, "")
+    assert world["lookups"] == [("*", "-", "-", "coffee_type")]
+
+
+def test_get_names_no_agent_and_reads_the_users_row_under_any_agent(held) -> None:
+    """`agent` is optional on memory.get: a get that names none reads the user's row
+    under any agent."""
+    held.append(_held("claude-code", "-", 1))
+    out = _get()
+    assert (out.found, out.agent) == (True, "claude-code")
+
+
+def _delete(**identity: str) -> Any:
+    from server.memory.api.models_crud import MemoryDeleteInput
+
+    return asyncio.run(
+        hm.handle_memory_delete(
+            MemoryDeleteInput(
+                org="clickhouse",
+                namespace="jdoe",
+                agent="some-agent",
+                memory_key="coffee_type",
+                **identity,
+            )
+        )
+    )
+
+
+def test_delete_of_a_missing_key_says_why_nothing_was_deleted(held, world) -> None:
+    out = _delete()
+    assert (out.tombstoned, out.found) == (False, False)
+    assert out.next == (
+        "Nothing deleted. No live row of this key without a user_id, under any agent or "
+        "session (deleted already, or never written)."
+    )
+    held.append(_held("claude-desktop", "alice", 2))
+    out = _delete()
+    assert (out.tombstoned, out.found) == (False, False)
+    assert out.next == (
+        "Nothing deleted. No row of this key without a user_id; it is live under user_id 'alice'."
+    )
+    # A delete that named a user is told nothing of another user's row.
+    out = _delete(user_id="bob")
+    assert out.next == (
+        "Nothing deleted. No live row of this key for user_id 'bob', under any agent or "
+        "session (deleted already, or never written)."
+    )
+    assert world["ch"].inserts == []

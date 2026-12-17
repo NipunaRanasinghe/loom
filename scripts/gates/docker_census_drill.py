@@ -29,7 +29,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.gates.docker_provider_smoke import configure, wait_status  # noqa: E402
+from scripts.gates.docker_provider_smoke import configure, data_check, wait_status  # noqa: E402
 from scripts.gates.docker_quickstart_smoke import (  # noqa: E402
     provider_fixture,
     run,
@@ -152,8 +152,10 @@ def replaced_run_retires(
     outside(compose, "census-retired", json.dumps([row["participant_id"] for row in left]))
 
 
-def reconfigure(base: str) -> None:
-    """A provider change, which waits on every unretired participant, completes."""
+def reconfigure(base: str, compose: list[str]) -> None:
+    """A provider change, which waits on every unretired participant, completes. Stored
+    vectors make it a rebuild: with none, a change switches at once and waits on nothing."""
+    data_check(compose, "seed")
     saved = configure(base, "docker-smoke-16", 16, "docker-smoke-embedding-key")
     assert saved["state"] == "queued", saved
     status = wait_status(base, lambda row: row["pending"] is None and row["source"] == "dashboard")
@@ -236,7 +238,7 @@ def drill(image: str, clickhouse_image: str) -> None:
             container = container_id(compose)
             captured = paused_run_refuses(compose, container)
             replaced_run_retires(compose, container, captured)
-            reconfigure(base)
+            reconfigure(base, compose)
             print(
                 f"{PASS}: a paused run blocks; a killed and replaced one is retired "
                 "from the host's census, and a provider change completes"

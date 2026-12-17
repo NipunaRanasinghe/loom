@@ -467,8 +467,11 @@ long ago, oldest first (`pg_journal.drop_past`):
    no delivery left. One under way when the drop starts holds those locks, so each copy is
    read after it commits and holds the scrubbed row, or nothing after an erasure. One that
    starts during the drop's copies waits for the locks, then finds the copies and the moved
-   delivery and scrubs or deletes them. A partition a delivery points at after that, or that
-   alone holds a marked revision, is kept.
+   delivery and scrubs or deletes them. An org's deletion locks the rows of each journal
+   batch it walks, in key order, before it deletes them (`org_scope.delete_pg_batch`): a
+   copy under way commits first and is deleted with the batch or after it, and a later one
+   finds the rows gone, so no copy lands behind the walk. A partition a delivery points at
+   after the copies, or that alone holds a marked revision, is kept.
 2. It raises each namespace's floor (`loom.memory_journal_floor`) to the partition's
    highest seq and newest commit time (`through_committed_at`), and its `through_at` to the
    later of the partition's hour end and the horizon's start, where the late carry stopped,
@@ -661,13 +664,17 @@ sequenceDiagram
    namespace committed before its check (`pg_admission.wait_searchable`, 503
    `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS`, which the caller may send
    again), then reads its peers the same way with sequential consistency. A peer revised
-   after that wait and not yet published is still ranked by its earlier vector. ClickHouse
+   after that wait and not yet published is still ranked by its earlier vector, and so is
+   a parked one and, on self-managed replicas, one sent before a replica confirmed it. ClickHouse
    ranks the namespace's vectors; the rows of the peers in the writer's scope are then
    read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
    trails them. The pinned peers outside that scope are ranked by a statement that
    joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
    without enough live peers takes the one-statement join, as under ClickHouse. A head
    that moved after the capture is a revision of the gap the commit examines (below).
+   After a batch commits, its value-update linking (`value_updates`) reads its peers from
+   the heads too, and retires only a row that still holds the value it judged and still
+   applies everywhere.
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),

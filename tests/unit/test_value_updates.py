@@ -146,7 +146,15 @@ async def test_link_value_updates_writes_supersession_on_the_older_row(
     ) -> int:
         from types import SimpleNamespace
 
-        row = SimpleNamespace(memory_id=ids[0], conflict_with=[], status="active", pinned=False)
+        row = SimpleNamespace(
+            memory_id=ids[0],
+            value_text=OLD,
+            tags=[],
+            session_id="-",
+            conflict_with=[],
+            status="active",
+            pinned=False,
+        )
         assert not _kw["skip"](row)
         writes.append((ids, update(row)))
         # The writer hears the version rows it built: dicts, the update applied.
@@ -286,6 +294,9 @@ async def test_a_value_update_leaves_an_older_row_rewritten_as_a_definition(monk
     )
     # The older row's current version, re-read before the write, is now a session's definition.
     reread = SimpleNamespace(
+        memory_id="p1",
+        value_text=old,
+        tags=[],
         status="active",
         pinned=False,
         lock_mode="",

@@ -633,6 +633,12 @@ def _error_class_text(code: str, status: int) -> str:
             "; when the check could not run, `dependency` and yes"
             " ([the error envelope](#the-error-envelope-over-http))"
         )
+    if code == "ASSISTANT_UPSTREAM_FAILED":
+        # server.core.errors.AssistantUpstreamError(configuration=True)
+        answer += (
+            "; a model provider's refusal of the request itself is `configuration` and not"
+            " retryable"
+        )
     return f" Category `{category}`, retryable: {answer}."
 
 

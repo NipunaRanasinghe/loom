@@ -470,7 +470,7 @@ export function useCollectionSharing({
       }}
       org={org}
       namespace={shown.namespace}
-      // A title, with the address beneath it; an untitled collection is named by its address once.
+      // By its title; an untitled collection is named by its address.
       label={shown.title?.trim() || undefined}
       // The collection's role decides, not a token claim: none reaches a collection.
       manage={shown.role === "admin"}

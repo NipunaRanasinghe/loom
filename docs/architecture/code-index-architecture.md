@@ -821,11 +821,12 @@ dotted scope, `root.` before an undotted one, then the descriptor chain joined b
 without the `<File>$package` object Scala 3 wraps top-level definitions in.
 
 An external producer such as a CI job can upload a delta in parts with
-`code.scip_ingest`; parts are staged in `code_scip_parts` and applied by
-`code_scip_apply`. Under the ClickHouse authority a batch is a row of
-`code_scip_batches`; under the Postgres authority it is a `code_scip` job with a hash
-row per part, claimed by one applier at a time per namespace
-([jobs](storage-layout.md#jobs)), and a batch's parts are capped at
+`code.scip_ingest`, applied by `code_scip_apply`. Under the ClickHouse authority a batch
+is a row of `code_scip_batches` and its parts rows of `code_scip_parts`; under the
+Postgres authority it is a `code_scip` job with a hash row per part, claimed by one
+applier at a time per namespace ([jobs](storage-layout.md#jobs)), its parts are objects
+in the document bucket where `LOOM_DOCUMENT_OBJECT_STORE=s3` and rows of
+`code_scip_parts` otherwise, and a batch's parts are capped at
 `LOOM_CODE_SCIP_MAX_BATCH_BYTES`. Every compiler-tier pass takes a per-entry lock file in
 `LOOM_CODE_SCIP_LOCK_DIR` and a ClickHouse lease, so a full re-index and a delta never
 run on one entry at once. `loom code scip-full` rebuilds

@@ -662,6 +662,11 @@ flowchart TD
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
   brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
   scrubbed key and does not count scrubbed keys as one key.
+  Each process also keeps a session's hint state, filed under the org, namespace, user id
+  and session id of its calls and used for six hours from the first of them: the hint
+  codes told, how many, and how often each of at most 256 keys was set, counted under a
+  digest of the key that only that process can compute. It holds no memory key and no
+  value, so no step clears it, and it leaves with its process at the latest.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it, as long as its
   [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's
@@ -768,11 +773,13 @@ written by a build that keeps no census. The receipt's fields:
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
   `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  document bucket in a namespace scope (and, under the Postgres authority,
+  `objects.code_scip_parts` for its compiler-tier upload parts there), and
+  `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
-  `objects.document_originals` counts a first listing page, so it reads as "at least".
+  Each `objects.` count is a first listing page, so it reads as "at least".
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.

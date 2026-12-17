@@ -117,6 +117,24 @@ async def purge_code_index_by_namespace(
     return total
 
 
+async def delete_scip_parts_by_namespace(org: str, namespace: str | Sequence[str]) -> None:
+    """Every part of the scope's compiler-tier uploads kept in the document bucket, under
+    the Postgres authority: listed under each namespace's prefix, whatever job named it.
+    `pg_cell_jobs.delete` has refused while a job kept its parts under another bucket or
+    prefix, then deleted the jobs and waited out their upload leases with the insert
+    bound, so a put still running then lands before this lists, or deletes its own object.
+    None with no bucket configured, and none under ClickHouse-only."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return
+    names = namespaces_of(namespace)
+    await object_store.delete_under(
+        bucket,
+        [object_store.scip_namespace_prefix(org, n) for n in names],
+        owned=lambda key: object_store.in_scip_scope(key, org, names),
+    )
+
+
 async def tombstone_memory_by_user(
     org: str,
     user_id: str,

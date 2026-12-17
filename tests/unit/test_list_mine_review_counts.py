@@ -83,8 +83,13 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
     # the gate: writer where a grant or the claim gives it (col-lineage through a writer
     # grant on its parent), but not on the namespace this token's write scope leaves out,
-    # nor on the claim it holds as a reader
+    # nor on the claim it holds as a reader; admin only where its grant names admin; viewer
+    # on every namespace here
     async def admits(self: Any, namespace: str, role: Role) -> bool:
+        if role == Role.ADMIN:
+            return namespace == "col-admin"
+        if role == Role.VIEWER:
+            return True
         assert role == Role.WRITER
         return namespace in {"col-pub", "col-admin", "col-jwt", "col-lineage"}
 
@@ -113,7 +118,12 @@ async def test_counts_only_for_publishers_and_only_when_asked(asked: list[list[s
         NamespaceListMineInput(org="acme", include_review_counts=True)
     )
     rows = {r.namespace: r for r in out.rows}
-    assert rows["col-jwt"].role == "jwt"
+    # A claim-only row names the role the gate admits the token at there.
+    assert [(r.namespace, r.token_role) for r in out.rows if r.role == "jwt"] == [
+        ("col-jwt", "writer"),
+        ("col-jwt-read", "viewer"),
+    ]
+    assert {r.token_role for r in out.rows if r.role != "jwt"} == {None}
     counted = {ns for ns, r in rows.items() if r.open_document_drafts is not None}
     assert counted == {"col-pub", "col-admin", "col-jwt", "col-lineage"}
     assert (rows["col-pub"].open_document_drafts, rows["col-pub"].open_marks) == (2, 5)

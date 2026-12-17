@@ -75,7 +75,7 @@ def test_the_quickstart_calls_need_only_their_own_fields(seen: Seen) -> None:
     _post("memory.search", {"query": "when can we deploy?"})
     assert seen == [
         ("MemorySetInput", "dev", "local", "http"),
-        ("MemoryGetInput", "dev", "local", "http"),
+        ("MemoryGetInput", "dev", "local", _default_agent("memory.get")),
         ("MemorySearchInput", "dev", "local", _default_agent("memory.search")),
     ]
 
@@ -173,6 +173,9 @@ def test_a_call_with_a_token_names_its_own_identity(seen: Seen) -> None:
         _post("memory.set", {"memory_key": "k", "value": "v"}, token=token)
     )
     assert seen == []
+    # memory.get's agent is optional: left out, the call runs under none ('-').
+    _post("memory.get", {"org": "dev", "namespace": "local", "memory_key": "k"}, token=token)
+    assert seen == [("MemoryGetInput", "dev", "local", "-")]
 
 
 def test_another_identity_mode_without_a_token_is_not_filled(
@@ -382,7 +385,7 @@ def test_a_blank_namespace_beside_a_misspelled_one_is_refused(seen: Seen) -> Non
 def test_a_blank_agent_beside_a_misspelled_one_is_refused(seen: Seen) -> None:
     """`agnet` named the agent: the blank one is not run as every agent."""
     body = {"agent": "", "agnet": "bot", "memory_key": "k"}
-    assert "agent" in _missing(_post("memory.get", body))
+    assert "agent" in _missing(_post("memory.history", body))
     assert seen == []
 
 

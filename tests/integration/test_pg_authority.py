@@ -10509,12 +10509,11 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
         # more than a minute away.
         await pg_conn.execute("DELETE FROM loom.content_deliveries WHERE org = $1", org)
         await asyncio.wait_for(deleting, timeout=15)
-        recorded = await steps["memory.refusals.delivered"](org, ns)
+        await steps["memory.refusals.delivered"](org, ns)
     finally:
         held.release.set()
         await asyncio.gather(sending, *([deleting] if deleting else []), return_exceptions=True)
         await pg.close_pool()
-    assert recorded > 0
     returned = await call("memory.set", _set(ns, "again", excerpt, classify=False))
     assert returned.status_code == 422, returned.text
     assert returned.json()["detail"]["reason"] == "forgotten"

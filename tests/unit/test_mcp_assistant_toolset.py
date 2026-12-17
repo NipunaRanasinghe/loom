@@ -705,7 +705,7 @@ def test_every_roster_read_of_one_writer_is_named() -> None:
     for name in MCP_ASSISTANT_OPS:
         field = OPERATIONS_BY_NAME[name].input_model.model_fields.get("agent")
         exact = field is not None and field.is_required()
-        exempt = name in mcp_call._MCP_CROSS_AGENT_READS or name == "memory.get"
+        exempt = name in mcp_call._MCP_CROSS_AGENT_READS
         assert (exact and not exempt) == (name in ASSISTANT_NAMED_AGENT_OPS), name
 
 

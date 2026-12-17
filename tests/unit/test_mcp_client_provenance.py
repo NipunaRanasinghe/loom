@@ -135,10 +135,13 @@ def test_remember_ignores_blank_and_default() -> None:
     assert _session("sess-default") not in _MCP_AGENT_BY_SESSION
 
 
-def test_past_its_cap_a_recent_session_without_a_slug_keeps_its_client(monkeypatch) -> None:
+def test_past_its_callers_share_a_recent_session_without_a_slug_keeps_its_client(
+    monkeypatch,
+) -> None:
     """A session id the client chose carries no slug: only the cache names its agent, so
-    the cap drops the least recent session, never every one."""
-    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 2)
+    past its caller's share of the cap, two sessions of 128, the least recent session is
+    dropped, never every one."""
+    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 128)
     call = {"method": "tools/call", "params": {"name": "loom_memory_set"}}
     _remember_client_for_session(_session("own-a"), "Cursor")
     _remember_client_for_session(_session("own-b"), "Cursor")

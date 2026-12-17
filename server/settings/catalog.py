@@ -6584,13 +6584,18 @@ class StorageSettings(BaseModel):
     # timeout, read timeout or pool wait.
     document_blob_min_age_seconds: int = 3600
     # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an
-    # object in document_s3_bucket); an original is read from where its row says.
+    # object in document_s3_bucket); an original is read from where its row says. Under
+    # the Postgres authority it also places a new compiler-tier upload's parts.
     document_object_store: Literal["clickhouse", "s3"] = "clickhouse"
     # The S3-compatible bucket originals are written to, read from and erased from;
-    # required with document_object_store=s3 and while any object is left under the prefix.
+    # required with document_object_store=s3 and while any object is left under the prefix
+    # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
+    # lie elsewhere fails.
     document_s3_bucket: str = ""
     # Key prefix inside document_s3_bucket; each object is
-    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`.
+    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
+    # beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days
+    # after they are written.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""

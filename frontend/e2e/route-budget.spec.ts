@@ -15,14 +15,15 @@ const LONG_TASK_BUDGET_MS = 1500;
 // list, the header's grants and task counts, and the sidebar's badges (the review count,
 // the skill and the document drafts that wait, the budget, the new agents, the upstream
 // dot and the Runs badge). The most a route reads is 16 times, four of them its own:
-// Library, Guardrails and Usage read that many. The budget is that ceiling, so one more
-// read on any of those routes fails here.
+// Guardrails and Usage read that many. The budget is that ceiling, so one more read on
+// either fails here.
 const CALL_BUDGET = 16;
 // The Review queue reads 18 times: its tabs' rows, counts and probes on load (the conflict
 // rows and their count, the restate flags, Learnings, Exceptions, Auto-resolved, Upstream
 // changes, Meetings and chat, and Skills), three of which the sidebar's badges take instead
-// of asking, and the reads of every page besides.
-const ROUTE_CALL_BUDGET: Record<string, number> = { "/admin/review_queue": 18 };
+// of asking, and the reads of every page besides. An empty Library reads 17 times: it also
+// reads the kinds of file the server takes (`knowledge.formats`), which its text names.
+const ROUTE_CALL_BUDGET: Record<string, number> = { "/admin/review_queue": 18, "/library": 17 };
 
 // A read a route makes exactly once on load: none means the page did not read what it
 // shows, and a second is a duplicate read.

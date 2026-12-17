@@ -27,7 +27,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core import jobs, pg
+from server.core import jobs, mode_steps, pg
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import census, steps_pg
@@ -764,7 +764,7 @@ def _boot(
 
 
 def _cursor(row: dict[str, Any]) -> list[str]:
-    return extraction_boot._cursor(tuple(str(row[c]) for c in q.KEY))
+    return mode_steps.cursor(tuple(str(row[c]) for c in q.KEY))
 
 
 async def test_a_boot_page_keeps_a_bounded_number_of_open_requests(
@@ -850,9 +850,9 @@ def test_a_page_s_cursor_keeps_a_name_postgres_cannot_store() -> None:
     """Fails when the cursor holds a NUL, which the step's jsonb record refuses, so the
     boot would fail on that page at every start."""
     key = ("o", "n\x00", "a", "u1", "s1", JOB_ID.hex)
-    cursor = extraction_boot._cursor(key)
+    cursor = mode_steps.cursor(key)
     assert not pg.unstorable(cursor)
-    assert extraction_boot._key_of(cursor) == key
+    assert mode_steps.key_of(cursor) == key
 
 
 async def test_a_request_changed_between_a_page_s_reads_fails_the_boot(

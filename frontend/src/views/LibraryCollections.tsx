@@ -312,15 +312,6 @@ export function LibraryCollections({
   const ordered = useMemo(() => (besideTree ? [] : treeOrder(rows ?? [])), [rows, besideTree]);
   // A phone gets the path as one back button in the select's row, and no chips.
   const phone = useMedia(PHONE_QUERY);
-  // Above the top of a collection's path: the header's namespace, else the user's own files,
-  // the places that list the top-level collections.
-  const own = (rows ?? []).find((c) => c.personal);
-  const home =
-    namespace !== null
-      ? { label: namespaceLabel(namespace), collection: null, open: () => onPick(null) }
-      : own
-        ? { label: collectionTitle(own), collection: own.namespace, open: () => onPick(own.namespace) }
-        : undefined;
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
   const onDelete = async (c: CollectionEntry) => {
@@ -437,20 +428,13 @@ export function LibraryCollections({
             byName={byName}
             repeated={repeated}
             truncated={collections.truncated}
-            home={home}
             onPick={onPick}
             named={besideTree}
           />
         )}
         {lineName && <span className="text-sm">{lineName}</span>}
         {phone && collection && (
-          <CollectionBack
-            current={collection}
-            byName={byName}
-            truncated={collections.truncated}
-            home={home}
-            onPick={onPick}
-          />
+          <CollectionBack current={collection} byName={byName} truncated={collections.truncated} onPick={onPick} />
         )}
         {!besideTree && (
           <Select

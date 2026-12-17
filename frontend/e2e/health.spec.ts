@@ -2,8 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import { dockAssistant, installApi } from "./fixtures";
 
-// The Health page's tabs as a browser lays them out: what a row opens to, by keyboard,
-// with no sideways scroll at desktop and phone width and beside the docked assistant.
+// The Health page's sections as a browser lays them out: a link to a section, what a row
+// opens to, by keyboard, with no sideways scroll at desktop and phone width and beside the
+// docked assistant.
 
 const REASON = "summary dropped a detail the merged memories held: ".padEnd(500, "the port, the region, the owner; ");
 const KEYS = Array.from({ length: 12 }, (_, i) => `deploy/eu-west/runbook/step-${i + 1}`);
@@ -50,14 +51,15 @@ const RUNS = [
   },
 ];
 
-/** The Consolidations tab of Health, open on the two runs. */
+/** Health's consolidations section, opened by its link, on the two runs. */
 async function openRuns(page: Page): Promise<Locator> {
   await installApi(page);
-  // Registered after installApi, so this answers first: the probe that draws the tab and
-  // the tab's own read.
+  // Registered after installApi, so this answers first: the probe that draws the section and
+  // the section's own read.
   await page.route("**/v1/consolidations.list", (r) => r.fulfill({ json: { rows: RUNS } }));
-  await page.goto("/admin/health");
-  await page.getByRole("tab", { name: "Consolidations" }).click();
+  await page.goto("/admin/health?tab=consolidations");
+  await expect(page.getByRole("tab", { name: "Is it good" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "Merged memories" })).toBeInViewport();
   const table = page.getByRole("table", { name: "Consolidation runs" });
   await expect(table.locator("tbody tr")).toHaveCount(2);
   return table;
@@ -212,12 +214,16 @@ const WORKERS = {
   store: { table: "loom.worker_status", rows: 2, reporters: ["deploy:workers:green"] },
 };
 
-/** The Workers tab of Health, open on the two workers that run. */
+/** Health's workers section, open on the two workers that run. Both are healthy, so the
+ *  toolbar's all-clear stands for the table until its toggle opens it. */
 async function openWorkers(page: Page): Promise<Locator> {
   await installApi(page);
   // Registered after installApi, so this answers first.
   await page.route("**/v1/admin/workers.status", (r) => r.fulfill({ json: WORKERS }));
   await page.goto("/admin/health");
+  const section = page.getByRole("region", { name: "Background workers" });
+  await expect(section.getByText("All systems running")).toBeVisible();
+  await section.getByRole("button", { name: "Workers (2)" }).click();
   const table = page.getByRole("table", { name: "Workers" });
   await expect(table.locator("tbody tr")).toHaveCount(2);
   return table;

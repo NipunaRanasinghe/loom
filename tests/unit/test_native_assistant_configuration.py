@@ -451,3 +451,25 @@ def test_with_auth_on_the_assistant_leaves_the_token_state_to_the_required_check
     _token_state(monkeypatch, revocation_age_s=900.0, keyring_loaded=False)
     assert service.configuration_error() == ""
     assert not revocation.readiness_check().ok
+
+
+def test_readiness_reports_a_provider_whose_last_assistant_call_failed(configured, monkeypatch):
+    from server.core import readiness
+    from server.observability import provider_health
+
+    monkeypatch.setattr(provider_health, "_state", {})
+    assert service.provider_readiness_check() == readiness.CheckResult(True)
+    # Another job's calls to the same provider say nothing about the assistant's.
+    provider_health.record_failure("anthropic", "HTTPStatusError (HTTP 429)")
+    assert service.provider_readiness_check().ok
+    # What the provider answered the assistant's own last call, read from the record of
+    # calls already made: readiness makes none.
+    provider_health.record_failure("anthropic:assistant", "HTTPStatusError (HTTP 400)")
+    assert service.provider_readiness_check() == readiness.CheckResult(False, "provider_failing")
+    # Its own check: the `assistant` check, which a dashboard reads as one that stops
+    # questions, stays ready, and answers are not refused.
+    assert service.readiness_check() == readiness.CheckResult(True)
+    assert service.assistant_state() == (True, "")
+    # The next call that succeeds is what clears it.
+    provider_health.record_success("anthropic:assistant")
+    assert service.provider_readiness_check().ok

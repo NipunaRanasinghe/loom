@@ -436,7 +436,7 @@ async def test_a_pass_claims_one_job_at_a_time_and_runs_each_under_its_lease(
     runs: list[tuple[Any, ...]] = []
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
-        runs.append((check["memory_key"], kw["deadline"], rmt_carry._lease_end.get()))
+        runs.append((check["memory_key"], kw["deadline"], rmt_carry._lease_end()))
         return STANDS
 
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)

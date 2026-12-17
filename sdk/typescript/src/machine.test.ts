@@ -634,6 +634,23 @@ describe("redirects", () => {
     await expect(bot.token()).rejects.toBeInstanceOf(AuthError);
     expect(sent).toEqual([`${BASE}/oauth/token`]); // never the redirect's target
   });
+
+  it("refuses a token answer that came through a redirect its fetch followed", async () => {
+    // A 200 with the flag set: what a `fetch` that does not honour `redirect: "manual"` hands over.
+    const fetch = async (): Promise<Response> =>
+      Object.defineProperty(Response.json({ access_token: "word-a", expires_in: 3600 }), "redirected", { value: true });
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "workload-proof");
+    const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", fetch });
+    const err = (await bot.token().catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.message, err.status, err.retryable]).toEqual([
+      `bot b: ${BASE} answered a redirect; not followed`,
+      0,
+      false,
+    ]);
+    expect(inspect(err, { depth: 5, showHidden: true })).not.toContain("word-a");
+    expect(bot.current()).toBeUndefined();
+  });
 });
 
 describe("Transport with a token provider", () => {

@@ -43,7 +43,7 @@ const CATALOGUE: Record<string, string> = {
   "ui.callout.review_draft": "Review the draft",
   "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
   "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
-  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.reports.title": "Open outdated reports ({n})",
   "ui.reports.title_mine": "Your open outdated reports ({n})",

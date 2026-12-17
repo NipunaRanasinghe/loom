@@ -109,6 +109,97 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
     assert rep.checked == 2 and len(rep.links) == 1 and writes == [["p1"]]
 
 
+_EARLIER = '"User\'s personal best for 5k is 25 minutes"'
+_PORTO = '"User moved to Porto"'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ch_holds", "head_holds", "stored_at_write", "retired"),
+    [
+        (_EARLIER, _PORTO, _PORTO, False),  # revised before the peer read
+        (_PORTO, _EARLIER, _EARLIER, True),  # judged on the head, not ClickHouse's copy
+        (_PORTO, _EARLIER, _PORTO, False),  # revised between the read and the write
+        (_PORTO, _EARLIER, "scoped", False),  # rescoped between the read and the write
+    ],
+)
+async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_it(
+    monkeypatch, ch_holds: str, head_holds: str, stored_at_write: str, retired: bool
+) -> None:
+    """Under the Postgres authority stage B reads the candidates' heads, and the retirement
+    lands only on a row that still holds the value judged: ClickHouse's copy of a key can
+    trail its head, and a revision can commit before the write reads the row again."""
+    import json
+    from datetime import datetime
+
+    from server.memory import store as memory_repo
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    peer = {"agent": "a", "user_id": "u", "session_id": "-", "memory_key": "user_running_pb"}
+    writes: list[str] = []
+
+    async def fake_write(org: str, ids: list[str], update: Any, **kw: Any) -> int:
+        row = SimpleNamespace(
+            **peer,
+            memory_id=ids[0],
+            namespace="ns",
+            memory_type="semantic",
+            value=json.loads(_EARLIER if stored_at_write == "scoped" else stored_at_write),
+            pinned=0,
+            tags=["scope:session"] if stored_at_write == "scoped" else [],
+            status="active",
+            superseded_by="",
+        )
+        if kw["skip"](row):
+            return 0
+        writes.append(row.memory_id)
+        kw["on_written"]([{"memory_id": row.memory_id, "memory_key": row.memory_key}])
+        return 1
+
+    async def heads(keys: Any, **_k: Any) -> dict[Any, Any]:
+        head = {**peer, "memory_id": "p1", "value": head_holds, "tags": []}
+        return {0: {**head, "memory_type": "semantic", "valid_at": datetime(2023, 5, 23)}}
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    ch = StubCH()
+    ch.query_all_returns = [
+        [{**peer, "dist": 0.18}],  # stage A: ClickHouse's vectors
+        [  # ClickHouse's copy of the row
+            {
+                **peer,
+                "scope_tags": [],
+                "memory_id": "p1",
+                "value": ch_holds,
+                "pinned": 0,
+                "run_id": "-",
+                "valid_at": datetime(2023, 5, 23),
+            }
+        ],
+    ]
+    row = {
+        "memory_id": "n1",
+        "memory_key": "user_5k_personal_best_time",
+        "memory_type": "semantic",
+        "value": '"User\'s personal best for 5k is 22 minutes"',
+        "valid_at": datetime(2023, 5, 30),
+        "source_class": "agent",
+    }
+    rep = await value_updates.link_value_updates(
+        org="o",
+        namespace="ns",
+        rows=[row],
+        embeddings_by_key={row["memory_key"]: [0.3, 0.4]},
+        agent="a",
+        ch=ch,
+    )
+    assert (rep.checked, rep.errors) == (1, 0)
+    assert writes == (["p1"] if retired else [])
+    assert [ln.older_id for ln in rep.links] == (["p1"] if retired else [])
+
+
 def _bulk(entries: int) -> tuple[Any, list[Any], list[Any], list[list[float]]]:
     """`_bulk_conflict_verdicts`' arguments for `entries` semantic facts."""
     put = SimpleNamespace(

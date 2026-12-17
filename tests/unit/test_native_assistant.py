@@ -14,7 +14,7 @@ from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.code.api.models_symbol import CodeSymbolInput
-from server.core.errors import AssistantUpstreamError, AuthInsufficientError
+from server.core.errors import AssistantUpstreamError, AuthInsufficientError, classified
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
@@ -140,22 +140,27 @@ _ROUTES = [
     ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
     ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
     ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
+    # Conflicts are rows that wait, however the question names them; how to settle one is
+    # help.
+    ("Why so many conflicts?", ["namespace.worklist"]),
+    ("Is this conflict still there?", ["namespace.worklist"]),
     # A decision made, and how to settle a conflict, are not about waiting rows.
     ("What did we decide about the deploy window?", _SEARCHES),
     ("How do I resolve a conflict?", ["help.search"]),
+    ("How do I resolve conflicts?", ["help.search"]),
 ]
 
 
 @pytest.mark.parametrize(("question", "operations"), _ROUTES)
 def test_initial_context_routes_without_a_model(question: str, operations: list[str]) -> None:
-    assert [op for op, _ in context.initial(question)] == operations
+    assert [op for op, _ in context.initial([question])] == operations
 
 
 @pytest.mark.parametrize(("question", "operations"), _ROUTES)
 def test_every_planned_read_is_inside_the_tool_bound(
     offline: list, question: str, operations: list[str]
 ) -> None:
-    plan = context.initial(question)
+    plan = context.initial([question])
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
@@ -167,6 +172,105 @@ def test_every_planned_read_is_inside_the_tool_bound(
     assert [name for name, _ in offline] == ["loom_" + op.replace(".", "_") for op in operations]
     for (_, sent), (_, planned) in zip(offline, plan, strict=True):
         assert {k: sent[k] for k in planned if k in sent} == planned
+
+
+def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]]) -> list:
+    """The messages the first model request of an answer to `history` carries; the host's
+    reads before it are in the `offline` fixture's calls."""
+    sent: list[list] = []
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            sent.append(list(messages))
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = "Nothing stored in Loom answers this."
+            yield turn.text
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+
+    async def answer() -> None:
+        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, agent.State()):
+            pass
+
+    asyncio.run(answer())
+    return sent[0]
+
+
+def test_a_follow_up_searches_with_the_subject_asked_about_before(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = [
+        {"role": "user", "content": "How do leases renew?"},
+        {"role": "assistant", "content": "Each holder renews its lease every 30 seconds."},
+        {"role": "user", "content": "And what happens if renewal fails?"},
+    ]
+    _first_request(monkeypatch, history)
+    # The newest question first, then the earlier one; the answer between them is no
+    # question and is not searched for.
+    query = "And what happens if renewal fails?\nHow do leases renew?"
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("questions", "operations"),
+    [
+        (["What waits for my review?", "Who wrote the deploy runbook?"], _SEARCHES),
+        (["How many memories were written this week?", "What does Ada prefer?"], _SEARCHES),
+        (["Who wrote the deploy runbook?", "What waits for my review?"], ["namespace.worklist"]),
+    ],
+)
+def test_a_change_of_topic_is_planned_as_the_newest_question_asks(
+    questions: list[str], operations: list[str]
+) -> None:
+    assert [op for op, _ in context.initial(questions)] == operations
+
+
+def test_a_change_of_topic_searches_with_one_earlier_question_not_the_conversation() -> None:
+    leases = ["How do leases renew?", "What if a holder restarts?", "Who renews after failover?"]
+    plan = context.initial([*leases, "What does Ada prefer?"])
+    assert {args["query"] for _, args in plan} == {
+        "What does Ada prefer?\nWho renews after failover?"
+    }
+
+
+@pytest.mark.parametrize(
+    ("sent", "query"),
+    [
+        (
+            "Context: Review queue page\n\nWhat did we decide about the deploy window?",
+            "What did we decide about the deploy window?",
+        ),
+        # The item "Ask about this" names is what the question is about: it is searched for,
+        # first, so a long question never cuts it.
+        (
+            'Context: Memories page, memory "user/pref/lang"\n\nWhat does this mean?',
+            'memory "user/pref/lang"\nWhat does this mean?',
+        ),
+        (
+            'Context: Memories page, memory "user/pref/lang"\n\n' + "Why " * 200,
+            ('memory "user/pref/lang"\n' + "Why " * 200)[:500],
+        ),
+        # Its words choose no read: a key that holds "loom" is no question about Loom.
+        (
+            'Context: Memories page, memory "deploy/loom-window"\n\nWhy did this change?',
+            'memory "deploy/loom-window"\nWhy did this change?',
+        ),
+    ],
+)
+def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
+    offline: list, monkeypatch: pytest.MonkeyPatch, sent: str, query: str
+) -> None:
+    messages = _first_request(monkeypatch, [{"role": "user", "content": sent}])
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+    # The model still reads the question as it was sent, its page included.
+    assert {"role": "user", "content": sent} in messages
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
@@ -193,6 +297,25 @@ def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
     assert marked == []
 
 
+def test_every_tool_the_model_may_be_offered_says_what_it_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With a ClickHouse user per statement the SQL tool is offered too.
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    every = context.relevant({"insights.catalog", "help.search"})
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
+    assert {t["function"]["name"] for t in offered} == {
+        "loom_" + op.replace(".", "_") for op in every
+    }
+    for tool in offered:
+        name, text = tool["function"]["name"], tool["function"]["description"]
+        # One sentence on what the tool does: not its own name, not its handler's notes,
+        # and no other tool, which the model may not be offered (`agent._arguments`).
+        assert "\n" not in text and text.endswith(".") and ". " not in text, (name, text)
+        assert "loom_" not in text, (name, text)
+        assert [op for op in OPERATIONS_BY_NAME if op in text] == [], (name, text)
+
+
 def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
     _, planned = _planned_symbol_request()
     op = OPERATIONS_BY_NAME["code.symbol"]
@@ -214,7 +337,7 @@ def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
     [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
 )
 def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
-    plan = {op for op, _ in context.initial(question)}
+    plan = {op for op, _ in context.initial([question])}
     names = {
         t["function"]["name"]
         for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
@@ -236,7 +359,8 @@ def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
         "kinds": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 1}
     }
     assert by_name["loom_namespace_worklist"]["description"] == (
-        "List what waits for a person's decision in one namespace, by kind."
+        "List what waits for a person's decision in this namespace: each kind's total "
+        "when `kinds` is empty, and up to five rows of the one kind `kinds` names."
     )
 
 
@@ -1063,52 +1187,126 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_unverified_citation_withholds_terminal_done(offline, monkeypatch):
-    class Forged:
+def _whole_answer(
+    monkeypatch: pytest.MonkeyPatch, text: str, question: str = "policy"
+) -> tuple[runtime.Answer, list[bytes]]:
+    """An answer of `text` to `question`, read as the whole-answer route and
+    `assistant.ask` read it (no live events): the answer and the frames it sent."""
+
+    class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
             turn.usage, turn.stop = model.Usage(100, 10), "stop"
-            turn.text = "[memory:unread@v1]"
+            turn.text = text
             yield turn.text
 
-    monkeypatch.setattr(model, "model_for", lambda *_: Forged())
+    monkeypatch.setattr(model, "model_for", lambda *_: Writes())
 
-    async def scenario():
-        received = []
-        with pytest.raises(AssistantUpstreamError, match="unverified"):
+    async def scenario() -> tuple[runtime.Answer, list[bytes]]:
+        answer = runtime.Answer()
+        received = [
+            frame
             async for frame in runtime.stream(
                 runtime.Ticket("org", "ns", "t", 1, "viewer"),
-                [{"role": "user", "content": "policy"}],
-                runtime.Answer(),
-            ):
-                received.append(frame)
-        assert b"data: [DONE]\n\n" not in received
+                [{"role": "user", "content": question}],
+                answer,
+            )
+        ]
+        return answer, received
 
-    asyncio.run(scenario())
+    return asyncio.run(scenario())
 
 
-def test_a_provider_refusal_names_its_status_not_an_invalid_response(offline, monkeypatch):
-    # A model provider answering 400 (a parameter it does not take) never started the
-    # answer: the reason the person reads names the provider's status.
-    class Refused:
+def test_an_unverified_citation_is_marked_and_the_answer_keeps_its_text(offline, monkeypatch):
+    answer, received = _whole_answer(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    assert "".join(answer.text) == "The policy is weekly [memory:unread@v1]."
+    assert [(c.text, c.verified, c.reason) for c in answer.citations] == [
+        ("[memory:unread@v1]", False, "this answer did not read this source")
+    ]
+    assert answer.support == "unsupported"
+    assert received[-1] == b"data: [DONE]\n\n"
+    checked = json.loads(received[-2].removeprefix(b"data: "))
+    assert checked["object"] == "loom.citations"
+    assert [(c["text"], c["verified"]) for c in checked["citations"]] == [
+        ("[memory:unread@v1]", False)
+    ]
+    assert checked["support"] == "unsupported"
+
+
+def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, monkeypatch):
+    async def unknown(text: str) -> list[str]:
+        return ["memory.frobnicate"] if "memory.frobnicate" in text else []
+
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    # A greeting reads nothing, so only the name makes the answer unsupported.
+    answer, received = _whole_answer(monkeypatch, "Call `memory.frobnicate`.", question="hello")
+    assert answer.state is not None and answer.state.receipts == []
+    assert "".join(answer.text) == "Call `memory.frobnicate`."
+    assert answer.unknown_names == ["memory.frobnicate"]
+    assert answer.support == "unsupported"
+    assert received[-1] == b"data: [DONE]\n\n"
+
+
+def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict[str, Any]:
+    """The error body an answer whose model call raised `error` ends with."""
+
+    class Fails:
         async def stream(self, messages, descriptors, maximum, turn):
-            request = httpx.Request("POST", "https://provider.invalid/v1/responses")
-            response = httpx.Response(400, request=request)
-            raise httpx.HTTPStatusError("400", request=request, response=response)
+            raise error
             yield ""
 
-    monkeypatch.setattr(model, "model_for", lambda *_: Refused())
+    monkeypatch.setattr(model, "model_for", lambda *_: Fails())
 
-    async def scenario():
-        with pytest.raises(AssistantUpstreamError, match=r"^the model provider answered HTTP 400$"):
+    async def scenario() -> AssistantUpstreamError:
+        with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
                 runtime.Ticket("org", "ns", "t", 1, "viewer"),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(),
             ):
                 pass
+        return raised.value
 
-    asyncio.run(scenario())
+    failed = asyncio.run(scenario())
+    return classified(failed.to_detail(), failed.status_code)
+
+
+@pytest.mark.parametrize(
+    ("status", "retry"),
+    [
+        # The provider refused the request itself (a parameter it does not take, a key or
+        # model it does not know): the same request is refused again.
+        (400, None),
+        (401, None),
+        (404, None),
+        # Busy or failing: the same request may pass later.
+        (429, 5),
+        (500, 5),
+        (503, 5),
+    ],
+)
+def test_a_provider_refusal_names_its_status_not_an_invalid_response(
+    offline, monkeypatch, status, retry
+):
+    # A model provider answering 400 never started the answer: the reason the person
+    # reads names the provider's status.
+    request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+    response = httpx.Response(status, request=request)
+    detail = _provider_failure(
+        monkeypatch, httpx.HTTPStatusError(str(status), request=request, response=response)
+    )
+    assert detail["message"] == f"the model provider answered HTTP {status}"
+    assert detail["retryable"] is (retry is not None)
+    assert detail.get("retry_after_s") == retry
+    assert detail["category"] == ("dependency" if retry else "configuration")
+
+
+@pytest.mark.parametrize("failed", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_provider_that_cannot_be_reached_says_so(offline, monkeypatch, failed):
+    request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+    detail = _provider_failure(monkeypatch, failed("refused", request=request))
+    assert detail["message"] == "the model provider could not be reached"
+    assert (detail["retryable"], detail["retry_after_s"]) == (True, 5)
 
 
 def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support(
@@ -1142,13 +1340,10 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     async def asked(cited: bool) -> tuple[runtime.Answer, list[bytes]]:
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(), []
-        with contextlib.ExitStack() as raised:
-            if cited:
-                raised.enter_context(pytest.raises(AssistantUpstreamError, match="unverified"))
-            async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"), messages, answer
-            ):
-                received.append(frame)
+        async for frame in runtime.stream(
+            runtime.Ticket("org", "ns", "t", 1, "viewer"), messages, answer
+        ):
+            received.append(frame)
         return answer, received
 
     def read(answer: runtime.Answer) -> tuple[str, list[Receipt]]:
@@ -1164,10 +1359,11 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     answer, received = asyncio.run(asked(cited=True))
     text, receipts = read(answer)
     assert text == quoted
-    citations = evidence.verify(text, receipts)
-    assert [(c.ref, c.verified) for c in citations] == [(key, False)]
-    assert evidence.support(text, receipts, citations) != "supported"
-    assert b"data: [DONE]\n\n" not in received
+    # The repeated citation is marked: its source was not read in this answer.
+    assert [(c.ref, c.verified) for c in answer.citations] == [(key, False)]
+    assert answer.citations == evidence.verify(text, receipts)
+    assert answer.support == "unsupported"
+    assert received[-1] == b"data: [DONE]\n\n"
 
     answer, received = asyncio.run(asked(cited=False))
     text, receipts = read(answer)
@@ -1181,11 +1377,11 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     "question", ["Who calls `authorize_request`?", "Where is `app/auth.py:12` implemented?"]
 )
 def test_named_code_routing_recognizes_definition_and_caller_questions(question):
-    assert context.initial(question)[0][0] == "code.symbol"
+    assert context.initial([question])[0][0] == "code.symbol"
 
 
 def test_greeting_does_not_force_context_calls():
-    assert context.initial("Hello!") == []
+    assert context.initial(["Hello!"]) == []
 
 
 def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatch):
@@ -1562,6 +1758,16 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     assert not evidence.verify(text, [])[0].verified
 
 
+def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -> None:
+    # The dashboard labels such an answer "Partly confirmed: 1 of 2 sources found in Loom".
+    head = {"found": True, "version": 7, "version_text": "7", "value": "weekly"}
+    receipts = [Receipt("memory.get", {"memory_key": "kept"}, head, "model_tool", 1)]
+    text = "It is weekly [memory:kept@v7], set by the platform team [memory:unread@v1]."
+    cited = evidence.verify(text, receipts)
+    assert [c.verified for c in cited] == [True, False]
+    assert evidence.support(text, receipts, cited) == "supported"
+
+
 def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
     """Receipts that hold `kept` at one version and no row of `gone`, as `memory.get`
     answers once the authority lost a rewrite of `kept` and the commit of `gone`. A
@@ -1882,23 +2088,23 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     answer = runtime.Answer()
 
     async def scenario():
-        received = []
-        refused = pytest.raises(AssistantUpstreamError, match="unverified")
-        with refused if cited else contextlib.nullcontext():
+        return [
+            frame
             async for frame in runtime.stream(
                 runtime.Ticket("org", "ns", "t", 1, "viewer"),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
-            ):
-                received.append(frame)
-        return received
+            )
+        ]
 
     received = asyncio.run(scenario())
     assert requested == [("loom_namespace_worklist", 5)]
-    assert (b"data: [DONE]\n\n" in received) is not cited
+    assert received[-1] == b"data: [DONE]\n\n"
     checked = [json.loads(f[len(b"data: ") :]) for f in received if b'"loom.citations"' in f]
     if cited:
-        assert checked == []
+        # A worklist row is no memory read: each citation of one is marked unverified.
+        assert [c["verified"] for c in checked[0]["citations"]] == [False, False]
+        assert checked[0]["support"] == "unsupported"
         return
     rows = "deploy/rule-0 (version 1, 3 reads); deploy/rule-1 (version 2, 2 reads)"
     assert "".join(answer.text) == f"2 conflicts wait for an admin: {rows}."

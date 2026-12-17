@@ -51,7 +51,7 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, Field
 
-from server.code.domain.index.remote import without_user_info
+from server.code.domain.index.remote import stored_reference
 
 PROMPT_VERSION = "sb-5"
 
@@ -282,10 +282,10 @@ def branch_history(
     first, from `branch_rows` (which reads only the revisions since the head's
     `created_at`, so a re-created name starts fresh) in its order. The head's own are
     added: revisions saved before the columns existed name none. A repository is named as
-    `without_user_info` reads the stored value, so two revisions whose values differ only
-    in the user info of a URL name it once."""
+    `stored_reference` reads the stored value, so two revisions whose values differ only
+    in the user info of a URL name it once, and a value the wire type refuses names none."""
     branches = dict.fromkeys(r["branch"] for r in rows)
-    read = (without_user_info(str(r["repo"])) for r in (*rows, head))
+    read = (stored_reference(str(r["repo"])) for r in (*rows, head))
     repos = dict.fromkeys(repo for repo in read if repo)
     if head["branch"] not in _NO_BRANCH:
         branches.setdefault(head["branch"])

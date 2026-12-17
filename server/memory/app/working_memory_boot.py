@@ -48,13 +48,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     scope type it does not know: left out, that org's blocks would be hidden for good. The
     boot makes every open step before it runs one, so no step has acted yet. A session scope
     it cannot read reaches no block, nor does any speaker scope (`Unfinished`)."""
-    if unfinished.orgs:
-        raise RuntimeError(
-            "the erasure ledger holds an unfinished erasure whose namespace list cannot be "
-            f"read or whose scope type is unknown, of org(s) {sorted(unfinished.orgs)!r}; "
-            "correct it before this build serves (docs/operations/upgrades.md, the full "
-            "stop from 1.4)"
-        )
+    unfinished.refuse_unread()
 
     async def page(after: Any) -> mode_steps.Page:
         rows, last = await boot_copies.walk(

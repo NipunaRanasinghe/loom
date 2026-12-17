@@ -213,3 +213,28 @@ def test_a_paused_run_refused_for_another_reason_than_the_census_fails(
     with pytest.raises(AssertionError, match="refused by the census"):
         drill.paused_run_refuses(COMPOSE, CONTAINER)
     assert events[-1] == ("unpause", "loom")
+
+
+@pytest.mark.parametrize("state", ["queued", "active"])
+def test_the_provider_change_is_a_rebuild_over_seeded_vectors(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The drill stores vectors before its provider change: over none, the change
+    switches at once (`active`) and waits on no participant, which the drill refuses."""
+    events: list[str] = []
+    monkeypatch.setattr(drill, "data_check", lambda _compose, step: events.append(step))
+
+    def configure(_base: str, model: str, *_a: object) -> dict[str, str]:
+        events.append(model)
+        return {"state": state}
+
+    monkeypatch.setattr(drill, "configure", configure)
+    monkeypatch.setattr(
+        drill, "wait_status", lambda *_a, **_k: {"embedding_model": "docker-smoke-16"}
+    )
+    if state == "active":
+        with pytest.raises(AssertionError):
+            drill.reconfigure("http://loom", COMPOSE)
+    else:
+        drill.reconfigure("http://loom", COMPOSE)
+    assert events == ["seed", "docker-smoke-16"]

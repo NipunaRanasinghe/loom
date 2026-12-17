@@ -288,14 +288,14 @@ async def with_branch_name(
 
 
 # Ops whose namespace a no-token single-user call may leave out, mapped to the agent
-# filled when it names none ("": none, so the op reads every agent). Each value is
-# checked against the op: "http" where it is the writer, or a key read or delete
-# that falls back to any agent; "*" where MCP also reads across agents.
+# filled when it names none ("": none, so the op's own default applies). Each value is
+# checked against the op: "http" where it is the writer, or a key delete that falls
+# back to any agent; "*" where MCP also reads across agents.
 SINGLE_USER_FILLED_OPS: Final[dict[str, str]] = {
     "memory.set": "http",
     "memory.append_batch": "http",
     "memory.bulk_set": "http",
-    "memory.get": "http",
+    "memory.get": "",
     "memory.delete": "http",
     "memory.list": "*",
     "memory.history": "*",
@@ -868,6 +868,32 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
         )
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the DELETE
         fail_open.note("rate_limit", "run.complete", e)
+        return None
+
+
+def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
+    """The limiter's answer for an MCP `initialize` sent with a verified token, which
+    names no namespace: it draws context.pack's buckets (the `default` class) from a slot
+    of its own per subject and the org it acts in (`org`), so one token's handshakes
+    cannot use up another's slot; every such handshake still counts against that org's
+    shared bucket. Both are the buckets of the token's traffic class, as `charge_call`
+    reads it, so a bench token's handshakes draw the bench buckets. None with no verified
+    token, the limiter not asked: that handshake reads no profile and files no row, and
+    the callers with no token share no slot. FAILS OPEN, as `rate_limit` does."""
+    if auth is None:
+        return None
+    from server.core.ratelimit import get_limiter
+    from server.identity.app.traffic_class_registry import classify_cached
+
+    try:
+        return get_limiter().check(
+            f"mcp-initialize:{auth.subject}",
+            "context.pack",
+            org=org or None,
+            traffic_class=classify_cached(auth, org, None, None)[0],
+        )
+    except Exception as e:  # noqa: BLE001 — FAILS OPEN: an error here admits the handshake
+        fail_open.note("rate_limit", "mcp.initialize", e)
         return None
 
 

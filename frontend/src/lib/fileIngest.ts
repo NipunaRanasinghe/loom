@@ -51,6 +51,40 @@ export function titleFromName(name: string): string {
   return extensionOf(name) === TRANSCRIPT_JSON ? "" : name.replace(/\.[^.]+$/, "");
 }
 
+// The formats a person's documents come in, as the Library names them, in the order it
+// names them. A transcript is a recording's text, which the server reads itself.
+const FILE_WORDS: ReadonlyArray<readonly [string, string]> = [
+  ["pdf", "PDF"],
+  ["docx", "Word"],
+  ["pptx", "slide deck"],
+  ["xlsx", "spreadsheet"],
+  ["markdown", "Markdown"],
+  ["text", "text"],
+  ["html", "HTML"],
+  ["csv", "CSV"],
+  ["parquet", "Parquet"],
+  ["sql", "SQL"],
+  ["toml", "TOML"],
+];
+// The most formats a sentence names.
+const FILE_WORDS_SAID = 6;
+
+/** The kinds of document file this deployment reads, as a sentence names them ("PDF, Word,
+ *  slide deck, spreadsheet, Markdown or text"), at most six; "" when it reads none of them,
+ *  so only pasted text is added; null while that is not known (unread, a server that
+ *  predates `knowledge.formats`, or a service that could not be asked and none that reads). */
+export function fileKinds(formats: KnowledgeFormats | null): string | null {
+  if (!formats) return null;
+  const listed = FILE_WORDS.flatMap(([format, word]) => {
+    const f = formats.formats.find((x) => x.format === format);
+    return f ? [{ word, available: f.available }] : [];
+  });
+  const words = listed.filter((f) => f.available).map((f) => f.word);
+  if (words.length === 0) return listed.some((f) => f.available === null) ? null : "";
+  const said = words.slice(0, FILE_WORDS_SAID);
+  return said.length > 1 ? `${said.slice(0, -1).join(", ")} or ${said.at(-1)}` : said[0];
+}
+
 /** The tags typed in a document form's tags field: comma-separated, blanks dropped. */
 export function tagsFrom(text: string): string[] {
   return text

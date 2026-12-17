@@ -2802,7 +2802,7 @@ those tables in ClickHouse as before.
      dashboard decides its role checks on them. N-1 answers without the field, and N's
      dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
      whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
-     admin who wields the role keeps Health › Workers and every platform page through
+     admin who wields the role keeps Health's workers and every platform page through
      the rollout. A token that holds `platform_admin` without wielding it (a scoped or
      delegated token, or a third-party client's session) is offered those pages there,
      and each of their requests answers 403, as before N. The dashboard's gating only
@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fourteen steps:
+     the start runs them first. N names fifteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,13 +6552,14 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
-     and `heads_copied:document_uploaders`, the document catalog's and upload records'
-     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, the document catalog's and upload records' copies
+     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
+     abandoned projection failures (rule 423). A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
+     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -7959,9 +7960,13 @@ those tables in ClickHouse as before.
      and of each batch that failed, which `loom code scip-retry` can still apply; their
      parts stay in `code_scip_parts`. An applied batch is not carried, and
      `code.scip_status` answers 404 for it, as for a batch past its 30 days. After the step
-     N reads no `code_scip_batches` row. Under the ClickHouse authority the tables, the
-     statements and the worker are N-1's. A rollback leaves the jobs, which N-1 does not
-     read: batches uploaded to N are uploaded again.
+     N reads no `code_scip_batches` row. With `document_object_store=s3` N keeps a new
+     job's parts in the document bucket under `<document_s3_prefix>-scip/`, each hash row
+     naming the put that stored its part (Postgres migration `088_job_part_hash_puts.sql`,
+     `put_id`); N-1 reads none of them. Under the ClickHouse authority the tables, the
+     statements and the worker are N-1's, with or without a bucket. A rollback leaves the
+     jobs and their objects, which N-1 does not read: batches uploaded to N are uploaded
+     again, and the bucket's lifecycle rule expires the objects.
 
 409. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
@@ -8200,6 +8205,79 @@ those tables in ClickHouse as before.
      `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
      mixed-version gate does not check this rule.
+
+421. **A repository reference that is not read as a URL and may hold user info is
+     refused** (no migration): N refuses the `repo`, `repos`, `repo_name`,
+     `document_repo` and `source.repo` an op takes when the value does not start
+     with a URL scheme (after any remote-helper prefix), holds an `@` and, after
+     that prefix, holds `://` or a `:` followed by an `@` with no `/`, `\` or `:`
+     between them: a 422 `VALIDATION_FAILED` whose text holds no part of the value.
+     `--repo` of `loom decisions extract` exits 2 for such a value and for one over
+     1,024 characters, before it connects. A replica of N-1 takes the value as sent,
+     so while both builds serve one request is stored by one replica and refused by
+     the other, and a retry on N of a request N-1 accepted is refused, because the
+     input is validated before a stored answer is looked up. A caller sends such a
+     reference as a URL that starts with its scheme, such as `ssh://login@host/path`.
+     N answers a stored value its wire type refuses as an empty text, whichever build
+     stored the row: `session.brief_get` leaves it out of `repos`, and `repo` of
+     `session.brief_list`, a skill's `origin.source.repo` and an instruction ref's
+     `repo_name` are `""`. N-1 answers a stored value that is not read as a URL and
+     may hold user info as written. `session.brief_list`'s `repo` filter matches what
+     the row stores and takes no such value, so a revision that stores one matches no
+     `repo` filter: a brief whose newest revision stores one is listed without the
+     filter until a save names a repository. A brief's next save that sends no `repo`,
+     the row a brief's delete writes, a sync that sends no `repo_name` and writes the
+     ref's row, and the copy of the stored row that a decline of a line that stays or
+     an undecline writes store `""`; no other row is rewritten and nothing is
+     migrated. No fleet gate. After a rollback N-1 reads a row that stores `""` as one
+     that names no repository. `tests/unit/test_repo_reference_fields.py` checks N's
+     refusal, `tests/unit/test_cli_decisions.py` the command, and
+     `tests/unit/test_session_brief.py`, `tests/unit/test_skill_save_refusals.py` and
+     `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
+     does not check this rule.
+
+422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
+     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     stored form): N charges each `initialize` entry sent with a verified token to a
+     slot of its subject's own and to its org's bucket in the `default` rate class,
+     before it assigns a session id or keeps an agent, and past the limit answers that
+     entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
+     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
+     agent cache, and at least one (64 at the default cap), and drops that caller's own
+     least recently used sessions first. A session whose kept agent was dropped writes
+     as the agent its id names, else the default agent. The limiter's buckets are where
+     the tool calls' buckets are and the kept agents are each process's own, so an
+     `initialize` is charged and bounded by the process that answers it. A client that
+     is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a
+     rollback leaves nothing behind. `tests/unit/test_mcp_session_state_by_caller.py`
+     and `tests/unit/test_mcp_session_runs.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+423. **Projection failures are jobs under the Postgres authority** (no migration): N records
+     a projection failure as a job of kind `projection_repair` in `loom.jobs`, its id the
+     failure id and its payload under each user it names (its writer, or the user of each
+     row a retirement names), an intent due 20 seconds later (a follow or owed-facts intent
+     10 minutes later), which its writer's flush withdraws first; the `projection_repair`
+     worker claims one due failure a statement, renews its lease while the replay runs, ends
+     the job by the outcome and sweeps the resolved jobs 30 days after they were resolved;
+     `ops.projection_failures.list`, `ops.projection_failures.resolve` and
+     `ops.projection_failures.retry` read and write the jobs, and a namespace's erasure
+     deletes them and a user's erasure takes out what names that user (the step
+     `pg_cell_jobs.delete`). N's first boot runs the step
+     `queue_carried:memory_projection_failures`, which copies the active and abandoned
+     failures from `loom.memory_projection_failures` at their ids and creation times, an
+     abandoned one failed with its reason, and then deletes every row of the ClickHouse
+     table but those in the namespace or naming a user of an unfinished erasure, which it
+     does not copy and that erasure's ClickHouse step deletes. The step refuses to run while
+     an unfinished erasure's scope cannot be read. N-1 records and replays in ClickHouse
+     alone, where N neither reads nor claims: N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse authority
+     N records and replays in ClickHouse with the statements N-1 runs. A rollback is the
+     full stop's restore; N-1 ignores the jobs, so a failure recorded on N is not replayed
+     by N-1. `tests/unit/test_projection_repair_jobs.py` and
+     `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

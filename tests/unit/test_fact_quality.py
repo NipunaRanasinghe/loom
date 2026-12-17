@@ -513,7 +513,9 @@ def test_answer_first_says_why_weak_hits_left(monkeypatch):
     af.answer_first(p, "z")
     assert p["memory"]["results"] == []
     assert p["withheld"] == {"memory": 1, "reason": "below_precision_floor"}
-    assert "too weak" in af.withheld_note(p)
+    assert af.withheld_note(p) == (
+        " Withheld 1 memory hit(s): too weak to be an answer (explain=true shows them)."
+    )
     kept = _payload({"memory_key": "weak", "namespace": "z", "similarity": 0.2})
     af.answer_first(kept, "z", explain=True)
     assert len(kept["memory"]["results"]) == 1

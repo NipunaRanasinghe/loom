@@ -575,6 +575,41 @@ async def test_a_repo_name_is_stored_carried_and_answered_without_the_user_info_
     assert answered.repo_name == NAMED and "made-up" not in answered.model_dump_json()
 
 
+async def test_a_stored_repo_name_the_type_refuses_is_answered_empty(world: World) -> None:
+    """Fails when a memory read answers a stored ref's `repo_name` that the wire type of
+    a repository reference refuses (a value that is not read as a URL and may hold user
+    info) as written, when a sync that sends no name writes it to the ref's row, when a
+    decline of a line that stays or an undecline, which copy the stored row, write it,
+    or when a sync that sends a name and builds the row stores another name."""
+    refused = "ci:made-up@git.example/acme/api"
+    stored = MemoryRef(
+        repo_id="0123456789",
+        repo_name=refused,
+        path="AGENTS.md",
+        commit=C1,
+        state="present",
+        content_sha8=H1,
+        declined_sha8="",
+    )
+    answered = instructions._instruction_ref(stored, H1)
+    assert answered.repo_name == "" and "made-up" not in answered.model_dump_json()
+
+    world.ref(2, state="present", repo_name=refused)
+    await sync(kept=[marker(2, path="")])
+    assert (world.row(2).state, world.row(2).repo_name) == ("kept", "")
+
+    world.ref(3, state="present", repo_name=refused)
+    await sync(repo_name="acme/api", declined=[marker(3, sha=H2)])
+    assert (world.row(3).declined_sha8, world.row(3).repo_name) == (H2, "")
+    world.ref(4, state="declined", declined_sha8=H2, repo_name=refused)
+    await sync(repo_name="acme/api", undeclined=[id12(mid(4))])
+    assert (world.row(4).declined_sha8, world.row(4).repo_name) == ("", "")
+
+    world.ref(5, state="present", repo_name=refused)
+    await sync(repo_name="acme/api", kept=[marker(5, path="")])
+    assert (world.row(5).state, world.row(5).repo_name) == ("kept", "acme/api")
+
+
 async def test_one_row_per_key_per_insert(world: World) -> None:
     world.memory(1)
     await sync(commit=C1, committed_at=T1, markers=[marker(1)], declined=[marker(1, sha=H2)])

@@ -13,7 +13,13 @@ from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
 
 
-def support(text: str, receipts: list[Receipt], citations: list[AssistantCitation]) -> str:
+def support(
+    text: str,
+    receipts: list[Receipt],
+    citations: list[AssistantCitation],
+    *,
+    unknown_names: list[str] | None = None,
+) -> str:
     rows = []
     for receipt in receipts:
         projected = project_result(receipt.result, op_name=receipt.op)
@@ -26,6 +32,7 @@ def support(text: str, receipts: list[Receipt], citations: list[AssistantCitatio
         calls=rule.derive(rows),
         citable=ASSISTANT_CITABLE_OPS,
         no_data=ASSISTANT_NO_NAMESPACE_DATA_OPS,
+        unknown_names=unknown_names,
     )
 
 

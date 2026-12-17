@@ -429,10 +429,17 @@ def _owned(org: str) -> Any:
 
 
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket; none with no bucket."""
+    """Every original of `org` in the document bucket and, under the Postgres authority,
+    every part of its compiler-tier uploads there; none with no bucket."""
     if settings.document_s3_bucket:
         await object_store.delete_under(
             settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
+        )
+    if bucket := object_store.scip_bucket():
+        await object_store.delete_under(
+            bucket,
+            [object_store.scip_org_prefix(org)],
+            lambda key: object_store.in_scip_scope(key, org),
         )
 
 
@@ -443,6 +450,35 @@ async def object_residue(org: str) -> int:
         return 0
     page = await object_store.list_page(bucket, bucket_prefix(org))
     return sum(1 for o in page.objects if _owned(org)(o.key))
+
+
+async def part_residue(org: str) -> int:
+    """The compiler-tier upload parts of `org` on the first listing page under its prefix;
+    none outside the Postgres authority, which keeps them in ClickHouse."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return 0
+    page = await object_store.list_page(bucket, object_store.scip_org_prefix(org))
+    return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
+
+
+def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
+    """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
+    table, past the key `after` ($3...), in key order. Postgres estimates a row comparison
+    by its first column alone, so past a cursor in the org's last namespace it expects
+    almost no row. On most tables that is harmless: the primary key gives the order, and
+    the low estimate keeps the delete's join to index lookups. The journal is partitioned
+    by time, and there the planner would sort every row of the org left, on each batch.
+    Its cursor is a subquery's row instead, past which the planner expects a third of the
+    rows and merges the partitions' keys from the cursor on."""
+    cols = ", ".join(k for k, _ in batch.keys)
+    past = ""
+    if after is not None:
+        cursor = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
+        if batch.table == "loom.memory_journal":
+            cursor = f"SELECT {cursor}"
+        past = f" AND ({cols}) > ({cursor})"
+    return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
 
 
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
@@ -457,19 +493,11 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
             f"WITH gone AS (DELETE FROM {batch.table} WHERE org = $1 AND $2 > 0 RETURNING 1) "
             "SELECT count(*) AS n, NULL::float8 AS left_s, NULL::text[] AS last FROM gone"
         )
-    cols = ", ".join(keys)
-    past = ""
-    if after is not None:
-        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > ({casts})"
     last = (
         f"(SELECT ARRAY[{', '.join(f'{k}::text' for k in keys)}] FROM batch "
         f"ORDER BY {', '.join(f'{k} DESC' for k in keys)} LIMIT 1)"
     )
-    pick = (
-        f"batch AS (SELECT {cols} FROM {batch.table} WHERE org = $1{past} "
-        f"ORDER BY org, {cols} LIMIT $2)"
-    )
+    pick = f"batch AS ({_next_keys(batch, after)})"
     joined = " AND ".join(f"d.{k} = b.{k}" for k in keys)
     if batch.table == "loom.memory_deliveries":
         bound = f"${len(keys) + 3 if after is not None else 3}"
@@ -512,6 +540,16 @@ async def delete_pg_batch(
     lease a removed delivery had left (None for none), and the last key deleted, the next
     batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
+    if batch.table == "loom.memory_journal":
+        # A partition drop copies a late-stamped row of any org forward under a share lock
+        # on it, in key order (`pg_journal._lock_late`). The batch locks its own rows first,
+        # in that order: a copy under way commits before the delete reads, so it is in this
+        # batch or past it, and a later one waits for this commit and copies nothing. No
+        # marker lock is needed: the deliveries and unconfirmed batches ran before this one,
+        # so the drop's other copies find nothing of the org. The count keeps the keys on
+        # the server.
+        lock = f"SELECT count(*) FROM ({_next_keys(batch, after)} FOR UPDATE) k"
+        await conn.execute(lock, *args)
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)

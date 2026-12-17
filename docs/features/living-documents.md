@@ -1045,7 +1045,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   its stewardship state, and any other document shows nothing. A mark whose code came
   back to its anchored text is counted in no word.
 - **Filters.** **Possibly stale** lists with `stale: true, order: "stale_since"`, and
-  **Mine to act on** with `mine: true`, alone or together. They show where they can
+  **Assigned to me** with `mine: true` (the documents the person stewards), alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
   documents** where the repository's documents are off, its remote names a host, owner and
@@ -1053,7 +1053,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   repository's `enable_effects` as served, and a server that serves none offers no Turn on.
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
   came back and whose change the caller reads, where n counts the sections the caller may
-  write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  write. An empty **Assigned to me** says nothing listed is assigned to the person and opens the namespace's
   **Stewardship…**. Once a loaded row has a [frontmatter
   property](knowledge.md#frontmatter-properties) or a replacement, property filters and
   **Hide replaced** show too: a filter picks a key of the loaded rows' properties

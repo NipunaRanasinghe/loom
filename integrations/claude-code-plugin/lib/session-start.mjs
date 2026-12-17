@@ -143,6 +143,44 @@ export function startPackBody(
   return body;
 }
 
+// How the pack renders its taken-up rows: a section inside its tags, after a blank line.
+const TAKEN_UP_OPEN = "\n<taken_up_memories>\n";
+const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
+
+/** The pack's text as the primer prints it: its `taken_up_memories` section without
+ *  the rows its `other_namespaces` section printed. Both read the namespaces the user
+ *  took up, the second their pins and the first the rows the search finds, so a pin
+ *  the search finds is in both. A row is an item (a line that opens with "- " and the
+ *  indented lines under it) cited by the section's citation at its place; a hit adds
+ *  `#<resource>` for a row read from a source resource, which a pin does not. Any other
+ *  line stays: an opening sentence explains labels for the sections after it too. A
+ *  section with no line left goes with its tags. The section is found from the end:
+ *  every section after it escapes stored text, which cannot write its tag. */
+export function primerPackText(result) {
+  const rendered = typeof result?.rendered === "string" ? result.rendered : "";
+  const pins = result?.section_meta?.other_namespaces?.citations || [];
+  const cites = result?.section_meta?.taken_up_memories?.citations || [];
+  const pinned = (cite) => pins.some((pin) => cite === pin || String(cite).startsWith(`${pin}#`));
+  const start = rendered.lastIndexOf(TAKEN_UP_OPEN);
+  if (start < 0 || !cites.some(pinned)) return rendered;
+  const body = start + TAKEN_UP_OPEN.length;
+  const close = rendered.indexOf(TAKEN_UP_CLOSE, body);
+  const end = close < 0 ? rendered.length : close; // the pack's cut can fall inside
+  const lines = rendered.slice(body, end).split("\n");
+  // Lines that do not line up with the citations name no row.
+  if (lines.filter((line) => line.startsWith("- ")).length > cites.length) return rendered;
+  let item = -1;
+  let dropped = false;
+  const kept = lines.filter((line) => {
+    if (line.startsWith("- ")) dropped = pinned(cites[++item]);
+    else if (!line.startsWith(" ")) dropped = false;
+    return !dropped;
+  });
+  if (kept.length) return `${rendered.slice(0, body)}${kept.join("\n")}${rendered.slice(end)}`;
+  const after = close < 0 ? rendered.length : close + TAKEN_UP_CLOSE.length;
+  return rendered.slice(0, rendered[start - 1] === "\n" ? start - 1 : start) + rendered.slice(after);
+}
+
 /** The line that names the repository's memory tag, or "" without a repository:
  *  hook captures carry the tag, and a fact the model saves about the repository
  *  needs it to be recalled with them. The plugin's own entry (`ownEntry`) gets

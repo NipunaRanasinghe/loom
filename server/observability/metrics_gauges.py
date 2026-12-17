@@ -1311,11 +1311,15 @@ def _register_health_gauges(meter: Any) -> None:
         return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
 
     # A count that keeps rising means a cache drops entries requests still read: its
-    # cap is below this process's working set (raise it in process_cache_entries).
+    # cap, or a caller's share of it (transport.mcp_agents), is below this process's
+    # working set (raise the cap in process_cache_entries).
     meter.create_observable_counter(
         name="loom.cache.evictions",
         callbacks=[_cache_evictions],
-        description="Live entries a process cache dropped for its cap since start, by cache",
+        description=(
+            "Live entries a process cache dropped for its cap, or for a caller's share of it "
+            "(transport.mcp_agents), since start, by cache"
+        ),
         unit="1",
     )
 

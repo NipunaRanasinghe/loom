@@ -238,17 +238,13 @@ test("acceptedSections takes the taken-up memories on their own text, whatever t
   assert.deepEqual(sections(withTeam(PACK, { ...TEAM_BLOCK, rendered: " " })), MEMORY_SECTIONS);
 });
 
-test("the taken-up memories follow the memories under their own tag, and the cap does not count them", () => {
+test("the taken-up memories follow the home planes under their own tag, and the cap does not count them", () => {
   const out = renderRecall(withTeam(PACK), [], { cap: 3 });
   const lines = recalled(out.text);
-  assert.deepEqual(lines.slice(0, 6), [
-    "<recall.memories>",
-    "- deploys are Tue/Thu",
-    "</recall.memories>",
-    ...TEAM_PART,
-  ]);
-  assert.ok(lines.includes("<governance.decisions>") && lines.includes("<skill.procedures>"));
-  assert.deepEqual(out.seen, ["memory:ns/m1", "memory:team/deploy-window", "decision:ns/d1", "procedure:ns/p1"]);
+  assert.deepEqual(lines.slice(0, 3), ["<recall.memories>", "- deploys are Tue/Thu", "</recall.memories>"]);
+  assert.equal(lines.indexOf(TEAM_PART[0]), lines.indexOf("</skill.procedures>") + 1);
+  assert.deepEqual(lines.slice(-3), TEAM_PART);
+  assert.deepEqual(out.seen, ["memory:ns/m1", "decision:ns/d1", "procedure:ns/p1", "memory:team/deploy-window"]);
   assert.ok(out.whole.includes("memory:team/deploy-window"), "a team row given whole is not printed again");
   assert.equal(renderRecall(withTeam(PACK), out.seen, { cap: 3 }).text, "", "a team row is not repeated");
   // One home plane under a cap of one, and the taken-up memories beside it.
@@ -261,6 +257,19 @@ test("the taken-up memories follow the memories under their own tag, and the cap
   // The home memories abstained: the team row alone, under its tag.
   const alone = renderRecall(withTeam(judged({ abstain: true })), [], { accepted: new Set(["taken_up_memories"]) });
   assert.deepEqual(recalled(alone.text), TEAM_PART);
+  // Past-session turns follow the team rows.
+  const withBoth = recalled(renderRecall(withTurns(withTeam(PACK)), [], { cap: 3, maxChars: 4000 }).text);
+  assert.equal(withBoth.indexOf("<episodic.conversations>"), withBoth.indexOf(TEAM_PART.at(-1)) + 1);
+});
+
+test("the taken-up memories take the room the home planes leave, so a home record that fits without them still fits", () => {
+  const home = renderRecall(PACK, [], { cap: 3 }).text;
+  // Room for the home planes and not for the team row too, which alone fits after the memories.
+  const out = renderRecall(withTeam(PACK), [], { cap: 3, maxChars: home.length });
+  assert.equal(out.text, home);
+  assert.equal(out.seen.includes("memory:team/deploy-window"), false, "a team row left out is still new");
+  const memoriesAndTeam = renderRecall(withTeam(PACK), [], { accepted: new Set(["memories", "taken_up_memories"]) });
+  assert.ok(memoriesAndTeam.text.length <= home.length, "the team row fits where a home plane does not");
 });
 
 test("a memories block of lines alone opens the recall and gates no other plane", () => {

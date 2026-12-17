@@ -231,7 +231,7 @@ async def run(
         {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},
         *history,
     ]
-    plan = context.initial(history[-1]["content"])
+    plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     descriptors = tools.descriptors(context.relevant({op for op, _ in plan}))
     offered = {t["function"]["name"] for t in descriptors}
     call_ids = {f"host-context-{index}" for index in range(len(plan))}

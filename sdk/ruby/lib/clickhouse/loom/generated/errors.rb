@@ -40,7 +40,7 @@ module ClickHouse
       CODE = "ASSISTANT_UNAVAILABLE"
     end
 
-    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted.
+    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted.
     class AssistantUpstreamFailed < Error
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end

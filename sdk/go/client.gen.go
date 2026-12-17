@@ -10351,8 +10351,8 @@ func (s MemoryService) ForFile(ctx context.Context, path string, opts ...Option[
 func (s MemoryService) Get(ctx context.Context, memoryKey string, opts ...Option[MemoryGetInput]) (*MemoryGetOutput, error) {
 	in := applyOptions(opts)
 	in.MemoryKey = memoryKey
-	if in.Agent == "" {
-		in.Agent = s.client.identity.Agent
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace

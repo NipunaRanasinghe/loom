@@ -1,10 +1,12 @@
 """Compiler-tier uploads kept as Postgres jobs, under the Postgres authority: one job of kind
 `code_scip` a batch (`loom.jobs`, `server/core/jobs.py`), its id derived from the batch id,
 the kind and the namespace (`scip_jobs.job_id`), with a hash row per recorded part
-(`loom.job_part_hashes`). Its payload is small and of fixed size: the batch's fields, where
-its parts are stored (`parts_in`), how many it has recorded (`received`, its hash rows) and
-their bytes, and how often a run handed it back at a pass's end (`handed_back`). The parts'
-bytes stay in ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
+(`loom.job_part_hashes`). Its payload is small: the batch's fields, where its parts are
+stored (`parts_in`, with the bucket prefix `parts_at`), how many it has recorded
+(`received`, its hash rows) and their bytes, and how often a run handed it back at a pass's
+end (`handed_back`). The parts' bytes go where the upload placed the job when it created
+it: the job's own prefix in the document bucket (`scip_objects`), each hash row naming the
+put that landed, or ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
 
 Every statement names the kind, so a row of another kind under the id is neither read nor
 written. A job is `ready` and not due (`lease_until` 'infinity') until it has recorded
@@ -21,6 +23,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id
+from server.code.store.index import scip_objects
 from server.core import jobs, pg
 
 # A part's upload lease: the part's write starts by its end, and an erasure that fences the
@@ -28,8 +31,9 @@ from server.core import jobs, pg
 UPLOAD_LEASE_S = 60.0  # not a setting: what an erasure waits for a part in flight
 _KEEP_S = RETENTION_DAYS * 86400.0
 
-# The job created if missing, not due, or the upload lease set on it in whatever state; a
-# cancelled one (an erasure fenced it) or a row of another kind returns nothing.
+# The job created if missing, not due, or the upload lease set on it in whatever state, and
+# its payload; a cancelled one (an erasure fenced it) or a row of another kind returns
+# nothing.
 _BEGIN = """
 INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, payload,
     lease_until, fenced_until)
@@ -38,7 +42,7 @@ VALUES ($1, $2, $3, $4, $4, $4, $5::jsonb, 'infinity',
 ON CONFLICT (org, id) DO UPDATE SET updated_at = clock_timestamp(),
     fenced_until = GREATEST(j.fenced_until, EXCLUDED.fenced_until)
 WHERE j.kind = $3 AND j.namespace = $4 AND j.state <> 'cancelled'
-RETURNING 1
+RETURNING j.payload
 """
 _LOCK = (
     "SELECT state, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
@@ -46,10 +50,10 @@ _LOCK = (
 )
 _RECORDED = "SELECT bytes FROM loom.job_part_hashes WHERE org = $1 AND job_id = $2 AND seq = $3"
 _RECORD = """
-INSERT INTO loom.job_part_hashes (org, job_id, seq, payload_hash, bytes)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO loom.job_part_hashes (org, job_id, seq, payload_hash, bytes, put_id)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (org, job_id, seq) DO UPDATE
-    SET payload_hash = EXCLUDED.payload_hash, bytes = EXCLUDED.bytes
+    SET payload_hash = EXCLUDED.payload_hash, bytes = EXCLUDED.bytes, put_id = EXCLUDED.put_id
 """
 # The parts a smaller `total_parts` leaves out of the batch.
 _DROP_FROM = """
@@ -90,7 +94,7 @@ _FOUND = (
     "AND state <> 'cancelled'"
 )
 _PARTS = (
-    "SELECT seq, payload_hash, bytes FROM loom.job_part_hashes "
+    "SELECT seq, payload_hash, bytes, put_id FROM loom.job_part_hashes "
     "WHERE org = $1 AND job_id = $2 AND seq < $3 ORDER BY seq"
 )
 # A run handed back at its pass's end: ready at once and first among its org's due jobs, so
@@ -168,11 +172,12 @@ class Carried:
 
 
 class Recorded(NamedTuple):
-    """A recorded part: its content hash, and its size, which a part the boot carried
-    lacks."""
+    """A recorded part: its content hash, its size, which a part the boot carried lacks,
+    and the put that stored it in the bucket (None for a part in `code_scip_parts`)."""
 
     payload_hash: str
     bytes: int | None
+    put_id: UUID | None
 
 
 class OverCap(Exception):
@@ -183,24 +188,40 @@ def _id(batch_id: str, namespace: str) -> UUID:
     return job_id(KIND, batch_id, namespace)
 
 
-async def begin_part(org: str, namespace: str, batch: Batch) -> bool:
-    """Take a part for the batch's job, created if missing, under an upload lease of
-    `UPLOAD_LEASE_S` from now; False when an erasure has cancelled it (or another kind
-    holds its id)."""
-    new = batch.fields() | {"parts_in": "clickhouse", "received": 0, "bytes": 0, "handed_back": 0}
+async def begin_part(
+    org: str, namespace: str, batch: Batch, *, parts_at: str | None
+) -> dict[str, Any] | None:
+    """Take a part for the batch's job under an upload lease of `UPLOAD_LEASE_S` from now,
+    and return the job's payload; None when an erasure has cancelled it (or another kind
+    holds its id). A job created here keeps its parts under the bucket prefix `parts_at`,
+    or in ClickHouse for None, and every later part of it goes there."""
+    placed = (
+        {"parts_in": "bucket", "parts_at": parts_at} if parts_at else {"parts_in": "clickhouse"}
+    )
+    new = batch.fields() | placed | {"received": 0, "bytes": 0, "handed_back": 0}
     args = (org, _id(batch.batch_id, namespace), KIND, namespace, new, float(UPLOAD_LEASE_S))
-    return await pg.fetchval(_BEGIN, *args) is not None
+    payload = await pg.fetchval(_BEGIN, *args)
+    return None if payload is None else dict(payload)
 
 
 async def record_part(
-    org: str, namespace: str, batch: Batch, seq: int, payload_hash: str, size: int, *, cap: int
+    org: str,
+    namespace: str,
+    batch: Batch,
+    seq: int,
+    payload_hash: str,
+    size: int,
+    *,
+    put_id: UUID | None,
+    cap: int,
 ) -> tuple[int, int] | None:
-    """Record a part whose bytes have landed, under the job's row lock: its hash row, and
-    the job's counts. While the job is ready its batch fields follow the upload, as a
-    pending batch's do under the ClickHouse authority, and it falls due once complete; in
-    any other state a part outside its batch is not recorded. Returns the parts received
-    and the batch's part count; None when the job is gone or cancelled. OverCap when the
-    part would take the batch past `cap` bytes."""
+    """Record a part whose bytes have landed, under the job's row lock: its hash row with
+    the put that stored it in the bucket (None for ClickHouse), and the job's counts.
+    While the job is ready its batch fields follow the upload, as a pending batch's do
+    under the ClickHouse authority, and it falls due once complete; in any other state a
+    part outside its batch is not recorded. Returns the parts received and the batch's
+    part count; None when the job is gone or cancelled. OverCap when the part would take
+    the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
@@ -220,7 +241,7 @@ async def record_part(
             size_now = int(payload["bytes"]) - before + size
             if size_now > cap:
                 raise OverCap
-            await conn.execute(_RECORD, org, job, seq, payload_hash, size)
+            await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
             payload["bytes"] = size_now
             if recorded is None:
                 payload["received"] += 1
@@ -250,7 +271,7 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     """What each part of a claimed job's batch recorded, by seq."""
     total = int(job.payload["total_parts"])
     rows = await pg.fetch(_PARTS, job.org, job.id, total)
-    return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"]) for r in rows}
+    return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
 
 
 async def carry(conn: Any, batches: list[Carried]) -> int:
@@ -293,8 +314,11 @@ async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | Non
     """Delete the jobs enqueued more than the retention ago, oldest first from `after`,
     with their hash rows by the cascade. Reads the candidates first, takes jobs until their
     rows reach `limit` (a job counts itself and its hash rows), then deletes those still
-    quiet. Returns the rows deleted, which reach `limit` while candidates are left, and the
-    latest enqueue deleted."""
+    quiet. Then each deleted job placed in the bucket has its recorded prefix deleted: a
+    job made again under the same id has a prefix of its own. A bucket that fails raises
+    with the rows gone, and leaves those objects to its lifecycle rule. Returns the rows
+    deleted, which reach `limit` while candidates are left, and the latest enqueue
+    deleted."""
     found = await jobs.enqueued_candidates(KIND, _KEEP_S, after=after, limit=limit)
     chosen: list[jobs.Candidate] = []
     rows = 0
@@ -304,6 +328,10 @@ async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | Non
         chosen.append(candidate)
         rows += 1 + candidate.received
     deleted = await jobs.delete_quiet(KIND, _KEEP_S, chosen)
+    # Listed, not taken from the hash rows: a refused part's object and a re-upload's go too.
+    await scip_objects.delete_job_parts(
+        d.payload["parts_at"] for d in deleted if d.payload.get("parts_in") == "bucket"
+    )
     last = max((d.created_at for d in deleted), default=None)
     return sum(1 + d.received for d in deleted), last
 

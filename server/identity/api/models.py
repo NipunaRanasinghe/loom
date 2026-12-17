@@ -638,7 +638,12 @@ class NamespaceListMineInput(BaseModel):
 
 class _MineEntry(BaseModel):
     namespace: str
-    role: str  # 'viewer' | 'writer' | 'admin' | 'jwt'
+    # 'viewer' | 'writer' | 'admin', or 'jwt' on a namespace the token names with no grant
+    # row behind it.
+    role: str
+    # On a `jwt` row, the highest of 'viewer', 'writer' and 'admin' the token holds there;
+    # None on every other row, and on a `jwt` row the gate admits at none or could not read.
+    token_role: str | None = None
     # 'pending' here = a no-base-access request (role IS the request); an
     # elevation request on an existing grant stays 'active' + sets pending_role.
     status: str = "active"

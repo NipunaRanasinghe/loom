@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   FAILURE_LIST_LIMIT,
@@ -23,7 +24,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
  * could not produce, in this namespace or, with none picked, in every namespace of the org
  * the token reads (the scope is badged, and each row names its namespace). Retry runs the
  * newest of them again (`RETRY_LIMIT` a call); Dismiss marks one resolved without retrying
- * it. The ops are ORG_ADMIN.
+ * it. With none open it is one line that says so. The ops are ORG_ADMIN.
  */
 export function ProjectionFailuresPanel() {
   const identity = useIdentity();
@@ -79,13 +80,19 @@ export function ProjectionFailuresPanel() {
       toast("Dismissed", "ok");
     });
 
+  const scope = orgWide && <ScopeBadge kind="org" value={identity.org} />;
+  if (!error && rows?.length === 0)
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+        {scope}
+        <Icon name="check-in-circle" size="sm" color="var(--color-success)" aria-hidden="true" />
+        <span>{`No write ${orgWide ? "in the org" : "here"} is waiting on a projection.`}</span>
+      </div>
+    );
+
   return (
     <>
-      {orgWide && (
-        <div className="mb-3">
-          <ScopeBadge kind="org" value={identity.org} />
-        </div>
-      )}
+      {scope && <div className="mb-3">{scope}</div>}
       <ListToolbar
         label="Projection failures"
         search={false}
@@ -103,13 +110,6 @@ export function ProjectionFailuresPanel() {
       </ListToolbar>
       {error ? (
         <ListState kind="error" things="projection failures" error={error} onRetry={refresh} />
-      ) : rows?.length === 0 ? (
-        <ListState
-          kind="empty"
-          icon="check-in-circle"
-          title="No projection failures"
-          description={`No write ${orgWide ? "in the org" : "here"} is waiting on a projection.`}
-        />
       ) : (
         <Table
           aria-label="Projection failures"

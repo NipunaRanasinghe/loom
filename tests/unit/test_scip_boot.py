@@ -208,7 +208,10 @@ async def test_unsized_parts_are_summed_with_the_sized_against_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_scip_max_batch_bytes", 100)
-    recorded = {0: pg_scip_jobs.Recorded("h0", None), 1: pg_scip_jobs.Recorded("h1", 40)}
+    recorded = {
+        0: pg_scip_jobs.Recorded("h0", None, None),
+        1: pg_scip_jobs.Recorded("h1", 40, None),
+    }
     under = _Sizes(60)
     await scip_apply._require_under_cap(under, _job(), recorded)  # type: ignore[arg-type]
     assert under.asked == [{0: "h0"}]  # 40 recorded and 60 read: at the cap, not past it
@@ -218,7 +221,7 @@ async def test_unsized_parts_are_summed_with_the_sized_against_the_cap(
 
 @pytest.mark.asyncio
 async def test_a_batch_whose_every_part_has_a_size_reads_no_size() -> None:
-    sized = {0: pg_scip_jobs.Recorded("h0", 40)}
+    sized = {0: pg_scip_jobs.Recorded("h0", 40, None)}
     none = _Sizes(10**9)
     await scip_apply._require_under_cap(none, _job(), sized)  # type: ignore[arg-type]
     assert none.asked == []  # the upload's cap already held these parts

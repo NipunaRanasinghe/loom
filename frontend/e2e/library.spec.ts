@@ -248,7 +248,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
   });
 
-  test("goes back to the namespace when the parent is one the person cannot read", async ({ page }) => {
+  test("says what a parent the person cannot read is, with no way back to the namespace", async ({ page }) => {
     await installApi(page, { knowledgeRows: 4 });
     const collections = [
       {
@@ -262,12 +262,14 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
     await page.goto("/library?collection=col-shared");
-    const back = page.getByRole("button", { name: /^Back to Namespace / });
+    // A collection sits in no namespace: the namespace picked at the top is no place above it.
+    const back = page.getByRole("button", { name: "Back: a collection you can't open" });
     await expect(back).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Back to Namespace / })).toHaveCount(0);
     const box = await boxOf(back);
     expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
     await back.tap();
-    await expect(page).not.toHaveURL(/collection=/);
+    await expect(page.getByText(/^col-hidden: a collection you can't open/)).toBeVisible();
   });
 });
 
@@ -314,7 +316,7 @@ test.describe("a collection's path at 1400 px", () => {
       "Customer interviews from the third quarter's discovery round",
     );
     await page.keyboard.press("Escape");
-    await path.getByRole("link", { name: /^Namespace / }).focus();
+    await chips.getByRole("link", { name: "Session 1 notes" }).focus();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     const first = page.locator("main [data-doc-row]").first();
     await expect(first).toBeVisible();

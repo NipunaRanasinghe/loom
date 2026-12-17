@@ -41,6 +41,7 @@ SITES = {
     "server/core/schema/table_rebuild.py::guidance": "a message",
     "server/core/schema/view_cutover.py::drain": "system.view_refreshes",
     "server/erasure/store/org_scope.py::_batch_sql": "a Postgres statement",
+    "server/erasure/store/org_scope.py::_next_keys": "a Postgres statement",
     "server/erasure/store/org_scope.py::pg_counts": "a Postgres statement",
     "server/insights/store/admin.py::events_tail": "the agent events views",
     "server/insights/store/admin.py::consumers": "the agent events views",

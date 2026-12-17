@@ -128,8 +128,8 @@ export const DOCS_TEXT = {
   "ui.channel.inline": "Inline",
   "ui.channel.automatic": "Automatic",
   // The Library's filters and their empty views.
-  "ui.filter.mine": "Mine to act on",
-  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.filter.mine": "Assigned to me",
+  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
   "ui.mine.stewardship": "Stewardship…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.not_supported_write": "This server does not support {field}; nothing was changed.",

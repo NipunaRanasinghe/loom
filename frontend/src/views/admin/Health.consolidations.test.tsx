@@ -12,9 +12,9 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ConsolidationsPanel } from "./Health";
 
-// The Consolidations tab of Health: what a run's row says of its status and of why it
-// failed or was skipped, what its Details list, how the memory a run wrote opens in the
-// drawer, and what the tab says of an empty and of a cut list.
+// Health's consolidations section (Merged memories): what a run's row says of its status
+// and of why it failed or was skipped, what its Details list, how the memory a run wrote
+// opens in the drawer, and what the panel says of an empty and of a cut list.
 
 /** What the server answers for a run that wrote no summary. */
 const NIL = "00000000-0000-0000-0000-000000000000";
@@ -70,7 +70,7 @@ const ROW: MemoryById = {
   created_at: null,
 };
 
-/** The tab with `rows` on screen; the table's body rows, in order. */
+/** The panel with `rows` on screen; the table's body rows, in order. */
 async function shown(rows: ConsolidationRunRow[]) {
   vi.mocked(listConsolidations).mockResolvedValue({ rows });
   const view = render(<ConsolidationsPanel />);
@@ -83,7 +83,7 @@ const details = (row: HTMLElement) => within(row).getByRole("button", { name: "D
 const valueOf = (row: HTMLElement, label: string) =>
   within(row).getByText(label, { selector: "dt" }).nextElementSibling;
 
-describe("The Consolidations tab", () => {
+describe("The consolidations panel", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
@@ -303,7 +303,7 @@ describe("The Consolidations tab", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  // Fails when the empty tab names a background worker: only a merge someone asked for
+  // Fails when the empty panel names a background worker: only a merge someone asked for
   // writes a run.
   it("an empty list says what writes a run", async () => {
     vi.mocked(listConsolidations).mockResolvedValue({ rows: [] });

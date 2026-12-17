@@ -76,10 +76,23 @@ def test_nested_fences_keep_the_earliest_send_deadline() -> None:
 
     with rmt_carry.under_lease(10):
         with rmt_carry.under_lease(20):
-            assert rmt_carry._lease_end.get() == 10
+            assert rmt_carry._lease_end() == 10
         with rmt_carry.under_lease(5):
-            assert rmt_carry._lease_end.get() == 5
-        assert rmt_carry._lease_end.get() == 10
+            assert rmt_carry._lease_end() == 5
+        assert rmt_carry._lease_end() == 10
+
+
+def test_a_renewed_lease_moves_the_end_each_send_reads() -> None:
+    from server.core import rmt_carry
+
+    end = [5.0]
+    with rmt_carry.under_lease(lambda: end[0]):
+        with rmt_carry.under_lease(20):
+            assert rmt_carry._lease_end() == 5
+            end[0] = 30.0  # a renewal
+            assert rmt_carry._lease_end() == 20
+        assert rmt_carry._lease_end() == 30
+    assert rmt_carry._lease_end() is None and not rmt_carry.sent_under_lease()
 
 
 @pytest.mark.asyncio

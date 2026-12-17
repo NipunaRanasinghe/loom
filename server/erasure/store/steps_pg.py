@@ -72,6 +72,7 @@ from server.core import (
     content_deliveries,
     jobs,
     lease_writes,
+    object_store,
     org_quota,
     pg,
     pg_cursors,
@@ -957,11 +958,37 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     return finished + removed
 
 
+# The namespaces' upload jobs whose parts sit under a bucket prefix (`parts_at`, drawn when
+# each was created) other than `<org>/<namespace>/<placement>/` below the configured bucket
+# and parts root ($3): a former root may sit below the configured one.
+_PARTS_ELSEWHERE = """
+SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = ANY($2::text[])
+  AND payload->>'parts_in' = 'bucket' AND NOT (
+    starts_with(payload->>'parts_at', $3::text)
+    AND substr(payload->>'parts_at', length($3::text) + 1) ~ '^[^/]+/[^/]+/[0-9a-f]{32}/$')
+"""
+
+
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    names = _storable(namespace)
+    names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    return await _erase_cell_jobs(org, sorted(set(names)), None)
+    await _refuse_parts_elsewhere(org, names)
+    return await _erase_cell_jobs(org, names, None)
+
+
+async def _refuse_parts_elsewhere(org: str, namespaces: list[str]) -> None:
+    """Fail the step closed, as the originals' step does, while a job of the scope keeps
+    upload parts outside the configured bucket and prefix: its row is the only record of
+    where they are, and `code_index.purge` lists only the configured root. A job made after
+    this read stores no part, since its upload asks the erasure ledger again first."""
+    root = object_store.Location(settings.document_s3_bucket, object_store.scip_root()).uri()
+    elsewhere = await pg.fetchval(_PARTS_ELSEWHERE, org, namespaces, root)
+    if elsewhere:
+        raise RuntimeError(
+            f"{elsewhere} compiler-tier upload job(s) of this scope keep parts outside "
+            "LOOM_DOCUMENT_S3_BUCKET and LOOM_DOCUMENT_S3_PREFIX"
+        )
 
 
 async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
@@ -1993,15 +2020,17 @@ async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence
     raise RuntimeError("the task event send pass still holds this namespace's events; retry")
 
 
-# A session erasure's fence: the session's extraction jobs (the one kind whose `session_id`
-# names a session, whose raw turns its request holds; `jobs_by_session`) locked in id order
-# and cancelled, each with the seconds a run of it may still send. One whose turn came under
-# its run's token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its
-# lease ends, as may one an earlier fence cancelled after its turn came, and a finished one
-# sent until its end. A ready job, or a claimed one still waiting its turn in its pass,
-# which its turn finds fenced, has only its last failed run's `fenced_until`, if any. The
-# cancel copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind
-# written in: keep them in step.
+# A session erasure's fence: the session's extraction jobs (whose requests hold its raw
+# turns; `jobs_by_session`) locked in id order and cancelled, each with the seconds a run of
+# it may still send. One whose turn came under its run's token (`turn`,
+# `pg_extraction_jobs.take_turn`) may be calling a model until its lease ends, as may one an
+# earlier fence cancelled after its turn came, and a finished one sent until its end. A
+# ready job, or a claimed one still waiting its turn in its pass, which its turn finds
+# fenced, has only its last failed run's `fenced_until`, if any. A projection_repair job
+# names its writer's session too and is left to the user and namespace scopes on purpose, as
+# a session erasure leaves the ClickHouse authority's projection failures. The cancel copies
+# `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind written in: keep
+# them in step.
 _FENCE_SESSION = """
 WITH locked AS (
     SELECT j.id, extract(epoch FROM CASE
@@ -2146,7 +2175,8 @@ PG_NAMESPACE_ONLY = frozenset(
     "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG)
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
-# jobs, since its other rows are ClickHouse's under either authority.
+# jobs, since its other rows are ClickHouse's under either authority, and its
+# projection_repair jobs are the user and namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.jobs"})
 
 
@@ -2383,8 +2413,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "go with it, after its tasks."
     ),
     "loom.job_part_hashes": (
-        "the hash and size of each part an upload job recorded; no content, the bytes stay "
-        "in loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
+        "the hash and size of each part an upload job recorded, and the put that stored it "
+        "in the document bucket; no content, the bytes are objects in the bucket or rows of "
+        "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
 }

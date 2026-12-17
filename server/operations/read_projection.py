@@ -5,7 +5,7 @@ whitelist of output field names. The handler resolves it against the output
 model once (an unknown name is a 422, never a silent drop), stores the set
 on the response model's private `_projection`, and the model's wrap
 serializer keeps only those keys plus the ones every reader relies on
-(`found` / `unchanged`, and `resolved_from` when set, on a get row; `memory_key`,
+(`found` / `unchanged`, and `resolved_from` and `next` when set, on a get row; `memory_key`,
 `sensitivity`, `said_by`, `stage`, `kind_state` and `instruction_refs` on a list entry).
 Unset, `_projection` is None and the payload is byte-identical to what every existing
 client sees.
@@ -21,8 +21,9 @@ from server.core.errors import ValidationError
 
 # The keys a projected payload always carries, per response model.
 # `resolved_from` too: an answer given by another row (a followed redirect, a chunk id's
-# parent) says so whatever the projection; it is absent on every other answer.
-GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from"})
+# parent) says so whatever the projection; it is absent on every other answer. `next` too:
+# a miss that names how to read the key says so; it is absent on every other answer.
+GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next"})
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).

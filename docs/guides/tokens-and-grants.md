@@ -234,9 +234,26 @@ covers it, and `ns_write`, on a token that has one, holds it.
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
 no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
-addressed by a row id, and the listings that scope themselves to the token's namespaces
-(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
-token's own org only. A scoped token's `namespaces` order is the search order across tiers.
+addressed by a row id, the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`), and the ops whose handler checks each namespace they name:
+those pass on the token's best namespace role, inside the token's own org only. Each of
+the last acts only on a namespace the token's role map reaches, at the role it needs
+there, and refuses any other with 403 `AUTH_INSUFFICIENT`:
+
+- `memory.copy_to`: viewer on the source, writer on the target.
+- `memory.cross_promote`: admin on both.
+- `namespace.register`: admin on a registered namespace, writer to complete one a first
+  write registered, and writer on a new name, which the map must name.
+  `namespace.restore` likewise: admin on a registered target, writer on a new one. A
+  delegated token's creator must also hold the role, so a delegated scoped token
+  registers no new name and restores into no new target.
+- `collection.create`: writer on the new collection's name, and on the parent it names.
+- `namespace.join`, `namespace.leave`, `namespace.cancel_request` and
+  `namespace.mark_seen`: a namespace the map names. A join writes a grant for the token's
+  subject and does not widen the token.
+
+[Operations whose handler checks the namespaces](../architecture/security.md#operations-whose-handler-checks-the-namespaces)
+has the checks. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
@@ -432,7 +449,8 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   default: a call names where it saves (with no write role it only reads). So a token
   can search a shared namespace first and save to another; the coding-agent plugins'
   hooks save their captures there too, unless `LOOM_NAMESPACE` or `~/.loom/config.json`
-  names another namespace. Switching namespace on the
+  names another namespace or `LOOM_PROJECT_SCOPE=namespace` saves each project in a
+  namespace of its name. Switching namespace on the
   dashboard never moves it. If the token may no longer write there, a call lands in the
   first memory namespace of its list it may write (never a collection), then, to read,
   in the recorded one or the first namespace of its list it may read, a collection only

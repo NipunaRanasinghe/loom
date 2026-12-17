@@ -50,8 +50,9 @@ async function open(page: Page) {
 
 const row = (page: Page, title: string) => page.locator("main [data-doc-row]").filter({ hasText: title });
 
-// The Library's five bulk actions are drawn in a toolbar of 960 px or more (`ListToolbar`);
-// in a narrower one, beside the sidebar at 1440 px too, they fold into its Actions menu.
+// The Library's four bulk actions have labels too long for 680 px (`wide`), so they are drawn
+// in a toolbar of 960 px or more (`ListToolbar`); in a narrower one, beside the sidebar at
+// 1440 px too, they fold into its Actions menu.
 const ACTIONS_INLINE_FROM = 960;
 
 for (const width of [1440, 375]) {
@@ -66,7 +67,7 @@ for (const width of [1440, 375]) {
       const dialog = page.getByRole("dialog", { name: "Move 1 document" });
       await dialog.getByRole("button", { name: /To/ }).click();
       const list = page.getByRole("dialog").last();
-      await expect(list.locator(".collection-depth")).toContainText(["My files", "Reference"]);
+      await expect(list.locator(".collection-depth")).toHaveText(["Namespace bench", "My files", "Reference"]);
       await list.getByText("Reference", { exact: true }).click();
       await expect(dialog.getByText("They take Reference's sharing: whoever reads it reads them.")).toBeVisible();
       await page.screenshot({ path: info.outputPath("row-confirmation.png") });

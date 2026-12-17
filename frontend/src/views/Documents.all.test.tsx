@@ -176,8 +176,7 @@ describe("All documents", () => {
     const mine = await screen.findByText("My files", { selector: ".collection-depth" });
     const list = mine.closest("[role=dialog]") as HTMLElement;
     const offered = [...list.querySelectorAll(".collection-depth")].map((o) => o.textContent);
-    expect(offered).toContain("My files");
-    expect(offered).not.toContain("Engineering");
+    expect(offered).toEqual(["Namespace team", "My files"]);
     await userEvent.keyboard("{Escape}");
     await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -197,8 +196,7 @@ describe("All documents", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /To/ }));
     const mine = await screen.findByText("My files", { selector: ".collection-depth" });
     const offered = [...mine.closest("[role=dialog]")!.querySelectorAll(".collection-depth")].map((o) => o.textContent);
-    expect(offered).toContain("My files");
-    expect(offered).not.toContain("Engineering");
+    expect(offered).toEqual(["Namespace team", "My files"]);
     await userEvent.click(mine);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

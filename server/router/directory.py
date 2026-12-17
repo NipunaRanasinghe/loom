@@ -677,10 +677,19 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 
 
 def _overlaps(prefix: str, other: str) -> bool:
-    """Whether two prefixes in one bucket share objects: one is the other or lies under
-    it, by path segment (`a` holds `a/b`, not `ab`); the empty prefix holds them all."""
+    """Whether two cells' prefixes in one bucket share objects. A cell writes under its
+    prefix and, for compiler-tier upload parts, under `<prefix>-scip`
+    (`object_store.scip_root`); two of these roots share objects when one is the other or
+    lies under it, by path segment (`a` holds `a/b`, not `ab`), and the empty prefix holds
+    them all."""
     a, b = prefix.strip("/"), other.strip("/")
-    return not a or not b or a == b or a.startswith(b + "/") or b.startswith(a + "/")
+    if not a or not b:
+        return True
+    return any(
+        x == y or x.startswith(y + "/") or y.startswith(x + "/")
+        for x in (a, f"{a}-scip")
+        for y in (b, f"{b}-scip")
+    )
 
 
 async def register(reg: Registration) -> tuple[Cell, bool]:

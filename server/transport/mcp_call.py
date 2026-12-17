@@ -1009,8 +1009,8 @@ async def _bind_caller_identity(
     # The assistant writes nothing, so its client's own agent holds no rows. A read it names
     # no agent for keeps the op's own default (`memory.ask` across agents, `mentor.brief`
     # the namespace's top writer); a read of one writer's rows (ASSISTANT_NAMED_AGENT_OPS)
-    # is refused for the missing `agent` rather than answering empty. `memory.get` keeps
-    # the client's agent and falls back to the row under any agent itself.
+    # is refused for the missing `agent` rather than answering empty. `memory.get` names
+    # none by default and falls back to the row under any agent itself.
     agent_field = op.input_model.model_fields.get("agent")
     if assistant_call() and not explicit_agent and agent_field is not None:
         if op.name in ASSISTANT_NAMED_AGENT_OPS:

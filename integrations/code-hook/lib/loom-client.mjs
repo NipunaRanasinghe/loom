@@ -946,14 +946,16 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   // that name none: its `saves_to` claim, else its first namespace that is
   // not the wildcard ('*'), else the 'coding' default.
   const claims = decodeTokenClaims(resolveToken());
-  const claimNs =
-    (typeof claims.saves_to === "string" && claims.saves_to.trim()) ||
-    (Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "");
+  const claimNs = typeof claims.saves_to === "string" ? claims.saves_to : "";
+  const firstNs = Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "";
   // An agent's identity is its own token's: never the scope a person saved here.
   const cfg = agentMode() ? {} : loomConfig();
-  const org = (process.env.LOOM_ORG || String(cfg.org || "") || claims.org || "default").trim();
-  const agent = (process.env.LOOM_AGENT || String(cfg.agent || "") || hookClient()).trim();
-  const baseNs = (process.env.LOOM_NAMESPACE || String(cfg.namespace || "") || claimNs || "coding").trim();
+  // The first source with a value: a blank one is unset (the doctor's intended_namespace).
+  const first = (...values) => values.map((v) => String(v ?? "").trim()).find(Boolean) || "";
+  const env = process.env;
+  const org = first(env.LOOM_ORG, cfg.org, claims.org, "default");
+  const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());
+  const baseNs = first(env.LOOM_NAMESPACE, cfg.namespace, claimNs, firstNs, "coding");
   if (mode === "namespace") {
     return { org, namespace: project, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
   }

@@ -905,8 +905,8 @@ documents are added from its card in Repositories, and a tracker namespace holds
 On a repository's namespace, a member's edit or delete of a row it wrote stays available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
-Workers, Operation mix and Projection failures tabs, Settings › Models & keys and the
-admin drawer's navigation.
+background workers, projection failures and operation mix sections, Settings › Models &
+keys and the admin drawer's navigation.
 
 ### Undecided memories
 
@@ -996,7 +996,7 @@ leaves out **Add document** and the top bar's **New**, file drop and upload,
 **Sources**, **New collection**, row selection and every row write (**Replace
 content**, **Edit details**, **Move to…**, **Stewardship…**, **Place legal hold…**,
 **Delete**), **Restore** and **Let back in…** in **Recently
-deleted**, and in the preview **Edit content**, **Re-upload**, the replaced documents,
+deleted**, and in the preview **Edit content**, the replaced documents,
 **Leave out of checks**, **Schema check** and **Report a problem…**. All documents keeps
 to memory namespaces and collections.
 **Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
@@ -1710,8 +1710,13 @@ The Library (`/library`) holds knowledge documents. There a person can:
 - add a folder, which becomes a collection with its folders nested inside it; on My
   files or a namespace, the person picks a top-level collection or files kept with their
   folder paths ([a folder](knowledge.md#a-folder-from-the-dashboard));
-- add pasted text;
-- preview and download a document and edit its metadata;
+- add pasted text, at the source URI typed or, left empty, at one made from the title;
+  pasted Markdown's frontmatter `title` and `tags` fill those fields until they are typed
+  in. The empty Library names the kinds of file the deployment reads
+  (`knowledge.formats`); where it reads none, it says that a document is added by pasting
+  its text, offers no drop target, and **Add document** opens on **Paste text**;
+- preview and download a document and edit its metadata; a document with no original
+  file, such as pasted text, opens on its text;
 - move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
   collection the person adds to, My files or the namespace at the top ([moving
   documents](knowledge.md#moving-documents)); beside the tree, a row dragged onto a
@@ -1784,9 +1789,11 @@ when the scope changes), each row saying where it lives; All documents always se
 everywhere.
 
 A collection's path from the top runs on one line above the list (beside the tree, it
-ends with the collection's title): the place above, the ones above the parent folded
-into a dots button, and the parent, each a link (a parent the person cannot read shows
-as a dots button, which gives its address when tapped). From 640 px wide the collections
+ends with the collection's title): the collections above the parent folded into a dots
+button, and the parent, each a link (a parent the person cannot read shows as a dots
+button, which gives its address when tapped). A top-level collection's path is its title
+alone: a collection is a place of its own, granted apart, and sits in no namespace, the
+one picked at the top included. From 640 px wide the collections
 inside the one shown sit as a row of folder chips above its documents (on a phone the
 select lists them), and, where the tree is not shown, on **My files** and on a
 namespace, below the documents **Collections** lists the person's own top-level ones
@@ -1815,7 +1822,8 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 and **All documents** say nothing of it.
 
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
-members in place for its admins (`grants.*`), with who else can see it through each
+members in place for its admins (`grants.*`), titled with the collection's title and
+adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. Besides **Take it up**, the
 collection's menu holds **Budget…** and **Regression suites**, both unavailable below
@@ -1839,7 +1847,7 @@ header, with their last sync; the [sources table](knowledge.md#document-sources)
 who changes them.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
-stale** and **Mine to act on** filters, and a marked document opens on its text with a
+stale** and **Assigned to me** filters, and a marked document opens on its text with a
 callout above each marked section. A row a live document replaces names it (**Replaced
 by …**), property filters and **Hide replaced** narrow the list (`property_equals`,
 `exclude_replaced`), and the document view adds the **Built from**, **Built into** and
@@ -1870,7 +1878,7 @@ Each Library write of one document stores only over the document the person open
 - **Add**, of a file or of pasted text, creates only: nothing is stored where a document
   is live. A file's address is checked before its bytes are sent, and its ingest carries
   the same guard, which a write that lands first fails.
-- **Replace content** (**Edit content** and **Re-upload** in the preview), **Edit
+- **Replace content** (**Edit content** in the preview), **Edit
   details** and **Delete** store only over the revision the preview loaded, else the one
   read as the dialog opens or as the delete is confirmed. The dialog's title,
   description, tags and source link come from the document's row in the list, which can
@@ -2118,9 +2126,10 @@ page line it was asked with, after it ended or was stopped. An answer that faile
 one sentence: "The answer stopped before it finished. Your question is kept." for a stream
 cut short, and the server's reason when the answer itself failed inside the stream ("The
 assistant could not finish this answer: the model provider answered HTTP 400. Your
-question is kept."), with **Retry** inside the alert where sending it again may pass (the server marks
-the error retryable, or the connection was lost); its partial text keeps its numbers,
-unlinked. **Edit question**, an icon button on the last question, puts it in the field while
+question is kept."), with **Retry** inside the alert where sending it again may pass: the
+server marks the error retryable (a provider that failed or could not be reached, not one
+that refused the request itself, such as an HTTP 400), or the connection was lost. Its
+partial text keeps its numbers, unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),
 and **Cancel edit** empties the field; while an edit is open, Ask again and Ask again with
 sources are not offered. Enter in the field asks and Shift+Enter adds a line. A label that
@@ -2353,7 +2362,10 @@ card, nothing asked.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
-which the transcript shows as the chip, not as text. Its remove button, **Don't include this
+which the transcript shows as the chip, not as text. The answer reads the line, but the
+assistant's first reads search for the question and the item it names, never the page's
+name, so a question asked on the Review queue page reads the worklist only when it asks
+about what waits. A follow-up question searches with the question asked before it, so "And what if renewal fails?" searches with the subject asked about before. Its remove button, **Don't include this
 page**, sends nothing about the page for that question; the next question, or another page,
 carries the chip again. The chip's tooltip says the question names the page and that ×
 leaves it out. **Ask about this** adds the item to the chip for one question ("Includes:
@@ -2428,13 +2440,18 @@ configuration fails or its token state is out of date; a read that takes over 10
 failed, and the chat route's refusal then decides), and the chat route's refusals by their
 `detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
 that expires before an answer could finish, and model calls switched off for the org (see [the
-assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
+assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). A model
+provider that failed the server's last assistant call (the `assistant_provider` check's
+`provider_failing`) blocks no question: only an answer that succeeds clears it, and an answer that fails says why. **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it
 sends nothing, leaving the question in the field, which says why, or, with other text there,
 saying why in the panel. **Health** shows the same check as its Assistant row, once
 readiness can be read: to platform admins always, and to anyone else who opens Health while
-the assistant sets up or fails.
+the assistant sets up or fails. For `provider_failing` the row says the assistant's last model
+call on this server failed (the provider refused or failed it, or the answer passed its
+output bound), that questions can still be asked and that the next answer that succeeds
+clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
 "<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that
@@ -2583,7 +2600,7 @@ entry that would answer 403.
 | Review     | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Review     | **Legal holds**         | `/admin/legal-holds` | The namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them.                                                                                                                                                                           |
 | Review     | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Observe    | **Health**              | `/admin/health`      | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed.                                                                                                                                                                                        |
+| Observe    | **Health**              | `/admin/health`      | Two tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. `?tab=` names a tab or a section.                                    |
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Observe    | **Flow**                | `/flow`              | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action, and how many memories it served to agents in seven days, context packs included (**served: not recorded** when that read failed); collections and repositories are listed apart from the namespaces. The Tool activity table's **Pack size** column is the median size, in tokens, of the context packs an agent received in a namespace in seven days, and **Taken up** the largest size of the two pack sections served from taken-up namespaces (`other_namespaces` and `taken_up_memories`); either reads **not recorded** when no pack of that agent and namespace recorded a size. |
 | Observe    | **Usage**               | `/admin/usage`       | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -2600,7 +2617,22 @@ pending-approvals bell (grant requests the person can decide; for an org admin, 
 admin, marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries
 with the same badges; a badge whose read fails is hidden.
 
-On **Health**, each row of the **Workers** tab says what the worker does and its state:
+**Health** answers two questions, one tab each. **Is it working** holds what an admin acts
+on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
+projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+what is stored: **Extraction quality**, **How agents use memory** (the operation mix, for an
+org admin), **This namespace's memory** and, once the namespace has a consolidation run,
+**Merged memories**. Each section says in a sentence or two what it shows and what to do
+about it. On **Is it working**, a healthy part stays short: with every worker healthy the
+workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
+with no projection failure open that section is one line saying no write is waiting on a
+projection, and **Repairs** stays folded until it is opened. A platform or org admin opens
+on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
+The address carries the tab picked (`?tab=good`); `?tab=` naming a section (`workers`,
+`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
+tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
+
+Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
 tick**, or **State unknown** from a server that answers none. A last pass that did not
 end ok shows its verdict in place of **Healthy** or **Degraded**: **Idle — ran, nothing
@@ -2611,11 +2643,11 @@ run, and disabled workers are folded behind a button such as **Show 3 disabled
 workers**. **Details** opens a row's last pass:
 **Items**, **Rows written**, **Model calls**, **Spend** and **Partial failures**
 ([seeing what the workers did](../reference/workers.md#seeing-what-the-workers-did)).
-**Consolidations**, shown once the namespace has a run, lists each run as **Written**,
-**Failed** or **Skipped**, with **Details** for why, the memories it merged or did not,
-what it wrote and the model. The tab lists the newest 50 runs and says so when it holds
-that many. On **Namespace**, each row under **Recent extractions** says its status, and a
-failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
+**Merged memories** lists each consolidation run as **Written**, **Failed** or
+**Skipped**, with **Details** for why, the memories it merged or did not, what it wrote
+and the model. The section lists the newest 50 runs and says so when it holds that many.
+Under **This namespace's memory**, each row of **Recent extractions** says its status, and
+a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
 **Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),

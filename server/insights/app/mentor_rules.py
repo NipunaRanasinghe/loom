@@ -10,7 +10,9 @@ thresholds each rule compares against, live here with the rules.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,11 +31,16 @@ PROFILE_MAX_HINTS = 8
 LARGE_VALUE_CHARS = 4000
 HUGE_VALUE_CHARS = 20000
 SET_CHURN_PER_SESSION = 5
-# The key names one session's state counts sets of. `set_churn` answers when one key
-# reaches SET_CHURN_PER_SESSION, and a session that churns sets a few keys over and over,
-# so 256 names are far more than the rule needs.
+# The keys one session's state counts sets of, each held as a digest (`_set_key_digest`)
+# and never as its text. `set_churn` answers when one key reaches SET_CHURN_PER_SESSION,
+# and a session that churns sets a few keys over and over, so 256 keys are far more than
+# the rule needs.
 # not a setting: bounds memory; a key first set past it only goes without `set_churn`
 SET_KEYS_MAX = 256
+# Keys the digests: drawn once per process and written nowhere, so a digest means nothing
+# outside the process that made it. The state is per process and never stored, so no two
+# processes need to agree on a digest.
+_SET_KEY_SALT = secrets.token_bytes(16)
 # Profile rule thresholds.
 KEY_ONLY_MIN_GETS = 50
 KEY_ONLY_RATIO = 5.0
@@ -887,17 +894,26 @@ def _value_chars(arguments: dict[str, Any]) -> int:
 _Call = tuple[str, str] | None
 
 
+def _set_key_digest(memory_key: str) -> bytes:
+    """What a session's state counts the sets of `memory_key` under. Two keys of one
+    session that share a digest would share a count: one advisory sentence."""
+    return hashlib.blake2b(
+        memory_key.encode("utf-8", "surrogatepass"), digest_size=8, key=_SET_KEY_SALT
+    ).digest()
+
+
 def _rule_set_churn(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
     key = str(args.get("memory_key") or "")
     if op not in SETS or not key:
         return None
-    held = st["set_keys"]
-    if key not in held and len(held) >= SET_KEYS_MAX:
+    held = st["set_counts"]
+    digest = _set_key_digest(key)
+    if digest not in held and len(held) >= SET_KEYS_MAX:
         return None
-    n = held.get(key, 0) + 1
-    held[key] = n
+    n = held.get(digest, 0) + 1
+    held[digest] = n
     if n < SET_CHURN_PER_SESSION:
         return None
     return (
@@ -967,7 +983,8 @@ def _rule_set_issue_reference(
 def _rule_get_miss(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
-    if op != "memory.get" or not _get_missed(res):
+    # A miss whose `next` names the user the key is live under says how to read it.
+    if op != "memory.get" or not _get_missed(res) or res.get("next"):
         return None
     return (
         "get_miss",

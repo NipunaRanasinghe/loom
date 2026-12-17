@@ -14,9 +14,11 @@
 //
 // The memories' search also reads the namespaces the user took up (a team
 // namespace they joined or opened, or one their token names): the pack prints
-// those rows in a section of their own after the memories, each naming its
-// namespace and writer. The server leaves out a row of a namespace whose own
-// search abstains, so the section is not gated on the home memories' verdict.
+// those rows in a section of their own, each naming its namespace and writer,
+// and the recall gives them the room the home namespace's planes leave. The
+// server leaves out a row of a namespace whose own search abstains, so the
+// section is not gated on the home memories' verdict, nor on their confidence
+// bar: the pack carries no confidence for it.
 //
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
@@ -63,7 +65,7 @@ export const RECALL_SECTIONS = [...MEMORY_SECTIONS, "conversations"];
 // The section the memories' search writes for the namespaces the user took up
 // (`namespace_scope: taken_up`): asked for with `memories`, never by name.
 export const TAKEN_UP_SECTION = "taken_up_memories";
-// The sections rendered as records, in the pack's order.
+// The sections rendered as records.
 const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
@@ -318,8 +320,9 @@ export function recalledDataBlock(text, { shared = true } = {}) {
  *  that cites none (the line for a name a person marked not an entity) gates nothing.
  *  Past-session turns are matched by words and carry no confidence: they come when
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
- *  not send. The taken-up namespaces' rows come with their text: the server prints
- *  none of a namespace whose own search abstains. */
+ *  not send. The taken-up namespaces' rows come with their text, whatever
+ *  `minConfidence`: the server prints none of a namespace whose own search abstains,
+ *  and the pack carries no confidence for them. */
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
@@ -661,7 +664,8 @@ function turnsPart(block, seen, fits) {
 }
 
 /**
- * Render the recall records the session has not seen, in pack order, inside the
+ * Render the recall records the session has not seen, in pack order (the
+ * taken-up namespaces' rows after the home planes), inside the
  * recalled-data block under one header line: at most `cap` planes, each under
  * its plane label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
@@ -678,9 +682,9 @@ function turnsPart(block, seen, fits) {
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
  * `cap` counts the memory planes of the home namespace only: the taken-up
- * namespaces' rows follow the memories under their own tag, in the same room.
+ * namespaces' rows follow them under their own tag, in the room they leave.
  * `accepted` names the sections to render (acceptedSections). The past-session
- * turns follow the memory planes in the room they leave (turnsPart). A memories
+ * turns follow the records in the room they leave (turnsPart). A memories
  * block with no record, the line for each name of the prompt a person marked
  * not an entity, opens the text as the server wrote it when it fits the room
  * the records leave.
@@ -719,7 +723,11 @@ export function renderRecall(
   let first = null; // the first record a prompt would get, for when none fits
   let notes = null; // the lines of a memories block with no record
   let planes = 0; // the home namespace's planes added, which `cap` counts
-  for (const b of res.blocks || []) {
+  // The pack puts the taken-up rows right after the memories: they fill the room the
+  // home planes leave instead, so a team row never takes a home decision's place.
+  const blocks = res.blocks || [];
+  const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
+  for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
     const counted = b.section !== TAKEN_UP_SECTION;
     if (counted && planes >= cap) continue;

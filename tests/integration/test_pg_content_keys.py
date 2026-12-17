@@ -83,8 +83,8 @@ async def conn(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 async def _memory(
     conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
 ) -> None:
-    """A head, its revision and its journal row as a commit stores them, with a delivery
-    pointing at that row, parked or due."""
+    """A head and its journal row as a commit stores them, with a delivery pointing at that
+    row, parked or due."""
     org, namespace, agent, user_id, session_id, memory_key = key
     row = pg_memory.sparse_row(
         pg_memory.encode_row(
@@ -118,18 +118,6 @@ async def _memory(
         SHA,
         row,
     )
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) "
-        "VALUES ($1, $2, $3, $4, $5, 3, $6, 'user:a', 'user', $7, '{}'::jsonb)",
-        org,
-        namespace,
-        seq,
-        user_id,
-        memory_id,
-        SHA,
-        row,
-    )
     committed_at = await conn.fetchval("SELECT now()")
     await conn.execute(
         f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) VALUES "
@@ -160,11 +148,10 @@ async def _memory(
 
 
 async def _seal(conn: Any) -> None:
-    """Every head's, revision's and journal row's row sealed under a new key of its memory;
-    a cleared revision holds none."""
+    """Every head's and journal row's row sealed under a new key of its memory."""
     memories = await conn.fetch(
         "SELECT org, namespace, memory_id FROM loom.memory_current "
-        "UNION SELECT org, namespace, memory_id FROM loom.memory_revisions"
+        "UNION SELECT org, namespace, memory_id FROM loom.memory_journal"
     )
     for m in memories:
         key = os.urandom(32)
@@ -175,22 +162,24 @@ async def _seal(conn: Any) -> None:
             m["memory_id"],
             key,
         )
-        for table, pk in (("memory_current", "memory_key"), ("memory_revisions", "seq")):
-            for r in await conn.fetch(
-                f"SELECT {pk} AS pk, row FROM loom.{table} "
-                "WHERE org = $1 AND namespace = $2 AND memory_id = $3 AND row IS NOT NULL",
+        for r in await conn.fetch(
+            "SELECT agent, user_id, session_id, memory_key, row FROM loom.memory_current "
+            "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+            m["org"],
+            m["namespace"],
+            m["memory_id"],
+        ):
+            await conn.execute(
+                "UPDATE loom.memory_current SET row = $7 WHERE org = $1 AND namespace = $2 "
+                "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6",
                 m["org"],
                 m["namespace"],
-                m["memory_id"],
-            ):
-                await conn.execute(
-                    f"UPDATE loom.{table} SET row = $4 "
-                    f"WHERE org = $1 AND namespace = $2 AND {pk} = $3",
-                    m["org"],
-                    m["namespace"],
-                    r["pk"],
-                    seal_row(r["row"], key),
-                )
+                r["agent"],
+                r["user_id"],
+                r["session_id"],
+                r["memory_key"],
+                seal_row(r["row"], key),
+            )
         for r in await conn.fetch(
             "SELECT seq, committed_at, payload->'row' AS row FROM loom.memory_journal "
             "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
@@ -335,11 +324,7 @@ async def test_a_redaction_clears_a_sealed_row_as_a_plain_one(conn: Any) -> None
         delivered=[],
         profiles=[],
     )
-    for table, column in (
-        ("memory_current", "row"),
-        ("memory_revisions", "row"),
-        ("memory_journal", "payload->'row'"),
-    ):
+    for table, column in (("memory_current", "row"), ("memory_journal", "payload->'row'")):
         row = await conn.fetchval(
             f"SELECT {column} FROM loom.{table} WHERE org = 'o' AND memory_id = $1", MEMORY_ID
         )

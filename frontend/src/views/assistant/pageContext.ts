@@ -1,8 +1,10 @@
 // What a question says about the page it is asked from. Page context is on by default and
 // shown: each new question carries a chip "Includes: <page>", and "Ask about this" adds the
 // item it was pressed on ("Includes: Memories · key user/pref/lang"). Removing the chip
-// sends nothing about the page. The question goes with one leading line the agent's tools
-// can read (`Context: Memories page, memory "user/pref/lang"`); the transcript shows the chip.
+// sends nothing about the page. The question goes with one leading line
+// (`Context: Memories page, memory "user/pref/lang"`); the transcript shows the chip. The model
+// reads the line with the question; the server's first reads leave the page out and search
+// for the item (`asked` in server/assistant/domain/context.py reads this line's shape).
 import { useDock, type AskItem } from "../../lib/assistantDock";
 import { useStore, type View } from "../../lib/state";
 

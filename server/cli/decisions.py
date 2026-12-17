@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
-from server.code.domain.index.remote import without_user_info
+from server.code.domain.index.remote import reference_or_refusal
 
 if TYPE_CHECKING:
     from server.code.app.prose_candidates import CodeDiscovery
@@ -21,6 +21,15 @@ if TYPE_CHECKING:
 # Below this a window holds a sentence or two, too little to state a decision and its reason.
 # not a setting: the floor of the --window-chars flag, which each run sets
 _MIN_WINDOW_CHARS = 500
+
+
+def _repo_reference(text: str) -> str:
+    """`--repo` as an op reads a repository reference. A value the wire type refuses ends
+    the command before it connects, with the type's text, which holds no part of it."""
+    read, refused = reference_or_refusal(text)
+    if refused:
+        raise argparse.ArgumentTypeError(refused)
+    return read
 
 
 def _at_least(text: str, low: int) -> int:
@@ -96,7 +105,7 @@ def register_decisions_cli(sub: Any) -> None:
     p_ext.add_argument(
         "--repo",
         default="",
-        type=without_user_info,
+        type=_repo_reference,
         help="The repository (owner/name or a remote URL) whose trunk code index resolves "
         "the document's code names; --into says where the rows go",
     )

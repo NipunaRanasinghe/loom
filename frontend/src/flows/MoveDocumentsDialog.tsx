@@ -135,7 +135,7 @@ export function MoveDocumentsDialog({
     // A selection sent in several calls may have moved some before the stop.
     const before = moved.length ? ` ${documents(moved.length)} moved before that.` : "";
     if (!r.found) {
-      setError(`You can no longer add documents to ${target.label}.${before}`);
+      setError(`You can no longer move documents to ${target.label}.${before}`);
     } else if (held) {
       setError(`${held.text}${before}`);
     } else {

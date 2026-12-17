@@ -1475,10 +1475,12 @@ in.
   namespaces (`taken_up_memories`, one line each naming its namespace and
   writer, at most 300 tokens beside the pack's budget) are taken whenever the
   section has text, whatever the home memories' confidence: the server prints
-  no row of a namespace whose own search abstains. They follow the memories
-  under their own tag (`recall.taken_up_memories`), inside the same cap, and
-  their citations join the seen list. The three-plane cap counts the home
-  namespace's memory planes only.
+  no row of a namespace whose own search abstains, and the pack carries no
+  confidence for them, so `LOOM_PROMPT_RECALL_MIN_CONF` does not apply. They
+  follow the home namespace's memory planes under their own tag
+  (`recall.taken_up_memories`), in the room those leave inside the same cap,
+  and before the past-session turns; their citations join the seen list. The
+  three-plane cap counts the home namespace's memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1497,8 +1499,8 @@ in.
   a session with the test report off name no key. A server that does not
   know the field serves the request as before and names the field in
   `ignored_args`.
-  Injects only unseen records, only when memory is not abstaining and
-  retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
+  Injects only unseen records, the home namespace's only when memory is not
+  abstaining and retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
   memory, which holds the line for each name of the prompt a person marked
   not an entity, gates no plane; its lines open the records, in the room
@@ -1508,9 +1510,9 @@ in.
   memories that answer alone are under none, and memories that show the
   reader's own write (a line with its text and no `by=`) open with
   `A memory shown with no by= is your own write.` Records are added whole, in the
-  pack's order, while the text stays within the cap: one that does not fit
-  is left out, and a record the pack cut after a whole one is left out with
-  it. A record is cut only when it is the one record there is to give: a
+  pack's order with the taken-up rows last, while the text stays within the
+  cap: one that does not fit is left out, and a record the pack cut after a
+  whole one is left out with it. A record is cut only when it is the one record there is to give: a
   block's only record that the pack cut (one decision or one procedure
   longer than its section's budget), or the first record when none fits the
   cap. It ends at its last whole sentence, procedure step or line (at a

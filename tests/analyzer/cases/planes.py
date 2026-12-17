@@ -20,6 +20,7 @@ import typing
 from dataclasses import replace
 from typing import Any
 
+from server.auth.context import OrgScopeFilter
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import (
@@ -44,6 +45,7 @@ ADMIN_SCOPE = (
     " AND namespace NOT IN {ns_hidden:Array(String)}"
 )
 ADMIN_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": [NS], "ns_hidden": ["restricted"]}
+ADMIN_ORG_SCOPE = OrgScopeFilter(True, ADMIN_SCOPE, ADMIN_SCOPE_PARAMS, hidden=("restricted",))
 
 _UUID = "00000000-0000-0000-0000-000000000001"
 _DT = _dt.datetime(2026, 1, 1, tzinfo=_dt.UTC)
@@ -1211,15 +1213,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await PF.scan_active_projection_failures(ch=ch, exclude_orgs=frozenset())
     await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch, exclude_orgs=frozenset())
     await PF.mark_projection_failures_resolved(org=ORG, failure_ids=[_UUID], ch=ch)
-    await PF.list_projection_failures(
-        org=ORG, scope_where=ADMIN_SCOPE, scope_params=ADMIN_SCOPE_PARAMS, ch=ch
-    )
+    await PF.list_projection_failures(org=ORG, scope=ADMIN_ORG_SCOPE, ch=ch)
     await PF.mark_projection_failures_resolved(
-        org=ORG,
-        failure_ids=[_UUID],
-        scope_where=ADMIN_SCOPE,
-        scope_params=ADMIN_SCOPE_PARAMS,
-        ch=ch,
+        org=ORG, failure_ids=[_UUID], scope=ADMIN_ORG_SCOPE, ch=ch
     )
     await EQ.claim_batch(
         limit=10,

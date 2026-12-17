@@ -46,7 +46,6 @@ from server.memory.app.edge_links import (
     project_revised_edges,
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
-from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_entities import (
     declared_entities,
@@ -355,7 +354,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
-        except (ContendedBeforeCommitError, ProjectionBehindError) as e:
+        except ContendedBeforeCommitError as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
             e.extra["retryable"] = True
@@ -714,7 +713,8 @@ async def _update_conflict_check(
     and a batch's commits do, so ClickHouse first holds every revision the namespace
     committed before the check (`wait_searchable`, PROJECTION_BEHIND past
     LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
-    its peers: those peers' vectors agree with the heads the check reads."""
+    its peers: those peers' vectors agree with the heads the check reads, except a parked
+    revision's and, on self-managed replicas, an unconfirmed one's."""
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit
@@ -733,7 +733,12 @@ async def _update_conflict_check(
     )
     if waits:
         through = await pg_memory.generation(input.org, existing.namespace)
-        await pg_admission.wait_searchable(input.org, existing.namespace, through)
+        try:
+            await pg_admission.wait_searchable(input.org, existing.namespace, through)
+        except pg_admission.ProjectionBehindError as e:
+            # Nothing is written yet: the same call can be sent again.
+            e.extra["retryable"] = True
+            raise
     with (
         traced("conflicts.check_on_commit", memory_type=existing.memory_type, op=op),
         sequential_reads() if waits else nullcontext(),

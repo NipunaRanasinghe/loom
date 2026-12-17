@@ -14,6 +14,8 @@ const SAID: Record<AssistantCheck, string> = {
   failing: "The native assistant cannot answer. Check its provider configuration in Health.",
   token_state:
     "The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does.",
+  provider_failing:
+    "The assistant's last model call on this server failed: the provider refused or failed it, or the answer passed its output bound. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
 };
 
 /**
@@ -50,7 +52,8 @@ export function AssistantHealthRow() {
   if (state === "reading") return <span data-focus-pending="health-assistant" hidden />;
   if (state === null) return null;
   const { check, reason } = state;
-  const shown = platform || settingUp(check);
+  // A provider that failed the last call leaves the assistant answering: shown to platform admins.
+  const shown = platform || (check !== "provider_failing" && settingUp(check));
   if (!shown) return null;
   return (
     <section data-focus-key="health-assistant" tabIndex={-1} className="mb-5" aria-label="Assistant">

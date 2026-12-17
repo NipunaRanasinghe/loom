@@ -38,7 +38,11 @@ every session's prompt. On the `core`, `atomic`, `readonly` and `all` toolsets, 
 newest memories that the token may read, so the first turn can start from them;
 `loom_activate` does not repeat them. A second connection of the same token and client to
 the same server process within five minutes of one whose recall answered or is still
-running, which a client that opens a session for every tool call makes, gets none. The
+running, which a client that opens a session for every tool call makes, gets none. An
+`initialize` sent with a verified token is refused at once, with `RATE_LIMITED` and
+`retry_after_s`, while its subject's slot or the org's `default` budget, which the org's
+calls in that class also draw, is spent; a client that is refused sends `initialize`
+again after `retry_after_s` ([rate limit](../../reference/mcp.md#security)). The
 primer holds no [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which
 a session reads in a pack (`loom_context_pack`, its `namespace_guide` section) or with
 `namespace.guide_get`. Loom still records an implicit run per MCP session and names the

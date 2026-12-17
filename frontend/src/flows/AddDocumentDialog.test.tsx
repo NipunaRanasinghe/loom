@@ -1049,6 +1049,78 @@ describe("AddDocumentDialog", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("anchor warnings"), "info", expect.anything());
   });
 
+  it("opens on Paste text and says why where this deployment reads no document files", async () => {
+    vi.mocked(knowledgeFormats).mockResolvedValue({
+      formats: [
+        { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: false },
+        { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: false },
+        { format: "transcript", extensions: ["vtt"], media_types: ["text/vtt"], available: true },
+      ],
+      max_upload_bytes: 1_000_000,
+      refused_extensions: [],
+      default_format: "text",
+    });
+    const { dialog } = mount();
+    await waitFor(() =>
+      expect(within(dialog).getByRole("tab", { name: "Paste text" })).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(within(dialog).getByText(/This deployment reads no document files yet/)).toBeInTheDocument();
+  });
+
+  it("stays on Upload a file where this deployment reads files", async () => {
+    const { dialog } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    await act(async () => {});
+    expect(within(dialog).getByRole("tab", { name: "Upload a file" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("adds pasted text left without an address at one made from its title", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue(STORED);
+    const { dialog, onAdded } = mount();
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+    await user.type(within(dialog).getByLabelText("Content"), "Step 1: page the owner.");
+    const uri = within(dialog).getByLabelText(/^Source URI/);
+    expect(uri).toHaveAccessibleDescription("Left empty, it is made from the title: give it a title or an address.");
+    expect(within(dialog).getByRole("button", { name: "Add" })).toBeDisabled();
+    await user.type(within(dialog).getByLabelText(/^Title/), "Team Handbook");
+    expect(uri).toHaveAccessibleDescription("Left empty, it is added at team-handbook, made from the title.");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "team-handbook",
+      title: "Team Handbook",
+      content: "Step 1: page the owner.",
+    });
+  });
+
+  it("takes the title and tags of pasted Markdown's frontmatter, until the fields are typed in", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue(STORED);
+    const { dialog, onAdded } = mount();
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+    await user.click(within(dialog).getByLabelText("Content"));
+    await user.paste(["---", 'title: "Team Handbook"', "tags: [onboarding, people]", "---", "# Welcome"].join("\n"));
+    expect(within(dialog).getByLabelText(/^Title/)).toHaveValue("Team Handbook");
+    expect(within(dialog).getByLabelText(/^Tags/)).toHaveValue("onboarding, people");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "team-handbook",
+      title: "Team Handbook",
+      tags: ["onboarding", "people"],
+    });
+    cleanup();
+    // A title typed first is kept; tags written as a list are read too.
+    const again = mount();
+    await user.click(within(again.dialog).getByRole("tab", { name: "Paste text" }));
+    await user.type(within(again.dialog).getByLabelText(/^Title/), "Mine");
+    await user.click(within(again.dialog).getByLabelText("Content"));
+    await user.paste(["---", "title: Theirs", "tags:", "  - a", "  - b", "---", "text"].join("\n"));
+    expect(within(again.dialog).getByLabelText(/^Title/)).toHaveValue("Mine");
+    expect(within(again.dialog).getByLabelText(/^Tags/)).toHaveValue("a, b");
+  });
+
   // Fails when the date is left out of either write, or is sent as another instant than
   // the one the Library's date filter sends for that day.
   it("a document date is sent as the start of that day, with pasted text and with a file", async () => {

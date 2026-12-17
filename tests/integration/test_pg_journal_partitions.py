@@ -5,10 +5,11 @@ while the journal's lock is held and added by the next pass, a table left out of
 attached again, the partitions past the horizon dropped beside an open read with each
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
 a marked revision and a row delivered late carried forward, each beside a redaction or a
-purge of it, the late row with its stamp, the boot's pointing of an older build's delivery
-beside a redaction, the lost-version rule across a key's memories, a reconcile that cannot
-count a write a drop took, a pending detach finished before an older partition's, and two
-passes at once."""
+purge of it, the late row also beside an org's deletion and with its stamp, an org
+deletion's batch read on from its cursor in key order, the boot's pointing of an older
+build's delivery beside a redaction, the lost-version rule across a key's memories, a
+reconcile that cannot count a write a drop took, a pending detach finished before an older
+partition's, and two passes at once."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import pg, settings_overrides
+from server.erasure.store import org_scope
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
@@ -716,6 +718,77 @@ async def test_a_purge_behind_a_late_carry_deletes_the_copy(
     finally:
         await carry.close()
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
+
+
+async def _walk_journal(org: str, limit: int) -> None:
+    """An org deletion's walk of the journal, one transaction a batch, as the job runs it."""
+    [batch] = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.memory_journal"]
+    after = None
+    while True:
+        async with pg.transaction() as c:
+            n, _, after = await org_scope.delete_pg_batch(c, org, batch, after, limit)
+        if n < limit or after is None:
+            return
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_an_org_deletion_behind_a_late_carry_deletes_the_copy(conn: Any, limit: int) -> None:
+    """An org deletion's journal batch waits for the row delivered late that a late carry
+    holds, then deletes the row and its copy, which sorts between the row and the next seq:
+    a batch of two deletes the copy with the row, a batch of one in the next batch. No copy
+    lands behind the walk, so its count finds no journal row and the org needs no second
+    round."""
+    import asyncpg
+
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    await _late_secret(conn, at)
+    await _row(conn, "now()", seq=5)
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await _carry_late(carry, name)
+        walking = asyncio.create_task(_walk_journal("o", limit))
+        await _waits(conn, walking, "%loom.memory_journal%")
+        await carry.execute("COMMIT")
+        await walking
+    finally:
+        await carry.close()
+    assert "pg:loom.memory_journal" not in await org_scope.pg_counts("o")
+
+
+async def test_an_org_deletions_journal_batch_reads_on_from_its_cursor(conn: Any) -> None:
+    """Postgres estimates a row comparison by its first column alone: past a cursor of
+    literals in the org's only namespace it would expect no row and sort every row of the
+    org left, on each batch. The journal batch's lock, and its delete's pick of the keys,
+    read the partitions' primary keys from the cursor on, merged, whatever is left of the
+    org."""
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    await conn.execute(
+        "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
+        "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
+        "payload) SELECT 'o', 'n', s, now(), 'u', 'a', '-', 'k', gen_random_uuid(), 1, '', "
+        "'t', 'asserted', '{}' FROM generate_series(1, 20000) s"
+    )
+    await conn.execute("ANALYZE loom.memory_journal")
+    at = await conn.fetchval("SELECT min(committed_at)::text FROM loom.memory_journal")
+    [batch] = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.memory_journal"]
+    plans: list[str] = []
+
+    class _Explain:
+        async def execute(self, sql: str, *args: Any) -> None:
+            rows = await conn.fetch(f"EXPLAIN {sql}", *args)
+            plans.append("\n".join(r[0] for r in rows))
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            await self.execute(sql, *args)
+            return {"n": 0, "left_s": None, "last": None}
+
+    await org_scope.delete_pg_batch(_Explain(), "o", batch, ["n", "10000", at], 100)
+    assert len(plans) == 2
+    for plan in plans:
+        assert "Merge Append" in plan, plan
+        conds = [line for line in plan.splitlines() if "Index Cond" in line]
+        assert any("ROW(namespace, seq, committed_at) > ROW(" in c for c in conds), plan
 
 
 async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revisions(

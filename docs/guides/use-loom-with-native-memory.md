@@ -242,7 +242,7 @@ On the dashboard, a run's replay on the Runs page lists them under **Where this 
 saved**, and its **Wrote** column adds the native saves, as in `3 · auto memory 1`. With
 a Loom server of this release or later, only you and your namespace's admins see a run's
 counts; an older server keeps them as ordinary run metadata, which every member of the
-namespace can read. **Health → Namespace** shows the share of agent saves that went to
+namespace can read. Health's **This namespace's memory** section shows the share of agent saves that went to
 native memory over the sessions closed in its window. `LOOM_RUN_LEDGER=off` turns the
 counts off with the session's run.
 

@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
 import { type ChatMessage, type Support, streamAssistantChat } from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
-import { asSentence, ERROR_CODE_PREFIXES, humanizeError } from "../../lib/errorWords";
+import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { claimReason } from "../../lib/assistantClaims";
@@ -631,21 +631,19 @@ async function answer(
  *  the question is kept (the turn keeps it, Retry asks it again). The dashboard names the
  *  ends it sees itself (the stream cut short, the connection lost); a failure of the answer
  *  itself inside the stream (`ASSISTANT_UPSTREAM_FAILED`) is in the server's words, which
- *  name the cause (a provider's refusal, a budget, an unverified citation), with no advice
- *  to wait: the alert's Retry offers that. Any other failure is in the server's words. */
+ *  name the cause (a provider that refused the request or could not be reached, a budget),
+ *  with no advice to wait: the alert's Retry offers that where the server marks the failure
+ *  retryable. Any other failure is in the server's words. */
 export function turnFailure(e: unknown, refusedBefore: boolean): string {
   const inStream = !refusedBefore;
   const code = e instanceof ApiError ? e.code : "";
   const raw = e instanceof Error ? e.message : String(e);
-  const said = e instanceof ApiError ? e.serverMessage.trim() : "";
-  const upstream = ERROR_CODE_PREFIXES.ASSISTANT_UPSTREAM_FAILED;
+  const said = e instanceof ApiError ? e.serverMessage : "";
   const lead =
     code === "STREAM_ENDED"
       ? "The answer stopped before it finished."
       : inStream && code === "ASSISTANT_UPSTREAM_FAILED"
-        ? said
-          ? `${upstream} ${asSentence(said)}`
-          : upstream.replace(/:$/, ".")
+        ? joinSentence(ERROR_CODE_PREFIXES.ASSISTANT_UPSTREAM_FAILED, said)
         : !(e instanceof ApiError) && isLostConnection(raw)
           ? "The connection to Loom was lost before the answer finished."
           : null;

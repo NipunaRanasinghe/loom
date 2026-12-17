@@ -16,9 +16,11 @@ from server.core.invisible_chars import strip_invisible
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
-# A URL's scheme, after any remote-helper prefixes (`<helper>::`). `user@host:path` has
-# no scheme and holds an SSH login name alone.
-_SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The remote-helper prefixes (`<helper>::`) a value starts with: any number, none too.
+_HELPER_PREFIX = r"(?:[a-z0-9+.-]+::)*"
+# A URL's scheme, after any remote-helper prefixes. `user@host:path` has no scheme and
+# holds an SSH login name alone.
+_SCHEME = re.compile(_HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # The user info of the authority that follows: all of it up to its last `@`.
 _USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
@@ -273,19 +275,70 @@ def without_user_info(remote: str) -> str:
     return value[: scheme.end()] + value[at:]
 
 
+# The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
+# the empty text where the value starts with none.
+_HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
+# A `:` and an `@` after it with no `/`, `\` or `:` between them: `user:password@`.
+# `login@host:path` has its `:` after its `@`. The `:` in the class ends a search at the
+# next `:`, so the value is searched in one pass.
+_PASSWORD = re.compile(r":[^/\\@:]*@")
+# It names the form the type always takes: a `login@host:path` whose path starts with a
+# part that holds an `@` is refused.
+_NOT_A_URL = (
+    "a repository reference that may hold user info is written as a URL that starts with its "
+    "scheme, such as ssh://login@host/path"
+)
+
+
+def _may_hold_user_info(read: str) -> bool:
+    """Whether a value `without_user_info` read may still hold user info: it is not
+    read as a URL (no scheme at its start, after any remote-helper prefix), it holds an
+    `@`, and after the prefix it holds `://`, or a `:` followed by an `@` with no `/`,
+    `\\` or `:` between them. The rule knows where a user info ends only in a URL that
+    starts with its scheme, so it cannot cut one out of such a value."""
+    if "@" not in read or _SCHEME.match(read):
+        return False
+    prefix = _HELPERS.match(read)
+    assert prefix is not None  # the pattern matches the empty text
+    rest = read[prefix.end() :]
+    return "://" in rest or _PASSWORD.search(rest) is not None
+
+
+def reference_or_refusal(value: str) -> tuple[str, str]:
+    """(`value` as `without_user_info` reads it, '') for a reference an op takes, or
+    ('', why it is refused) with a text that holds none of it: one over
+    REFERENCE_CHARS_MAX characters, unread, and one that is not read as a URL and may
+    hold user info (`_may_hold_user_info`). The value is read once."""
+    if len(value) > REFERENCE_CHARS_MAX:
+        return "", f"a repository reference is at most {REFERENCE_CHARS_MAX} characters"
+    read = without_user_info(value)
+    if _may_hold_user_info(read):
+        return "", _NOT_A_URL
+    return read, ""
+
+
+def stored_reference(value: str) -> str:
+    """A stored reference as it is answered or carried into a new row: read as an op
+    reads one, and '' for a value the wire type refuses, which a row can hold but no
+    answer shows."""
+    return reference_or_refusal(value)[0]
+
+
 def _read_reference(value: str | None) -> str | None:
-    """A reference an op takes, read by `without_user_info`; None stays None. One over
-    REFERENCE_CHARS_MAX characters is refused unread, with a text that holds none of it."""
+    """A reference an op takes, read by `without_user_info`; None stays None. One that
+    `reference_or_refusal` refuses is refused with its text, which holds none of it."""
     if value is None:
         return None
-    if len(value) > REFERENCE_CHARS_MAX:
-        raise ValueError(f"a repository reference is at most {REFERENCE_CHARS_MAX} characters")
-    return without_user_info(value)
+    read, refused = reference_or_refusal(value)
+    if refused:
+        raise ValueError(refused)
+    return read
 
 
 # An op field that takes a repository reference is declared with one of these, so what
 # the op stores, matches, answers and quotes is the value `without_user_info` reads
-# (tests/unit/test_repo_reference_fields.py walks every op's input for it). The bound a
+# (tests/unit/test_repo_reference_fields.py walks every op's input for it). The type
+# refuses a value that is not read as a URL and may hold user info. The bound a
 # field declares is checked first, on the value as sent: `RepoReference` for
 # `repo: str = Field(...)`, `OptionalRepoReference` for `repo: str | None = Field(...)`,
 # and a list item that declares a bound states it before the validator:

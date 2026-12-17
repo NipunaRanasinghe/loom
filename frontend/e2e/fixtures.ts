@@ -1651,6 +1651,32 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             connect_url: `/settings/connected-accounts?kind=${kind}`,
           })),
         });
+      // Well-shaped empties for the four reads of Health's namespace section, which its Is it
+      // good tab opens with every other section of that tab; the default answer's bare rows
+      // would make them throw.
+      case "/v1/memory.health":
+        return json({
+          live: 0,
+          recalled_ever: 0,
+          silent: 0,
+          silent_older: 0,
+          silent_share: 0,
+          silent_after_days: Number(body.silent_after_days ?? 30),
+          staleness: { expiring_7d: 0 },
+        });
+      case "/v1/calibration.get":
+        return json({
+          source: "scalar",
+          embedder_model: "",
+          noise_floor: 0,
+          abstain_threshold: 0,
+          conflict_threshold: 0,
+          duplicate_threshold: 0,
+        });
+      case "/v1/memory.extraction_status":
+        return json({ batches: [], pending: 0, failed: 0 });
+      case "/v1/memory.user_corrections.list":
+        return json({ counting: true, shown: "own", events: [] });
       // Well-shaped empties for the two summaries the Sharing and Usage views read fields
       // of; the default answer's bare rows/entries would make them throw.
       case "/v1/me/sharing-summary":

@@ -105,9 +105,7 @@ async def _step_verify_residue(
         org, scope_type, scope_value, spellings=spellings
     )
     if scope_type == "namespace":  # and the scope's objects left in the document bucket
-        per_table[erasure_census.OBJECT_RESIDUE] = await erasure_census.object_residue(
-            org, scope_value
-        )
+        per_table.update(await erasure_census.bucket_residue(org, scope_value))
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
     holder["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
@@ -121,6 +119,8 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
+    # The parts of its compiler-tier uploads kept in the bucket, under the Postgres authority.
+    await memory_steps.delete_scip_parts_by_namespace(org, namespace)
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,

@@ -187,8 +187,9 @@ class ErasureRequestOutput(BaseModel):
     # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
-    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals` and
+    # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
+    # `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # only status/list to a flat platform admin expose marked evidence.
@@ -271,8 +272,9 @@ class ErasureStatusOutput(BaseModel):
     # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
-    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals` and
+    # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
+    # `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # a flat platform admin retains marked evidence.

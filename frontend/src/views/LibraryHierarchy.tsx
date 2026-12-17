@@ -113,14 +113,6 @@ function pathText(
   );
 }
 
-/** The place above the top: its label, the collection it is (null for the header's
- *  namespace) and how to open it. */
-export interface Home {
-  label: string;
-  collection: string | null;
-  open: () => void;
-}
-
 /** A place's link by its title (in the tree, the chips and the path), the title cut to its
  *  box: when cut, the whole title is a tooltip on the link (a keyboard focus opens it too);
  *  the whole title is the link's name either way. */
@@ -189,44 +181,43 @@ function HiddenParent({ part, truncated, lead = "" }: { part: HiddenPart; trunca
   );
 }
 
-/** The path on a phone: one button back to the parent (or to the place above the top),
- *  at the start of the select's row, so the documents still start on the first screen. */
+/** The path on a phone: one button back to the parent, at the start of the select's row, so
+ *  the documents still start on the first screen. A top-level collection has none: it sits
+ *  in no other place, the namespace picked at the top included. */
 export function CollectionBack({
   current,
   byName,
   truncated = false,
-  home,
   onPick,
 }: {
   current: CollectionEntry;
   /** Every collection the caller can read, by name. */
   byName: Map<string, CollectionEntry>;
   truncated?: boolean;
-  home?: Home;
   onPick: (collection: string) => void;
 }) {
   const path = collectionPath(current, byName);
   const up = path.length > 1 ? path[path.length - 2] : null;
-  // A parent the person cannot open: back to the place that lists this one, if any.
-  if (up && "hidden" in up && !home) return <HiddenParent part={up} truncated={truncated} lead="Back: " />;
-  const back = up && !("hidden" in up) ? up : null;
-  if (!back && !home) return null;
+  if (!up) return null;
+  if ("hidden" in up) return <HiddenParent part={up} truncated={truncated} lead="Back: " />;
   return (
     <IconButton
       icon="chevron-left"
       size="xs"
-      label={`Back to ${back ? collectionTitle(back) : home?.label}`}
-      onClick={back ? () => onPick(back.namespace) : home?.open}
+      label={`Back to ${collectionTitle(up)}`}
+      onClick={() => onPick(up.namespace)}
     />
   );
 }
 
+/** A collection's path: the collections it sits in, the parent kept and the ones above it
+ *  folded. A top-level collection's path is its own title: it sits in no other place, the
+ *  namespace picked at the top included, which grants it nothing. */
 export function CollectionPath({
   current,
   byName,
   repeated,
   truncated = false,
-  home,
   onPick,
   named = false,
 }: {
@@ -237,9 +228,6 @@ export function CollectionPath({
   repeated: Set<string>;
   /** The list stopped early: a parent missing from it may be one the person reads. */
   truncated?: boolean;
-  /** The place above the top that lists the top-level collections: its label and how to
-   *  open it ("My files", or the header's namespace); none when there is no such place. */
-  home?: Home;
   onPick: (collection: string) => void;
   /** The path ends with the current one's title (no select after it names it). */
   named?: boolean;
@@ -248,7 +236,7 @@ export function CollectionPath({
   // The ancestors only: the select after the path names the current one, or, beside the tree,
   // the path's last part does.
   const above = path.slice(0, -1);
-  if (above.length === 0 && !home && !named) return null;
+  if (above.length === 0 && !named) return null;
   // One line: the parent kept, the ones above it folded into a popover.
   const folded = above.slice(0, -1);
   const parent = above.at(-1);
@@ -256,19 +244,8 @@ export function CollectionPath({
   return (
     <nav aria-label="Collection path" className="min-w-0 text-sm">
       <ol className="flex items-center gap-1">
-        {home && (
-          <li className="flex min-w-0 items-center gap-1">
-            <PlaceTitleLink
-              collection={home.collection}
-              title={home.label}
-              titleClassName={PATH_TITLE}
-              onOpen={home.open}
-            />
-          </li>
-        )}
         {folded.length > 0 && (
           <li className="flex items-center gap-1">
-            {home && sep}
             <Popover>
               <PopoverTrigger>
                 <IconButton icon="dots-horizontal" size="xs" label={`${folded.length} more above`} />
@@ -293,7 +270,7 @@ export function CollectionPath({
         )}
         {parent && (
           <li className="flex min-w-0 items-center gap-1">
-            {(home || folded.length > 0) && sep}
+            {folded.length > 0 && sep}
             {"hidden" in parent ? (
               <HiddenParent part={parent} truncated={truncated} />
             ) : (
@@ -309,7 +286,7 @@ export function CollectionPath({
         {named ? (
           // A breadcrumb's last step is the current page, as the tree's row is too.
           <li className="flex min-w-0 items-center gap-1">
-            {(home || above.length > 0) && sep}
+            {above.length > 0 && sep}
             <span aria-current="page" className="block min-w-0 max-w-48">
               <TextClamp text={distinctTitle(current, repeated)} reach="tooltip" />
             </span>

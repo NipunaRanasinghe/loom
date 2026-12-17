@@ -464,7 +464,7 @@ def _told_at(rule: str, repos: int | None) -> set[str]:
         mentor_rules._rules_planes(counts)
         return {h.code for h in counts.hints}
     op, args, result = _READS_THE_COUNT[rule]
-    state: dict[str, Any] = {"shown": set(), "count": 0, "set_keys": {}}
+    state: dict[str, Any] = {"shown": set(), "count": 0, "set_counts": {}}
     told = getattr(mentor_rules, rule)(op, args, result, facts, state)
     return {told[0]} if told else set()
 

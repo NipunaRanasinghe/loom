@@ -54,7 +54,7 @@ export interface MachineLoginOptions {
   key?: { source: KeySource; value: string };
   /** The audience a GitHub Actions OIDC token is asked for. */
   audience?: string;
-  /** Injected fetch (tests). Default: globalThis.fetch. */
+  /** Injected fetch (tests). Default: globalThis.fetch. It must honour `redirect: "manual"`, which every request asks it for. */
   fetch?: FetchFn;
   /** Injected clock in ms (tests). */
   now?: () => number;
@@ -318,9 +318,10 @@ export class MachineLogin implements TokenProvider {
       });
       throw classed(err, "dependency", true);
     }
-    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400))
+    // An answer that came through a redirect is another address's, and so is its status: refused too.
+    if (res.redirected || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400))
       throw new AuthError(`bot ${this.clientId}: ${new URL(url).origin} answered a redirect; not followed`, {
-        status: res.status,
+        status: res.redirected ? 0 : res.status,
       });
     return res;
   }

@@ -581,14 +581,19 @@ the lanes to publish it, and answers 503 `PUBLICATION_PENDING` with `committed: 
 they have not by `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started; a `memory.set`
 answers at its commit instead, unless a reader with no barrier needs its row in ClickHouse
 first, as that section lists. A search scores writes not yet there from Postgres. A read at
-the barrier, a revision's conflict check, or a search of a namespace with more of them than
-`LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not parked. On
+the barrier, a revision's conflict check, a `memory.set` or `memory.bulk_set` to a namespace
+that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace with
+more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not
+parked. On
 self-managed replicas a search scores a sent write that no confirm has yet seen on every
 replica from Postgres too, and waits for its confirm only past that cap or when it cannot
 score it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
-`PROJECTION_BEHIND` past it.
+`PROJECTION_BEHIND` past it; a `memory.set` or `memory.bulk_set` that must measure another
+writer's unpublished revision within its reach waits up to `LOOM_PG_ADMISSION_DEADLINE_MS`
+instead. Only the reads record `loom.pg.search_wait_ms`: a write's wait
+that runs out shows only in `loom.request.errors`.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                                                                               |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |

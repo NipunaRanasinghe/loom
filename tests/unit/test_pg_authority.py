@@ -6774,7 +6774,7 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 
     class _CH:
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
-            sent_under.append(rmt_carry._lease_end.get())
+            sent_under.append(rmt_carry._lease_end())
 
     start_by = time.monotonic() + 30
     row = {"row_hash": "h", "ts": datetime.now(UTC)}
@@ -6949,7 +6949,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
         order.append("publish")
 
     async def _then() -> int:
-        order.append("leased" if rmt_carry._lease_end.get() is not None else "unleased")
+        order.append("leased" if rmt_carry._lease_end() is not None else "unleased")
         if fails:
             raise RuntimeError("ClickHouse refused the copy")
         return 1
@@ -7586,7 +7586,7 @@ def test_a_send_under_a_lease_starts_by_the_leases_end(monkeypatch: pytest.Monke
 @pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
 def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
     """A deleted kind row's delivery owes the retirement of its record as a target of its
-    own, apart from the memory row the search barrier waits on."""
+    own, apart from the memory row the barrier waits on."""
     deleted = {"memory_type": kind, "tombstoned_at": "2026-01-01T00:00:00"}
     assert pg_memory.deleted_kind_record(deleted)
     assert not pg_memory.deleted_kind_record({**deleted, "tombstoned_at": None})

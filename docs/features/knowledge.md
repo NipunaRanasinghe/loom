@@ -4954,8 +4954,9 @@ opens it.
 
 ### Moving documents
 
-In the dashboard, **Move to…** on a document row or selection offers the places the
-person writes, namespaces and collections alike, **My files** included. It moves the
+In the dashboard, **Move to…** on a document row or selection offers the collections the
+person writes, **My files**, and the namespace picked at the top when the person adds
+documents there; never the place the documents are in. It moves the
 documents: each document lives in one place. Before confirmation it says who can read
 them at the destination. In **All documents** or an everywhere search, a selection
 must come from one place; each row uses its own place. Cancelling before confirmation

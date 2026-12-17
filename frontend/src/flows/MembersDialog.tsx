@@ -243,8 +243,9 @@ export function MembersDialog({
   const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult }[]>([]);
   // Invitations made here; a change reads the open ones again.
   const [invited, setInvited] = useState(0);
-  // A code index has no writer role, so its default must be one the select offers.
-  const defaultRole: GrantRole = isCode ? "viewer" : "writer";
+  // A code index has no writer role, so its default must be one the select offers; a
+  // collection is shared to read unless its admin picks more.
+  const defaultRole: GrantRole = isCode || isCollection ? "viewer" : "writer";
   // A role as this namespace names it: a repository's are reader and maintainer.
   const roleWord = (role: string) => kindRoleWord(kind, role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
@@ -491,7 +492,8 @@ export function MembersDialog({
         onOpenChange(v);
       }}
       title={`${isCode ? "Readers of" : "Members of"} ${label ?? namespace}`}
-      description={label ? namespace : undefined}
+      // A repository's address under its label; a collection's `col-…` address is shown nowhere.
+      description={label && !isCollection ? namespace : undefined}
       className="w-full max-w-[600px]"
       onCloseAutoFocus={onCloseAutoFocus}
     >

@@ -147,7 +147,9 @@ function retryTail(err: ApiError, read: boolean): string {
   return "";
 }
 
-function joinSentence(friendly: string, message: string): string {
+/** A lead-in and the server's words after it as one sentence; the lead-in alone, its colon
+ *  a full stop, when the server said nothing. */
+export function joinSentence(friendly: string, message: string): string {
   const msg = message.trim();
   if (!msg) return friendly.endsWith(":") ? friendly.slice(0, -1) + "." : friendly;
   // The server's words close the line, whatever introduced them.

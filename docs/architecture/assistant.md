@@ -58,7 +58,9 @@ child task with the answer's bearer and run id. It passes token verification,
 revocation, namespace and row-reach checks, role gates, idempotency and operation
 accounting. The existing assistant roster and forced arguments prevent writes,
 reinforcement, arbitrary run ids and recursive assistant calls. The model sees a
-bounded subset of schemas for relevant read operations, without provider overrides.
+bounded subset of schemas for relevant read operations, without provider overrides,
+each with one sentence on what the tool does that names no other tool, since the model
+may not be offered it.
 Tool results and history are untrusted data and confer no authority.
 
 ### Support
@@ -69,8 +71,12 @@ version; a code citation needs a returned path and line span; a document citatio
 a returned source and section; a help citation requires text from `help.get` for the
 page or section. An outline from a truncated or continuation read supplies no evidence
 for unread sections.
-A SQL block must match a successful `insights.query` statement. Unknown citations or
-operation and setting names refuse completion. Arbitrary result text cannot supply
+A SQL block must match a successful `insights.query` statement. A citation no receipt
+verifies does not withhold the answer: it ends with that citation marked `verified: false`
+and the reason, as the whole answer and `assistant.ask` return it and as the stream's last
+event sends it, and the answer's support is `unsupported` unless another citation verified.
+An operation or setting name the build neither serves nor documents is listed in
+`unknown_names` and makes the answer `unsupported`. Arbitrary result text cannot supply
 source identifiers for verification. A verified citation proves that evidence was
 returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
@@ -80,7 +86,8 @@ History is never evidence. Text that only the caller's history holds is never a 
 citation and never counted as support: the checks read this answer's own receipts, and
 its reads run under the answer's token against what the namespace holds now. This holds
 when the text was erased since it was first answered. An answer that repeats a citation
-from an earlier turn without reading its source is refused completion. Loom does not
+from an earlier turn without reading its source has that citation marked unverified and
+is `unsupported`. Loom does not
 compare an answer's text with erased content, so a model can repeat words its caller
 sent it, and such an answer carries no verified citation for them
 (`tests/unit/test_native_assistant.py::test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support`,
@@ -132,13 +139,22 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
-bounded initial context before the first model request. Questions about what waits
-for a decision read `namespace.worklist`, and that rule is checked before the count
-rule; one that also asks for a count or a trend reads the analysis catalog after the
-worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, disputed definitions, changed evidence, open reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
-alone. Named code
+bounded initial context before the first model request, from the caller's questions
+(`server/assistant/domain/context.py`). The newest question alone decides the kind of
+read, so a change of topic is planned as asked. Each search sends the item the newest
+question names, the question, then the question before it alone (500 characters in all),
+so a follow-up searches with the subject asked about before and a change of topic carries
+one earlier question, not the conversation. The dashboard's leading line, the page a question is
+asked from and the item **Ask about this** named, reaches the model as sent; the plan
+leaves the page out and searches for the item, so a page's name never routes or fills a
+search, and an item's words never choose the kind of read. Questions about what waits
+for a decision, or about conflicts unless the question reads as help (how to settle
+one), read
+`namespace.worklist`, and that rule is checked before the count rule; one that also asks
+for a count or a trend reads the analysis catalog after the worklist, because the SQL
+tools are offered only with the catalog and the worklist counts conflicts, disputed
+definitions, changed evidence, open reports, stale verifications, reviews, proposals,
+drafted answers, skill drafts and waiting corrections alone. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
@@ -167,8 +183,8 @@ handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consu
 in the built-in chat as an input outside the tool's schema. The worklist tool is offered
 on every question, so one the rule misses can still read it. The op has no citation form:
 a row carries a key and a version and no value, so the instructions have the model name
-it by key and version in plain words, and a memory citation written from a row refuses
-completion. What an answer says from the op counts as uncited support. A call found
+it by key and version in plain words, and a memory citation written from a row is marked
+unverified. What an answer says from the op counts as uncited support. A call found
 something when a kind it read has a total above 0, so an answer of totals alone is a find
 where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
 that was not read is no find. The worklist names an open report by its id, kind and

@@ -508,7 +508,7 @@ export async function deleteNamespace(
 
 // ===== Consolidations =====
 
-/** How many runs the Consolidations tab reads, the op's own default: the op has no cursor,
+/** How many runs Health's consolidations section reads, the op's own default: the op has no cursor,
  *  so a read that answers this many may leave older runs out. */
 export const CONSOLIDATION_RUNS_LIMIT = 50;
 

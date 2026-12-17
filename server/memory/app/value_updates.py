@@ -45,6 +45,7 @@ from server.memory.app.auto_resolution import (
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
+from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import values_differ
 from server.memory.domain.memory_types import judged_alone
 
@@ -107,6 +108,9 @@ class UpdateLink:
     older_key: str
     newer_key: str
     cosine: float
+    # The older side's stored value as it was judged: a row that holds another by the
+    # time it is retired is left as it is.
+    older_value: str
 
 
 @dataclass
@@ -149,12 +153,16 @@ def decide_links(
         new_is_newer = n_at > p_at
         if not new_is_newer and p.get("undecided"):
             continue
-        pid = str(p.get("memory_id") or "")
+        pid, pkey, ptext = (
+            str(p.get("memory_id") or ""),
+            str(p.get("memory_key") or ""),
+            str(p.get("value") or ""),
+        )
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
-            out.append(UpdateLink(pid, new_id, str(p.get("memory_key") or ""), new_key, cos))
+            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext))
         else:
-            out.append(UpdateLink(new_id, pid, new_key, str(p.get("memory_key") or ""), cos))
+            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text))
     return out
 
 
@@ -186,8 +194,12 @@ async def _peers_codes_first(
     """The row's nearest live everywhere peers of its type at cosine `min_cosine` or
     more, inside the write's scope, nearest first, by the conflict check's two-stage read
     (`conflicts.nearest_peer_rows`): codes-first, falling back to the full-width join
-    only past `_PEER_MAX_K` candidates. A scoped row neither retires nor is retired
-    behind ("use port 8081 for now" never supersedes "dev server uses port 8080")."""
+    only past `_PEER_MAX_K` candidates. Under the Postgres authority the rows are the
+    candidates' heads, as the conflict check reads them: ClickHouse's copy of a key revised
+    since can still hold the value the key no longer states. A scoped row neither retires
+    nor is retired behind ("use port 8081 for now" never supersedes "dev server uses port
+    8080")."""
+    from server.core import pg
     from server.memory.app.conflicts import nearest_peer_rows
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
@@ -204,7 +216,9 @@ async def _peers_codes_first(
     if scope is None:
         return []
     # 8: as the join's LIMIT 8.
-    rows = await nearest_peer_rows(ch, params, scope, write_scope=EVERYWHERE_KEY, limit=8)
+    rows = await nearest_peer_rows(
+        ch, params, scope, write_scope=EVERYWHERE_KEY, limit=8, from_heads=pg.enabled()
+    )
     return [
         {
             "memory_id": str(r["memory_id"]),
@@ -305,7 +319,15 @@ async def link_value_updates(
             for older_id, ln in by_older.items()
         ]
         behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
-        tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
+
+        def _refused(row: Any) -> bool:
+            # Revised or rescoped since it was judged: the peer read can trail the head, and
+            # a revision can commit before the write reads it again.
+            moved = memory_repo.stored_value_text(row) != by_older[str(row.memory_id)].older_value
+            scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
+            return moved or scoped or refuses_cross_key_retirement(row)
+
+        tracker = RetirementTracker(_refused, behind=behind)
         try:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))

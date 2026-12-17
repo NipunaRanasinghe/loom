@@ -5,9 +5,10 @@ that owns it in each scope, and the count that proves a saga left nothing.
 resumed saga's re-opened steps all read; `STEP_ONLY_TABLES` and
 `NO_MEMORY_CONTENT` classify the rest of the schema. `CANONICAL_OWNER_TABLES`
 classifies auth-owner registries erased by their private lifecycle, and
-`TRANSIENT_TABLES` the tables a command keeps only while it runs. One count is not a
-table's: `OBJECT_RESIDUE`, the scope's objects in the document bucket, which
-re-opens `documents.tombstone`.
+`TRANSIENT_TABLES` the tables a command keeps only while it runs. Two counts are not a
+table's: `OBJECT_RESIDUE`, the scope's originals in the document bucket, which
+re-opens `documents.tombstone`, and under the Postgres authority `PART_RESIDUE`, the
+scope's compiler-tier upload parts there, which re-opens `code_index.purge`.
 """
 
 from __future__ import annotations
@@ -94,6 +95,9 @@ log = logging.getLogger(__name__)
 # The census key of the scope's objects in the document bucket, and the step that owns them.
 OBJECT_RESIDUE = "objects.document_originals"
 _OBJECT_OWNER = "documents.tombstone"
+# The same for the parts of the scope's compiler-tier uploads kept there.
+PART_RESIDUE = "objects.code_scip_parts"
+_PART_OWNER = "code_index.purge"
 
 # Canonical sign-in owners are independent of namespace and end-user scopes.
 # Their private lifecycle physically erases provider identity and credential history;
@@ -1512,14 +1516,16 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     the census says what it left. When they disagree the census wins — the
     steps are count-first and idempotent, so re-running one over a clean
     table costs a single count(). `residue` is the ledger's per-table map
-    (`parse_residue`); `OBJECT_RESIDUE` re-opens `documents.tombstone`, and other
-    keys the registry does not know are ignored."""
+    (`parse_residue`); `OBJECT_RESIDUE` re-opens `documents.tombstone`, `PART_RESIDUE`
+    `code_index.purge`, and other keys the registry does not know are ignored."""
     hot = {t for t, n in parse_residue(residue).items() if n > 0}
     if not hot:
         return set()
     if scope_type == "speaker":
         return _speaker_reopen(hot)
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
+    if PART_RESIDUE in hot:
+        reopen.add(_PART_OWNER)
     # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
     if hot & set(authority_copy.residue_tables()):
         reopen.add("authority_copy.forget")
@@ -1783,10 +1789,20 @@ async def evidence_census(
         errors["postgres"] = e
     if scope_type == "namespace":
         try:
-            out[OBJECT_RESIDUE] = await object_residue(org, scope_value)
+            out.update(await bucket_residue(org, scope_value))
         except Exception as e:  # noqa: BLE001 — as above
             errors["bucket"] = e
     return out, errors
+
+
+async def bucket_residue(org: str, scope_value: str | Sequence[str]) -> dict[str, int]:
+    """The erased namespaces' objects left in the document bucket: their originals
+    (`object_residue`) and, under the Postgres authority, their compiler-tier upload
+    parts (`part_residue`)."""
+    out = {OBJECT_RESIDUE: await object_residue(org, scope_value)}
+    if pg.enabled():
+        out[PART_RESIDUE] = await part_residue(org, scope_value)
+    return out
 
 
 async def object_residue(org: str, scope_value: str | Sequence[str]) -> int:
@@ -1801,29 +1817,51 @@ async def object_residue(org: str, scope_value: str | Sequence[str]) -> int:
     held = await steps_held.held_scope(org, "namespace", scope_value)
     left = 0
     for n in namespaces_of(scope_value):
-        left += await _owned_on_first_page(bucket, org, n, kept=held.keeps_object)
+        prefix = object_store.namespace_prefix(org, n)
+        left += await _owned_on_first_page(
+            bucket, prefix, _originals_of(org, n, kept=held.keeps_object)
+        )
     return left
 
 
-async def _owned_on_first_page(
-    bucket: str, org: str, namespace: str, *, kept: Callable[[str, str], bool] | None = None
-) -> int:
+async def part_residue(org: str, scope_value: str | Sequence[str]) -> int:
+    """The compiler-tier upload parts left under the erased namespaces' prefixes, each
+    counted as `object_residue` counts originals; none with no bucket configured, and
+    none under ClickHouse-only."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return 0
+    left = 0
+    for n in namespaces_of(scope_value):
+        prefix = object_store.scip_namespace_prefix(org, n)
+        left += await _owned_on_first_page(bucket, prefix, _parts_of(org, n))
+    return left
+
+
+def _originals_of(
+    org: str, namespace: str, *, kept: Callable[[str, str], bool]
+) -> Callable[[str], bool]:
+    """An original of the namespace that no legal hold keeps (`kept(namespace, sha)`)."""
+
+    def owned(key: str) -> bool:
+        return object_store.in_namespaces(key, org, {namespace}) and not _kept_key(key, kept)
+
+    return owned
+
+
+def _parts_of(org: str, namespace: str) -> Callable[[str], bool]:
+    return lambda key: object_store.in_scip_scope(key, org, {namespace})
+
+
+async def _owned_on_first_page(bucket: str, prefix: str, owned: Callable[[str], bool]) -> int:
     """The scope's own keys on the first listing page under its prefix that holds
-    any: after a prefix change another scope's keys can fill the pages before them. An
-    original a legal hold keeps (`kept(namespace, sha)`) is not counted."""
+    any: after a prefix change another scope's keys can fill the pages before them."""
     after = ""
     while True:
-        page = await object_store.list_page(
-            bucket, object_store.namespace_prefix(org, namespace), start_after=after
-        )
-        owned = sum(
-            1
-            for o in page.objects
-            if object_store.in_namespaces(o.key, org, {namespace})
-            and not (kept is not None and _kept_key(o.key, kept))
-        )
-        if owned or not page.more or not page.objects:
-            return owned
+        page = await object_store.list_page(bucket, prefix, start_after=after)
+        found = sum(1 for o in page.objects if owned(o.key))
+        if found or not page.more or not page.objects:
+            return found
         after = page.objects[-1].key
 
 

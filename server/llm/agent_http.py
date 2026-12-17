@@ -251,7 +251,8 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
             model,
         )
         return AssistantUpstreamError(
-            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL"
+            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
+            configuration=True,
         )
     log.warning(
         "the model server answered 404 at %s: is the base URL's path its "
@@ -259,7 +260,8 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
         _shown(url),
     )
     return AssistantUpstreamError(
-        "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint"
+        "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
+        configuration=True,
     )
 
 

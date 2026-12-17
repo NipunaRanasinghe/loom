@@ -120,6 +120,8 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
 import { isRefusal, listAcross, MAX_PLACES_READ, type PlaceFailure } from "../lib/libraryAcross";
 import { AddDocumentDialog } from "../flows/AddDocumentDialog";
+import { useKnowledgeFormatsRead } from "../flows/FileIngest";
+import { fileKinds } from "../lib/fileIngest";
 import { LibraryCollections, treeOrder, useReadableCollections } from "./LibraryCollections";
 import { useCollectionSharing } from "./CollectionSharing";
 import { MoveDocumentsDialog, type MovePlace } from "../flows/MoveDocumentsDialog";
@@ -571,7 +573,7 @@ export function Documents() {
   const [deletedFor, setDeletedFor] = useState<string | null>(null);
   const placeKey = `${identity.org}/${identity.namespace}`;
   const deletedView = !all && deletedFor === placeKey;
-  // The Possibly stale, Mine to act on and property filters and Hide replaced, which the
+  // The Possibly stale, Assigned to me and property filters and Hide replaced, which the
   // server reads over every page.
   const [living, setLiving] = useState<LivingFilter>(NO_FILTER);
   const livingOn = living.stale || living.mine || propertyFiltered(living);
@@ -1416,8 +1418,9 @@ export function Documents() {
         return;
       }
       setPreviewDoc(d);
-      // A document with a marked section opens on its text, where the callouts are.
-      setShowText(!!d?.stale_sections?.length);
+      // A document with a marked section opens on its text, where the callouts are, and so
+      // does one with no original file, whose text is all it holds.
+      setShowText(!!d?.stale_sections?.length || !r.has_blob);
       setPreviewFile(blob);
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
@@ -1954,8 +1957,8 @@ export function Documents() {
   const pastPanel = !!then || !!pastDoc;
   // The open marks of the document as it is now, each above its section in the text.
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
-  // A marked document with no stored file shows its text where the file would be.
-  const textInPlace = previewMarks.length > 0 && !!previewEntry && !previewEntry.has_blob;
+  // A document with no stored file shows its text where the file would be, once it is read.
+  const textInPlace = !previewLoading && !!previewEntry && !previewEntry.has_blob;
   // A linked mark's callout, once the document's text shows it.
   useEffect(() => {
     const id = linkedMark.current;
@@ -2419,7 +2422,10 @@ export function Documents() {
       />
     </Suspense>
   );
-  const emptyDropAllowed = !!shown && !across && writeReason === null;
+  // The kinds of file the empty Library offers to take, read only while it offers them.
+  const emptyFormats = useKnowledgeFormatsRead(identity, emptyLibrary && !repository && !knownReadOnly && !noneToRead);
+  const kinds = fileKinds(emptyFormats.formats);
+  const emptyDropAllowed = !!shown && !across && writeReason === null && kinds !== "";
   const emptyAdd = (
     <Unavailable reason={writeReason}>
       <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
@@ -2745,7 +2751,7 @@ export function Documents() {
                     label: "Move to…",
                     icon: "arrow-right",
                     reason: selectedPlaces.length > 1 ? "Move to… takes documents from one place at a time." : null,
-                    onClick: () => moveSelection(),
+                    onClick: moveSelection,
                   },
                   {
                     label: docsText("ui.review.protect_selected"),
@@ -3038,11 +3044,13 @@ export function Documents() {
                 ? "Nothing has been added to the places you read yet. Open a collection you write to add documents there."
                 : knownReadOnly
                   ? "Nothing has been added yet. Its members who write can add documents."
-                  : all
-                    ? `Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
-                    : folderTree
-                      ? "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time."
-                      : "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file: the server extracts it, your agents search it, and you can download the original back any time."
+                  : kinds === ""
+                    ? "This deployment reads no document files yet: add a document by pasting its text, and your agents search it. An operator of this deployment can turn file reading on."
+                    : all
+                      ? `Upload a ${kinds ?? "document"} file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
+                      : folderTree
+                        ? `Upload a ${kinds ?? "document"} file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time.`
+                        : `Upload a ${kinds ?? "document"} file: the server extracts it, your agents search it, and you can download the original back any time.`
           }
           // One Add, unavailable with why to a role that cannot add or is still loading, so it
           // keeps its focus as the role resolves.
@@ -3373,32 +3381,6 @@ export function Documents() {
               </div>
             </div>
           )}
-          {!previewLoading && !previewFile && previewEntry && !previewEntry.has_blob && (
-            <div className="absolute inset-0 grid place-items-center px-8 text-center">
-              <div className="max-w-md">
-                <Icon name="document" size="xl" aria-hidden="true" className="mx-auto mb-3" />
-                <div className="text-sm font-medium text-text">No original file preserved</div>
-                <div className="text-xs text-text-muted mt-2">
-                  This document was added as text (or uploaded before file preservation was enabled).
-                  <strong>Download text (.md)</strong> above saves its text as Markdown; re-upload it to attach an
-                  original file.
-                </div>
-                {!repository && (
-                  <Unavailable reason={previewReason}>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      iconLeft="refresh"
-                      className="mt-4"
-                      onClick={() => replaceFromPreview(previewEntry)}
-                    >
-                      Re-upload
-                    </Button>
-                  </Unavailable>
-                )}
-              </div>
-            </div>
-          )}
           {!previewLoading && previewEntry?.has_blob && !previewFile && (
             <div className="absolute inset-0 grid place-items-center px-8 text-center">
               <div className="max-w-md">
@@ -3471,6 +3453,11 @@ export function Documents() {
           {showText && previewDoc && !previewDoc.found && (
             <div className="text-xs text-text-muted px-1 pb-4">
               Document not found — it may have been deleted in another tab.
+            </div>
+          )}
+          {showText && !previewLoading && previewEntry && !previewDoc && !pastPanel && (
+            <div className="text-xs text-text-muted px-1 pb-4">
+              The text could not be read; open the document again.
             </div>
           )}
           {previewEntry && previewDoc?.found && !pastPanel && (

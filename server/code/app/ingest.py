@@ -29,7 +29,7 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, pg_scip_jobs
+from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
 from server.core.datetimes import to_naive_utc
@@ -425,33 +425,48 @@ async def _ingest_job(
 ) -> CodeScipIngestOutput:
     """Under the Postgres authority the batch is a `code_scip` job (`pg_scip_jobs`): the job
     takes the part under an upload lease, the part is stored before that lease ends, and
-    the job then records it. An erasure's fence reports the lease, so it waits for a part
-    in flight before it purges; one recorded after the fence asked the ledger again
-    under the lease, so no part of a namespace being erased lands after its purge. A
-    refused upload leaves the job as it is: a concurrent upload's lease is on its row. The
-    batch's bytes are checked against the cap when the part is recorded, under the row
-    lock, where a smaller part count has dropped the parts past it."""
+    the job then records it. A job created while `document_object_store` is `s3` keeps
+    its parts under a bucket prefix of its own, drawn here, and any other in ClickHouse.
+    An erasure's fence reports the lease, so it waits for a part in flight before it
+    purges; one recorded after the fence asked the ledger again under the lease, so no
+    part of a namespace being erased lands after its purge. A bucket put that lands past
+    the lease's end and the insert bound deletes its object and is refused, as ClickHouse
+    refuses a late insert. A refused upload leaves the job as it is: a concurrent upload's
+    lease is on its row. The batch's bytes are checked against the cap when the part is
+    recorded, under the row lock, where a smaller part count has dropped the parts past
+    it."""
     batch = _batch_of(input)
     what = "the batch's parts"
     await erasing.refuse_erased(org, ns, what)
     cap = settings.code_scip_max_batch_bytes
     if size > cap:
         raise _over_cap(cap)  # before the job exists: no batch could take this part
+    parts_at = None
+    if settings.document_object_store == "s3":  # refused here when its keys would not fit
+        parts_at = scip_objects.new_placement(org, ns)
     started = time.monotonic()
-    if not await pg_scip_jobs.begin_part(org, ns, batch):
+    job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    if job is None:
         raise _batch_gone(input.batch_id)
     ends_at = pg_lease.lease_deadline(pg_scip_jobs.UPLOAD_LEASE_S, started)
+    put_id: uuid.UUID | None = None
     with rmt_carry.under_lease(ends_at):
         await erasing.refuse_erased(org, ns, what)
         if time.monotonic() >= ends_at:
-            raise OverloadedError(
-                "the part's upload lease ended before it was stored; send it again",
-                retry_after_s=1,
+            raise _lease_ended()
+        if job["parts_in"] == "bucket":
+            put_id = await scip_objects.put(
+                job["parts_at"], input.seq, input.payload, payload_hash, ends_at=ends_at
             )
-        await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
+            if put_id is None:
+                raise _lease_ended()
+        else:
+            await repo.insert_scip_part(
+                org, ns, input.batch_id, input.seq, input.payload, payload_hash
+            )
     try:
         recorded = await pg_scip_jobs.record_part(
-            org, ns, batch, input.seq, payload_hash, size, cap=cap
+            org, ns, batch, input.seq, payload_hash, size, put_id=put_id, cap=cap
         )
     except pg_scip_jobs.OverCap:
         raise _over_cap(cap) from None
@@ -463,6 +478,14 @@ async def _ingest_job(
         parts_received=received,
         total_parts=total,
         complete=received >= total,
+    )
+
+
+def _lease_ended() -> OverloadedError:
+    """The part was not sent before its upload lease ended, or landed too late after it
+    and was deleted again."""
+    return OverloadedError(
+        "the part was not stored within its upload lease; send it again", retry_after_s=1
     )
 
 

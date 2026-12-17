@@ -46,9 +46,9 @@ export interface ListToolbarProps {
  * scrolls. It is one fixed 48 px row (a 32 px Click UI field and 8 px around it): while
  * rows are selected, the selection and its actions take the search's place in the same
  * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space (960 px
- * for more than four actions or long labels), the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
- * separator. `main` keeps a matching scroll padding (styles.css), so a row reached with
- * Tab is never hidden under it.
+ * for more than four actions or long labels), the actions fold into one "Actions" menu. Its
+ * bottom edge shows only once it is stuck, Click UI's 1 px separator. `main` keeps a matching
+ * scroll padding (styles.css), so a row reached with Tab is never hidden under it.
  */
 export function ListToolbar({ label, search = true, children, count, selection }: ListToolbarProps) {
   const sentinel = useRef<HTMLDivElement>(null);

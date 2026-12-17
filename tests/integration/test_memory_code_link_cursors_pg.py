@@ -393,7 +393,7 @@ async def test_a_rewrite_after_a_namespace_erasure_is_linked(world: World) -> No
     # the erasure: Postgres drops the namespace's rows and raises its generation, and the
     # link tables' step deletes its links and the worker's keys of the namespace
     async with world.pool.acquire() as conn, conn.transaction():
-        for table in ("memory_current", "memory_journal", "memory_revisions"):
+        for table in ("memory_current", "memory_journal"):
             await conn.execute(
                 f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2",
                 world.org,

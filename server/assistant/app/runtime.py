@@ -134,7 +134,7 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
                 raise ValidationError(f"a message is at most {MAX_MESSAGE_CHARS} characters")
             kept.append({"role": str(m["role"]), "content": content})
     if not kept or kept[-1]["role"] != "user":
-        raise ValidationError("the last message must be the caller's question")
+        raise ValidationError("send the question as the last message, with role user and some text")
     return kept
 
 
@@ -511,9 +511,16 @@ async def _stream(
         raise AssistantUpstreamError("the answer exceeded its total deadline") from e
     except httpx.HTTPStatusError as e:
         # The provider refused or failed the request: its status is what an operator acts on
-        # (the HTTP route logs the field refused, `agent_http._log_refusal`).
+        # (the HTTP route logs the field refused, `agent_http._log_refusal`). A 4xx but a
+        # timeout or a rate limit refuses the request itself (a parameter, a key, a model),
+        # which the same request meets again until the configuration changes.
         status = e.response.status_code
-        raise AssistantUpstreamError(f"the model provider answered HTTP {status}") from e
+        refused = status < 500 and status not in (408, 429)
+        raise AssistantUpstreamError(
+            f"the model provider answered HTTP {status}", configuration=refused
+        ) from e
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        raise AssistantUpstreamError("the model provider could not be reached") from e
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
         raise AssistantUpstreamError(
             "the native assistant received an invalid provider response"
@@ -538,17 +545,19 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support and accumulated tool steps. Release the slot after these checks."""
+    support and accumulated tool steps. Release the slot after these checks. A citation
+    whose source this answer did not read is marked with the reason, and leaves the answer
+    unsupported unless another citation verified; a name the build neither serves nor
+    documents is listed and makes it unsupported. Neither withholds its text."""
     try:
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
         answer.citations = evidence.verify(text, receipts)
         answer.unknown_names = await citations.unknown_names(text)
-        if any(not c.verified for c in answer.citations) or answer.unknown_names:
-            raise AssistantUpstreamError("the answer contains an unverified citation or name")
-        answer.support = evidence.support(text, receipts, answer.citations)
+        answer.support = evidence.support(
+            text, receipts, answer.citations, unknown_names=answer.unknown_names
+        )
         steps = {"steps": _steps(answer)}
-
     finally:
         ticket.release()
     return _event(

@@ -248,7 +248,9 @@ async def test_a_blocked_payload_does_not_create_namespace_or_grants(monkeypatch
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
     monkeypatch.setattr(namespaces._registry, "insert_admin_grant", grant)
-    monkeypatch.setattr(namespaces.registration, "refused_as_in_use", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)
+    )
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",

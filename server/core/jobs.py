@@ -465,8 +465,9 @@ FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs
   AND j.created_at >= coalesce($4::timestamptz, '-infinity') AND {QUIET}
 ORDER BY j.created_at, j.id LIMIT $5
 """
-# The candidates still of the kind, past the retention and quiet: an upload or a run that
-# began since the read keeps its job for a later pass. Fenced as the sweeps are.
+# The candidates still of the kind, past the retention and quiet, with their payloads: an
+# upload or a run that began since the read keeps its job for a later pass. Fenced as the
+# sweeps are.
 _DELETE_QUIET = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
@@ -474,8 +475,9 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
       AND j.created_at < now() - make_interval(secs => $3) AND {QUIET}
       AND {election_fence.fence(6, 7)}
     FOR UPDATE SKIP LOCKED)
-    RETURNING org, id, created_at, coalesce((payload->>'received')::bigint, 0) AS received)
-SELECT org, id, created_at, received FROM gone
+    RETURNING org, id, created_at, coalesce((payload->>'received')::bigint, 0) AS received,
+        payload)
+SELECT org, id, created_at, received, payload FROM gone
 """
 _ENQUEUED_AGE = (
     "SELECT extract(epoch FROM now() - j.created_at - make_interval(secs => $2)) "
@@ -1428,6 +1430,17 @@ class Candidate(NamedTuple):
     received: int
 
 
+class Swept(NamedTuple):
+    """A job a keyset sweep deleted, with the hash rows it held and its payload, for what
+    the kind keeps outside the database."""
+
+    org: str
+    id: UUID
+    created_at: datetime
+    received: int
+    payload: dict[str, Any]
+
+
 async def enqueued_candidates(
     kind: str, keep_s: float, *, after: datetime | None, limit: int
 ) -> list[Candidate]:
@@ -1439,14 +1452,17 @@ async def enqueued_candidates(
     return [Candidate(r["org"], r["id"], r["created_at"], int(r["received"])) for r in rows]
 
 
-async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Candidate]:
+async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Swept]:
     """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, in
     one statement; returns those it deleted."""
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])
     rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
-    return [Candidate(r["org"], r["id"], r["created_at"], int(r["received"])) for r in rows]
+    return [
+        Swept(r["org"], r["id"], r["created_at"], int(r["received"]), dict(r["payload"]))
+        for r in rows
+    ]
 
 
 async def enqueued_due_age(kind: str, keep_s: float, after: datetime | None) -> float:

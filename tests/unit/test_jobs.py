@@ -172,7 +172,8 @@ def test_the_jobs_step_runs_under_postgres_only_before_the_clickhouse_steps(
 
 
 def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
-    """Each transaction, fence, wait, erase and step mark of a `pg_cell_jobs.delete` run."""
+    """Each parts check, transaction, fence, wait, erase and step mark of a
+    `pg_cell_jobs.delete` run."""
     done: list[Any] = []
 
     class _Conn:
@@ -204,6 +205,9 @@ def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
         done.append(("finished", scope))
         return 2
 
+    async def _refuse(org: str, namespaces: list[str]) -> None:
+        done.append(("refuse", namespaces))
+
     monkeypatch.setattr(pg, "dedicated", _dedicated)
     monkeypatch.setattr(jobs, "erase_finished", _finished)
     monkeypatch.setattr(pg, "wait_out", _wait)
@@ -211,6 +215,7 @@ def _record(monkeypatch: pytest.MonkeyPatch, fenced: jobs.Fenced) -> list[Any]:
     monkeypatch.setattr(jobs, "fence_namespaces", _fence)
     monkeypatch.setattr(jobs, "erase_fenced", _erase)
     monkeypatch.setattr(steps_pg, "_mark_step", _mark)
+    monkeypatch.setattr(steps_pg, "_refuse_parts_elsewhere", _refuse)
     return done
 
 
@@ -237,9 +242,12 @@ def test_the_step_fences_waits_out_the_runs_then_erases_and_marks_itself(
     ]
     done.clear()
     assert asyncio.run(steps_pg.delete_pg_cell_jobs_by_namespace("o", ["b", "a", "b"])) == 5
-    assert done[0] == ("finished", {"namespaces": ["a", "b"], "user_id": None})
-    assert done[2] == ("fence", ["a", "b"])
-    assert done[6] == ("erase", {"namespaces": ["a", "b"], "user_id": None})
+    assert done[:2] == [
+        ("refuse", ["a", "b"]),  # before the jobs that record where parts are go
+        ("finished", {"namespaces": ["a", "b"], "user_id": None}),
+    ]
+    assert done[3] == ("fence", ["a", "b"])
+    assert done[7] == ("erase", {"namespaces": ["a", "b"], "user_id": None})
 
 
 def _job(deadline: float) -> jobs.Job:

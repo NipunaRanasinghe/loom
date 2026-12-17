@@ -949,7 +949,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   first boot under the Postgres authority keeps the batches still pending and those that
   failed; `code.scip_status` answers 404 for a batch applied before it. A kept batch past
   the cap fails at its apply, naming it: raise the setting the same way, then run
-  `loom code scip-retry` on it.
+  `loom code scip-retry` on it. A retry needs the batch's parts, kept 7 days: in
+  `code_scip_parts`, or under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3` in
+  the bucket, whose lifecycle rule
+  ([backups](backup-and-recovery.md#compiler-tier-upload-parts)) expires them; a batch whose
+  part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).

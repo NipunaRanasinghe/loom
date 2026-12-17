@@ -34,7 +34,7 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   getKnowledge: vi.fn(),
   fetchKnowledgePreview: vi.fn(),
-  knowledgeFormats: vi.fn(),
+  knowledgeFormats: vi.fn(async (): Promise<unknown> => null),
   uploadKnowledgeFile: vi.fn(),
   ingestKnowledge: vi.fn(),
   knowledgeIngestStatus: vi.fn(),
@@ -280,30 +280,17 @@ describe("LibraryCollections", () => {
   });
 });
 
-describe("the path's place above the top", () => {
-  it("is the header's namespace, else My files, else none", () => {
-    const onPick = vi.fn();
-    const at = (namespace: string | null, rows: CollectionEntry[], current: CollectionEntry) =>
-      render(<Picker org="acme" namespace={namespace} collections={read(rows)} current={current} onPick={onPick} />);
-    at("team", ROWS, ROWS[1]);
-    const namespaceLink = within(screen.getByRole("navigation", { name: "Collection path" })).getByRole("link", {
-      name: "Namespace team",
-    });
-    // Its address names no collection, so a new tab opens the namespace, not the one left.
-    expect(namespaceLink.getAttribute("href")).not.toMatch(/collection=/);
-    fireEvent.click(namespaceLink, { ctrlKey: true });
-    expect(onPick).not.toHaveBeenCalled();
-    fireEvent.click(namespaceLink);
-    expect(onPick).toHaveBeenLastCalledWith(null);
+describe("a top-level collection's path", () => {
+  // A collection is a place of its own, granted apart: the namespace picked at the top, or
+  // the person's own files, never reads as the place it sits in.
+  it("names neither the header's namespace nor My files above it", () => {
+    const at = (namespace: string | null, current: CollectionEntry) =>
+      render(<Picker org="acme" namespace={namespace} collections={read(ROWS)} current={current} onPick={vi.fn()} />);
+    at("team", ROWS[1]);
+    expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Namespace team" })).toBeNull();
     cleanup();
-    // No namespace in the header: the user's own files are the place above.
-    at(null, ROWS, ROWS[0]);
-    fireEvent.click(
-      within(screen.getByRole("navigation", { name: "Collection path" })).getByRole("link", { name: "My files" }),
-    );
-    expect(onPick).toHaveBeenLastCalledWith("col-me-1a2b");
-    cleanup();
-    at(null, [ROWS[1]], ROWS[1]);
+    at(null, ROWS[1]);
     expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
   });
 });
@@ -878,7 +865,7 @@ describe("the Library on a collection", () => {
     history.replaceState(null, "", "/library?collection=col-q3");
     render(<Documents />);
     expect(await screen.findByText("This collection is empty")).toBeInTheDocument();
-    expect(screen.getByText(/text file, or a folder of them: the server extracts each/)).toBeInTheDocument();
+    expect(screen.getByText(/file, or a folder of them: the server extracts each/)).toBeInTheDocument();
   });
 
   it("says folders wait for the list when the Library's collections failed to load", async () => {
@@ -1142,10 +1129,8 @@ describe("the Library on a collection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview A" }));
     await settle();
     expect(screen.getByRole("dialog", { name: "A" })).toBeInTheDocument();
-    for (const name of ["Edit content", "Re-upload"]) {
-      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByRole("button", { name })).toHaveAccessibleDescription(needs);
-    }
+    expect(screen.getByRole("button", { name: "Edit content" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Edit content" })).toHaveAccessibleDescription(needs);
   });
 
   it("closes a preview when Back shows another place, so nothing opened for one is written to the other", async () => {
@@ -1396,7 +1381,7 @@ describe("the Library on a collection", () => {
       const docs = api.listKnowledge.mock.calls.length;
       await act(async () => answer({ namespace: "col-q3", parent: "", created: false, title: "Q3" }));
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();
-      expect(screen.getByRole("navigation", { name: "Collection path" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("Q3");
       await settle();
       expect(location.search).toBe(at);
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();

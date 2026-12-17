@@ -45,8 +45,15 @@ as basic auth) and asks for `max_tokens`, so an endpoint that needs a bearer key
 forwards to a model that refuses `max_tokens`, has no assistant route. A refused request
 logs the field the provider named (its `error.param`), except a status the identity
 gateway's refusal table claims, which the gateway handles first. For any other non-2xx
-status but a `local` server's 404, the person asking reads "the model provider answered
-HTTP <status>".
+status but a `local` server's 404, the person asking reads
+`the model provider answered HTTP <status>`. A 4xx other than 408 and 429 refuses the
+request itself (a field, a key, a model), which the same request meets again, so that
+error is not retryable (`category: configuration`); a 408, a 429 or a 5xx is retryable
+after 5 s. A hosted provider that cannot be reached reads
+`the model provider could not be reached`, also retryable. A `local` server that does not
+answer reads `no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the
+setting at one`, also retryable; its 404 names the model it does not serve or the base URL's
+path, and is not retryable (`category: configuration`).
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct
@@ -70,7 +77,12 @@ checked against both. The `assistant` readiness check reports it as
 `retryable: false`): `revocation_list_unready` clears once the process next reads
 `loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
 `loom.signing_keys` (from Postgres under the Postgres authority). The required checks stay
-ready. A price reference records an estimate from the configured rate, not a provider
+ready. A second check, `assistant_provider`, registered beside it and never required, reports
+`provider_failing` while this process's last assistant model call failed (a provider's
+error, or an answer cut at `LOOM_ASSISTANT_MAX_OUTPUT_CHARS`); `/v1/health` lists that call's
+error as `provider_failing:<provider>:assistant`. The check reads the record of calls already
+made and makes no model call; the reason refuses no answer, and the next call that succeeds
+clears it. A price reference records an estimate from the configured rate, not a provider
 invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness
 check reports `budget_required`. Model calls never send temperature by default and do not
 retry a paid 400 to learn which fields an endpoint supports. A provider must support the

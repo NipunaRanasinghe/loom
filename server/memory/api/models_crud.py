@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.naming import present
+from server.core.naming import SENTINEL, present
 from server.core.past_time import Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
@@ -69,6 +69,8 @@ from server.operations.read_projection import project as _project_fields
 
 
 class MemoryGetInput(_Identity):
+    # The agent whose row is tried first; none named ('-') tries the row written under no agent.
+    agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
     # agent. A `chunk:<session_id>:<index>` key returns that chunk and its neighbours.
     memory_key: str
@@ -103,7 +105,7 @@ class MemoryGetInput(_Identity):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from` when set);
+    # carries only those plus `found` / `unchanged` (and `resolved_from` and `next` when set);
     # an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
@@ -157,7 +159,7 @@ class CodeLink(BaseModel):
 
 class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
-    # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
+    # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
@@ -177,6 +179,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
         if not self.events:
             data.pop("events", None)
+        if not self.next:
+            data.pop("next", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -202,6 +206,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # False when no live, unexpired row of this user holds the key. With a time field:
     # true when a version answers (`verdict` is `value` or `redacted`).
     found: bool
+    # On a miss of a get that named no user, the user_id the key is live under and how to
+    # read it; left out of the response when empty.
+    next: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -471,6 +478,7 @@ MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
 class MemorySetInput(_Identity):
+    namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
     # Coarse classification axis (drives procedural memory + tag_registry
@@ -559,16 +567,19 @@ class MemorySetInput(_Identity):
     # For "would this be a new fact, a restatement or a contradiction?" before
     # committing to a key.
     dry_run: bool = False
-    # Write the fact as a PROPOSAL (`status='proposed'`): not
-    # served by default, served to a read that passes `include_proposed`, and
-    # live only once a human administrator who is not its proposer accepts it
+    # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
+    # and live only once a human administrator who is not its proposer accepts it
     # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
     # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
     # it once its failed graded runs reach `reject_after_fails` (0 = never),
     # and no policy accepts it. A proposal never retires, supersedes or
     # conflict-flags an established fact; a key that already holds one is
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
-    proposed: bool = False
+    proposed: bool = Field(
+        default=False,
+        description="Store as a proposal, searchable once an admin of the namespace "
+        "accepts it; default false.",
+    )
     # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;
     # the row keeps a reference to each cited document revision and no quoted text.
     citations: list[Citation] = Field(
@@ -644,8 +655,8 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.set with pinned=true on a merge the store has seen before, ""
-    # otherwise.
+    # conflict, memory.set with pinned=true on a merge the store has seen before, who
+    # decides a row stored as a proposal, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -720,10 +731,12 @@ class MemoryDeleteOutput(BaseModel):
     # Nanosecond version of the tombstone row; when nothing was found, a fresh
     # number that no row carries.
     version: int
-    # False when no live row of this key exists in the
-    # namespace under ANY identity — already deleted, or never written. The
-    # delete looked past the caller's own (agent, user, session) first.
+    # False when no live row of this key exists for the caller's user under any agent or
+    # session — already deleted, or never written.
     found: bool = True
+    # When nothing was deleted, why, and the user_id the key is live under when the call
+    # named no user; "" when a row was deleted.
+    next: str = ""
     # Consolidated summaries built from this row (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0

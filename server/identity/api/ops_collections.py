@@ -42,8 +42,8 @@ collection_create = Operation(
     audit_subject=create_audit_subject,
     audit_namespace=create_audit_namespace,
     skip_namespace_authz=True,
-    # A scoped token is gated on its best namespace role, not refused for
-    # naming no namespace; the handler checks the parent through its claim.
+    # The handler checks the parent, and a scoped token's map must name the new
+    # collection at writer.
     deployment_scoped=True,
 )
 

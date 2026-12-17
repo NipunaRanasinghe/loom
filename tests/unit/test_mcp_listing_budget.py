@@ -685,10 +685,11 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
 # compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
 # description adds net on coding: the text that tells a client how to keep a standing fact,
-# and the 118 of the sentence on unconfirmed meeting and chat decisions.
+# the 118 of the sentence on unconfirmed meeting and chat decisions, and the 44 of the
+# `proposed` and `namespace` field descriptions of memory.set.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_384
+CODING_CEILING = 10_428
 COMPACT_CEILING = 4_034
 
 
@@ -729,13 +730,16 @@ def test_listing_budget_chars_over_four():
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
     # atomic one, which has `loom_search` but not `loom_context_pack`. No person stands
     # behind such a decision yet, and the review queue's default window need not hold it.
-    assert _tok({"tools": _listing("core", True)}) <= 8_380
+    # memory.set's `proposed` and `namespace` field descriptions (45 tokens), on every
+    # listing here: a model must tell that a proposal waits for an admin, and where a
+    # write lands.
+    assert _tok({"tools": _listing("core", True)}) <= 8_425
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 4_912
+    assert _tok({"tools": _listing("core", False)}) <= 4_957
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -757,13 +761,26 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_308
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_353
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
     for toolset, code in _TOOLSETS:
         for t in _listing(toolset, code):
             assert len(t["description"]) // 4 <= 516, f"{toolset}: {t['name']} is over budget"
+
+
+def test_the_write_tool_says_what_proposed_and_namespace_do():
+    """A model that reads `{"type": "boolean"}` for `proposed` cannot tell that the row
+    waits for an admin, and one that reads `{"type": "string"}` for `namespace` cannot
+    tell where the row lands or what the server fills."""
+    for toolset, code in _TOOLSETS:
+        tool = {t["name"]: t for t in _listing(toolset, code)}.get("loom_memory_set")
+        if tool is None:
+            continue
+        props = tool["inputSchema"]["properties"]
+        assert "admin" in props["proposed"]["description"], toolset
+        assert "default" in props["namespace"]["description"], toolset
 
 
 def test_the_listing_of_code_tools_alone_stays_within_its_budget():
@@ -1101,7 +1118,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # place of the duplicate check, which this union lists from `tracker`; its
     # `supersedes` field 18 more.
     # The sentence on unconfirmed meeting and chat decisions (118 tokens).
-    assert _tok({"tools": union}) <= 13_164
+    # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
+    assert _tok({"tools": union}) <= 13_208
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

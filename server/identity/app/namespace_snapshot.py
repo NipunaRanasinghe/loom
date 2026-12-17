@@ -25,7 +25,6 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
-from server.identity.app import registration
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
@@ -225,9 +224,7 @@ async def handle_namespace_restore(
     async with account_change(input.org, input.target_namespace):
         target_existing = await namespaces_repo.fetch_row(input.org, input.target_namespace, ch=ch)
         if target_existing is None:
-            _registry.refuse_sso_name(input.target_namespace)
-            if await registration.refused_as_in_use(input.org, input.target_namespace, ch=ch):
-                raise await registration.not_admin_error(input.org, input.target_namespace, caller)
+            await _registry.refuse_taken_name(input.org, input.target_namespace, caller, ch)
         # A restore's audit row implies its namespace row (rewritten, never deleted), so a
         # replay below is answered only past this check.
         if target_existing is not None:

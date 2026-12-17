@@ -133,12 +133,12 @@ describe("ProjectionFailuresPanel", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Tried 1: 1 waiting for a later pass", "info"));
   });
 
-  it("says when there is nothing to retry", async () => {
+  it("with none open, is one line that says so, with nothing to retry", async () => {
     vi.mocked(api.listProjectionFailures).mockResolvedValueOnce({ rows: [] });
     render(<ProjectionFailuresPanel />);
-    expect(await screen.findByText("No projection failures")).toBeInTheDocument();
-    // The toolbar stays above the empty state.
-    expect(screen.getByRole("button", { name: "Retry failures" })).toBeDisabled();
+    expect(await screen.findByText("No write here is waiting on a projection.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry failures" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Projection failures" })).toBeNull();
   });
 
   it("says a failed read failed, and Retry reads again", async () => {

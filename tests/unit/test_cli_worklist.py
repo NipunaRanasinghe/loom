@@ -280,7 +280,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "stale_verification: 0 waiting, settled by writer (memory.verify)",
         f"  {by_name['stale_verification'].reason}",
         _settle("memory.verify"),
-        "proposal: 3 waiting, settled by writer (memory.proposal_decide)",
+        "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         _read("proposals show REF --namespace team", "proposal"),
         "",

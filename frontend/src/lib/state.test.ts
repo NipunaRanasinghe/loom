@@ -31,8 +31,15 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
 
   it("a view that owns no key gets a bare URL", () => {
     expect(navigationHref("memories")).toBe("/memories");
-    expect(navigationHref("admin:health")).toBe("/admin/health");
+    expect(navigationHref("admin:guardrails")).toBe("/admin/guardrails");
     expect(navigationHref("browse")).toBe("/spaces");
+  });
+
+  // Fails when a link to a part of Health loses it as the page boots.
+  it("Health keeps its tab, or the section it names", () => {
+    setLocation("/admin/health?tab=projections&seed=alpha");
+    expect(navigationHref("admin:health")).toBe("/admin/health?tab=projections");
+    expect(navigationHref("memories")).toBe("/memories");
   });
 
   it("carries nothing when the owned key is absent", () => {

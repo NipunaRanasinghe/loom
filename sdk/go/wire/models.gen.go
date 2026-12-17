@@ -12591,6 +12591,7 @@ type MemoryDeleteOutput struct {
 	Tombstoned           bool               `json:"tombstoned"`
 	Version              int64              `json:"version"`
 	Found                *bool              `json:"found,omitempty"`
+	Next                 *string            `json:"next,omitempty"`
 	DependentsTombstoned *int64             `json:"dependents_tombstoned,omitempty"`
 	DependentsDowngraded *int64             `json:"dependents_downgraded,omitempty"`
 }
@@ -13014,7 +13015,7 @@ type MemoryGetByIDOutput struct {
 type MemoryGetInput struct {
 	Org                    string           `json:"org"`
 	Namespace              string           `json:"namespace"`
-	Agent                  string           `json:"agent"`
+	Agent                  *string          `json:"agent,omitempty"`
 	UserID                 *string          `json:"user_id,omitempty"`
 	SessionID              *string          `json:"session_id,omitempty"`
 	RunID                  *string          `json:"run_id,omitempty"`
@@ -13051,6 +13052,7 @@ type MemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`
@@ -15353,6 +15355,7 @@ type Message struct {
 type MineEntry struct {
 	Namespace          string           `json:"namespace"`
 	Role               string           `json:"role"`
+	TokenRole          Optional[string] `json:"token_role,omitempty"`
 	Status             *string          `json:"status,omitempty"`
 	PendingRole        Optional[string] `json:"pending_role,omitempty"`
 	PendingSince       Optional[string] `json:"pending_since,omitempty"`
@@ -15401,6 +15404,7 @@ type ModelMemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`

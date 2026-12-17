@@ -25,7 +25,13 @@ import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
 import { docsText } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
-import { FRONTMATTER_HEAD_BYTES, frontmatterNamesDecisions, isMarkdownFile } from "../lib/frontmatterDecisions";
+import { slugify } from "../lib/docFiles";
+import {
+  FRONTMATTER_HEAD_BYTES,
+  frontmatterFields,
+  frontmatterNamesDecisions,
+  isMarkdownFile,
+} from "../lib/frontmatterDecisions";
 import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -49,6 +55,7 @@ import { foldersNotRead, type PickedEntry } from "../lib/batchIngest";
 import { storedWarnings } from "../lib/storedWarnings";
 import {
   FollowLost,
+  fileKinds,
   fileVerdict,
   type IngestPhase,
   ingestFile,
@@ -217,6 +224,9 @@ export function AddDocumentDialog({
   const [readNote, setReadNote] = useState("");
   const [sourceUri, setSourceUri] = useState("");
   const [title, setTitle] = useState("");
+  // The title and tags the pasted text's frontmatter last filled in: a field that still holds
+  // them follows the text, and one typed in keeps what was typed.
+  const fromFrontmatter = useRef({ title: "", tags: "" });
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [tagsInput, setTagsInput] = useState("");
@@ -266,6 +276,19 @@ export function AddDocumentDialog({
   const [stopping, setStopping] = useState(false);
   const { formats, settled: formatsRead } = useKnowledgeFormatsRead(identity, open);
   const verdict = file ? fileVerdict(file, formats) : null;
+  // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
+  // once per opening, unless it came with a file or replaces a document.
+  const readsNoFiles = fileKinds(formats) === "";
+  const tabPicked = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      tabPicked.current = false;
+      return;
+    }
+    if (tabPicked.current || !formatsRead) return;
+    tabPicked.current = true;
+    if (readsNoFiles && !replaceMode && !initialDrop) setMode((m) => (m === "file" && !file ? "paste" : m));
+  }, [open, formatsRead, readsNoFiles, replaceMode, initialDrop, file]);
   // Leaving the page stops the following and a folder read, as closing does; the job goes on
   // on the server.
   useEffect(
@@ -333,6 +356,7 @@ export function AddDocumentDialog({
     setNote("");
     setSourceUri("");
     setTitle("");
+    fromFrontmatter.current = { title: "", tags: "" };
     setDescription("");
     setContent("");
     setTagsInput("");
@@ -457,6 +481,17 @@ export function AddDocumentDialog({
     if (initialDrop) onDropped(initialDrop);
   }, [initialDrop]);
 
+  // Pasted Markdown's frontmatter fills the title and the tags, as a picked file's name fills
+  // the title. A replace keeps the document's own.
+  const onContent = (text: string) => {
+    setContent(text);
+    if (replaceMode) return;
+    const read = frontmatterFields(text.slice(0, FRONTMATTER_HEAD_BYTES));
+    const filled = { title: read.title, tags: read.tags.join(", ") };
+    if (title === fromFrontmatter.current.title) setTitle(filled.title);
+    if (tagsInput === fromFrontmatter.current.tags) setTagsInput(filled.tags);
+    fromFrontmatter.current = filled;
+  };
   const tags = () => tagsFrom(tagsInput);
   // The date a replace read, while the field still shows its day: it goes back exactly as
   // read, so a replace that leaves the field alone keeps the time of day.
@@ -483,8 +518,11 @@ export function AddDocumentDialog({
     const at = dayBound(sourceDay);
     return !at || dayAt(at) !== sourceDay || at < SOURCE_DATE_FIRST || at >= SOURCE_DATE_END;
   };
+  // Pasted text left without an address is added at one made from its title.
+  const madeUri = mode === "paste" && !replaceMode && !sourceUri.trim() && title.trim() ? slugify(title) : "";
+  const uri = sourceUri.trim() || madeUri;
   const canSubmit =
-    sourceUri.trim() !== "" &&
+    uri !== "" &&
     busy === null &&
     reading === null &&
     (!replaceMode || opened.revision !== null) &&
@@ -651,7 +689,7 @@ export function AddDocumentDialog({
       setError(null);
     }
     if (linkRefused || dayRefused) return;
-    typedUri.current = sourceUri.trim();
+    typedUri.current = uri;
     // A Replace writes over the revision opened; an Add only where no document is live.
     await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
   };
@@ -702,6 +740,13 @@ export function AddDocumentDialog({
     }
   };
   const readable = readableFormats(formats);
+  // Pasted text needs no address of its own: the hint says the one it gets, or what makes one.
+  const uriHint =
+    mode !== "paste" || sourceUri.trim()
+      ? ""
+      : madeUri
+        ? `Left empty, it is added at ${madeUri}, made from the title.`
+        : "Left empty, it is made from the title: give it a title or an address.";
 
   return (
     <Modal
@@ -868,12 +913,17 @@ export function AddDocumentDialog({
                 <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
               </Tabs.Content>
               <Tabs.Content value="paste" className="pt-4">
+                {readsNoFiles && (
+                  <p className="mb-2 text-sm text-text-muted">
+                    This deployment reads no document files yet: paste the document's text.
+                  </p>
+                )}
                 <TextAreaField
                   id="add-doc-content"
                   disabled={busy !== null}
                   label="Content"
                   value={content}
-                  onChange={setContent}
+                  onChange={onContent}
                   placeholder="Paste the document text here. Loom chunks + embeds on upload."
                   rows={10}
                 />
@@ -883,19 +933,31 @@ export function AddDocumentDialog({
             {/* Locked in Replace mode, so the new content is the document's next revision
               rather than a second document under another URI. */}
             {!replaceMode && (
-              <TextField
-                id="add-doc-source-uri"
-                disabled={busy !== null}
-                label="Source URI (stable identifier the agent cites — a path, URL, or slug)"
-                value={sourceUri}
-                onChange={setSourceUri}
-                placeholder="docs/getting-started/quickstart.md"
-              />
+              <div>
+                <TextField
+                  id="add-doc-source-uri"
+                  disabled={busy !== null}
+                  label="Source URI (stable identifier the agent cites — a path, URL, or slug)"
+                  value={sourceUri}
+                  onChange={setSourceUri}
+                  placeholder="docs/getting-started/quickstart.md"
+                  aria-describedby={uriHint ? "add-doc-source-uri-hint" : undefined}
+                />
+                {uriHint && (
+                  <p id="add-doc-source-uri-hint" className="mt-1 text-xs text-text-muted">
+                    {uriHint}
+                  </p>
+                )}
+              </div>
             )}
             <TextField
               id="add-doc-title"
               disabled={busy !== null}
-              label="Title (optional — overrides filename in the Library list)"
+              label={
+                mode === "paste"
+                  ? "Title (shown in the Library list)"
+                  : "Title (optional — overrides filename in the Library list)"
+              }
               value={title}
               onChange={setTitle}
               placeholder="Onboarding guide"

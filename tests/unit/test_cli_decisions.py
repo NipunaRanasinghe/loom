@@ -1,6 +1,7 @@
 """`loom decisions extract-pr` (server/cli/decisions.py): what it checks before it calls the
 extractor over one merged PR's description; and the repository `loom decisions extract
---repo` names, read without the user info of a URL."""
+--repo` names, read without the user info of a URL, and refused before the command
+connects when the wire type of a repository reference refuses it."""
 
 from __future__ import annotations
 
@@ -212,6 +213,40 @@ def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
         "in made-up-org\n"
     )
     assert asked == ["https://git.example/acme/api.git"] and "made-up@" not in printed.out
+
+
+@pytest.mark.parametrize(
+    ("typed", "refusal"),
+    [
+        (
+            "ci:made-up@git.example/acme/api",
+            "a repository reference that may hold user info is written as a URL that starts "
+            "with its scheme, such as ssh://login@host/path",
+        ),
+        (
+            "https://ci:" + "made-up" * 150 + "@git.example/acme/api",
+            "a repository reference is at most 1024 characters",
+        ),
+    ],
+    ids=["not-a-url-with-user-info", "over-the-cap"],
+)
+def test_extract_refuses_a_repo_that_may_hold_user_info(
+    capsys: pytest.CaptureFixture[str], typed: str, refusal: str
+) -> None:
+    """Fails when `loom decisions extract --repo` takes a value the wire type of a
+    repository reference refuses (one that is not read as a URL and may hold user info,
+    or one over the cap), or when what it prints holds a part of the value. The option's
+    type refuses when the arguments are parsed, before any command function runs."""
+    parser = argparse.ArgumentParser(prog="loom")
+    cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
+    scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
+    with pytest.raises(SystemExit) as stopped:
+        parser.parse_args(["decisions", "extract", *scope, "--repo", typed])
+    assert stopped.value.code == 2
+    printed = capsys.readouterr()
+    assert printed.err.endswith(f"error: argument --repo: {refusal}\n")
+    assert "made-up@" not in printed.err and "git.example" not in printed.err
+    assert printed.out == ""
 
 
 def test_extract_pr_parses_dry_run_by_default() -> None:

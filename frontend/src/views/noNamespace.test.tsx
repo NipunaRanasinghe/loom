@@ -203,13 +203,15 @@ describe("with no namespace picked", () => {
     expect(posts.some((p) => p.op === "org.model_calls")).toBe(true);
   });
 
-  it("Health reads no namespace's consolidations or health, and its Namespace and Repairs tabs say why", async () => {
+  it("Health reads no namespace's consolidations or health, and its namespace and repairs sections say why", async () => {
     const user = userEvent.setup();
     render(<Health />);
-    await user.click(await screen.findByRole("tab", { name: /Namespace/ }));
-    expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
-    // Repairs says it above its controls and on each unavailable one.
-    await user.click(screen.getByRole("tab", { name: /Repairs/ }));
+    // An admin claim opens on Is it good, where the namespace's section is.
+    const section = await screen.findByRole("region", { name: "This namespace's memory" });
+    expect(within(section).getByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    // The repairs say it above their controls and on each unavailable one.
+    await user.click(screen.getByRole("tab", { name: "Is it working" }));
+    await user.click(screen.getByRole("button", { name: "Repairs" }));
     expect((await screen.findAllByText(NO_NAMESPACE_PICKED)).length).toBeGreaterThan(0);
     await settle();
     expect(blank()).toEqual([]);
@@ -234,7 +236,7 @@ describe("with no namespace picked", () => {
     };
     const user = userEvent.setup();
     render(<Health />);
-    await user.click(await screen.findByRole("tab", { name: /Operation mix/ }));
+    await user.click(await screen.findByRole("tab", { name: "Is it good" }));
     expect(await screen.findByText("org · acme")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "This namespace" })).toBeNull();
     await settle();
@@ -258,8 +260,8 @@ describe("with no namespace picked", () => {
     };
     answers = { "ops.projection_failures.list": { rows: [failure] } };
     const user = userEvent.setup();
+    // An org admin opens on Is it working, where the projection failures are.
     render(<Health />);
-    await user.click(await screen.findByRole("tab", { name: /Projection failures/ }));
     // The org is the scope: badged, each row's namespace named, and Retry says how far it reaches.
     const table = await screen.findByRole("table", { name: "Projection failures" });
     expect(screen.getByText("organization")).toBeInTheDocument();
@@ -305,10 +307,9 @@ describe("with no namespace picked", () => {
       whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
     });
     answers = { "ops.projection_failures.list": { rows: [] } };
-    const user = userEvent.setup();
     render(<Health />);
-    await user.click(await screen.findByRole("tab", { name: /Projection failures/ }));
     expect(await screen.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
+    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
   });
 
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {

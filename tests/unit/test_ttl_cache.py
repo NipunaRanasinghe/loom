@@ -129,6 +129,32 @@ def test_pop_where_drops_by_key_or_by_value(clock: list[float]) -> None:
     assert ("o1", "a") in c and ("o1", "b") not in c and ("o2", "a") not in c
 
 
+def test_keys_where_lists_live_keys_least_recently_used_first(clock: list[float]) -> None:
+    """The keys the test keeps, in the order the bound would drop them: a read and a put
+    again move a key to the recent end, and an expired key is not listed. The listing
+    reads nothing as used: it drops and moves no key, so the listing after it answers the
+    order the keys had, and a key it listed is as stale afterwards as it was."""
+    c: TtlCache[tuple[str, str], int] = TtlCache(10.0, name="test", fresh_s=3.0)
+    for key in (("o1", "a"), ("o2", "a"), ("o1", "b"), ("o1", "c")):
+        c.put(key, 1)
+    c.put(("o1", "old"), 1, ttl_s=1.0)
+    clock[0] += 2
+    assert c.get(("o1", "a")) == 1
+    c.put(("o1", "b"), 2)
+
+    def of_o1(key: tuple[str, str]) -> bool:
+        return key[0] == "o1"
+
+    # Listed first: had the listing moved these two, `o1`'s keys would end with `a` below.
+    assert c.keys_where(lambda key: key[1] == "a") == [("o2", "a"), ("o1", "a")]
+    assert c.keys_where(of_o1) == [("o1", "c"), ("o1", "a"), ("o1", "b")]
+    assert c.keys_where(of_o1) == [("o1", "c"), ("o1", "a"), ("o1", "b")]
+    assert c.keys_where(lambda _key: False) == [] and len(c) == 5
+    clock[0] += 2
+    c.evict(("o2", "a"))  # last used 4 s ago, at its put: the listings did not use it
+    assert c.evicted == 0
+
+
 def test_evicted_counts_each_live_entry_the_bound_drops(clock: list[float]) -> None:
     c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=2)
     for key in "abcd":
@@ -141,6 +167,23 @@ def test_evicted_counts_each_live_entry_the_bound_drops(clock: list[float]) -> N
     assert "x" not in c  # an expiry
     c.clear()
     assert c.evicted == 2
+
+
+def test_evict_drops_a_key_and_counts_it_as_the_bound_does(clock: list[float]) -> None:
+    """A drop for a bound the cache's owner keeps under the cap counts when the cap's
+    would: for a live entry used within its freshness, not for an absent, stale or
+    expired one."""
+    c: TtlCache[str, str] = TtlCache(math.inf, name="test", fresh_s=1.0, weigh=len)
+    c.put("live", "v")
+    c.put("stale", "v")
+    c.put("short", "v", ttl_s=1.5, fresh_s=60.0)
+    c.evict("live")
+    c.evict("absent")
+    assert (c.evicted, len(c), c.weight) == (1, 2, 2) and "live" not in c
+    clock[0] += 2
+    c.evict("stale")  # unused for 2 s
+    c.evict("short")  # expired
+    assert (c.evicted, len(c), c.weight) == (1, 0, 0)
 
 
 def test_expired_entries_leave_at_a_put_and_are_not_counted(clock: list[float]) -> None:

@@ -26,7 +26,7 @@ from dataclasses import replace
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.code.domain.index.remote import repo_tag, without_user_info
+from server.code.domain.index.remote import repo_tag, stored_reference
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_instructions import (
@@ -275,9 +275,10 @@ class _Writes:
             version = row.committed_at * 1000
         else:
             version = max(self._now_ms, stored.version + 1 if stored else 0)
-        # A stored name is written as the rule reads it, as a sent one is.
+        # A stored name is written as the wire type reads it, as a sent one is: one the
+        # type refuses is written as ''.
         self._rows[row.key] = replace(
-            row, version=version, repo_name=without_user_info(row.repo_name)
+            row, version=version, repo_name=stored_reference(row.repo_name)
         )
         self._counts[row.key] = count
 
@@ -618,7 +619,7 @@ def _instruction_ref(r: MemoryRef, sha8: str) -> InstructionRef:
     """One ref as a read shows it; `sha8` is the memory's current hash prefix ('' unknown)."""
     return InstructionRef(
         repo=f"repo:{r.repo_id}",
-        repo_name=without_user_info(r.repo_name),
+        repo_name=stored_reference(r.repo_name),
         path=r.path,
         commit=r.commit,
         state=r.state,  # type: ignore[arg-type]  # present | kept | declined

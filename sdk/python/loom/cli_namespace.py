@@ -137,7 +137,9 @@ being edited. A grant alone does not take a namespace up.
 A join request that is not approved yet gives no access: its role cell reads
 `<role> requested, waiting`. A request for a higher role on a namespace you already
 reach reads `<role> (<higher role> requested, waiting)`. Where the server names the
-admins who can approve, a line under the table lists them.
+admins who can approve, a line under the table lists them. A namespace your token names
+with no grant behind it reads `<role> (token)`, the role the token holds there, or
+`token` when the server names no role.
 
 The last column is `yes`, `no`, or `-` where the server states nothing: nothing reads
 the row's take-up (a repository, a tracker, or a collection or personal namespace whose
@@ -442,8 +444,12 @@ def _in_sessions(row: Mapping[str, Any]) -> str:
 
 def _role(row: Mapping[str, Any]) -> str:
     """The role cell. A `pending` row is a join request with no access yet, whose role
-    is the one asked for; an active row may wait for a higher one."""
+    is the one asked for; an active row may wait for a higher one. A `jwt` row is a
+    namespace the token names with no grant behind it: the role the token holds there."""
     role = _line(row.get("role") or "-")
+    if role == "jwt":
+        held = row.get("token_role")
+        return f"{_line(held)} (token)" if held else "token"
     if row.get("status") == "pending":
         return f"{role} requested, waiting"
     if asked := row.get("pending_role"):

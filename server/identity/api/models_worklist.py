@@ -50,7 +50,7 @@ class WorklistKind(BaseModel):
     truncated: bool
     # Why a row of this kind waits.
     reason: str
-    # The operation that settles a row of this kind, and the role it takes.
+    # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
     settle_role: str
     # The lowest role that may list the kind: `viewer`, `writer` or `admin`.

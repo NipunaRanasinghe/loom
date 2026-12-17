@@ -13,6 +13,7 @@ No imports back into ``server.transport.mcp``; constants come from ``mcp_config`
 from __future__ import annotations
 
 import math
+import operator
 import uuid
 from contextvars import ContextVar
 from typing import Any
@@ -33,11 +34,19 @@ from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_runs import CallerSession
 
-# A caller's session -> agent, kept while the session is in use. A session the cap drops
-# writes as the agent its id names, or the default agent, until it initializes again.
+# A caller's session -> agent, kept while the session is in use. A session the cap or its
+# caller's share drops writes as the agent its id names, or the default agent, until it
+# initializes again.
 _MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
     math.inf, name="transport.mcp_agents", maxsize=4096
 )
+# A caller keeps the agents of one part in this many of the cache's cap, a sixty-fourth,
+# and at least one: past that share, its handshakes drop its own least recently used
+# sessions.
+# not a setting: the cache's cap is the knob, and the share is read from it at each handshake
+_CALLERS_AT_FULL_SHARE = 64
+# The caller of a key: every field but the session id.
+_caller_of = operator.attrgetter(*(f for f in CallerSession._fields if f != "session_id"))
 
 
 # A client whose MCP `clientInfo.name` differs from the agent id its own hooks
@@ -58,12 +67,22 @@ def _client_name_to_agent(client_name: str | None) -> str:
 
 def _remember_client_for_session(session: CallerSession, client_name: str | None) -> None:
     """Keep the slugified agent for the caller's session an `initialize` handshake
-    names: the caller and its `Mcp-Session-Id` header together."""
+    names: the caller and its `Mcp-Session-Id` header together. A caller at its share of
+    the cache (`_CALLERS_AT_FULL_SHARE`) gives up its own least recently used sessions
+    first; a session already kept is kept again, with the cache not listed and none
+    dropped."""
     if not session.session_id or not client_name:
         return
     agent = _client_name_to_agent(client_name)
     if agent == _DEFAULT_MCP_AGENT:
         return
+    # The membership test reads the session as used, which the put below does anyway.
+    if session not in _MCP_AGENT_BY_SESSION:
+        share = max(1, _MCP_AGENT_BY_SESSION.maxsize // _CALLERS_AT_FULL_SHARE)
+        caller = _caller_of(session)
+        own = _MCP_AGENT_BY_SESSION.keys_where(lambda kept: _caller_of(kept) == caller)
+        for kept in own[: max(0, len(own) - (share - 1))]:
+            _MCP_AGENT_BY_SESSION.evict(kept)  # counted, as a drop for the cap is
     _MCP_AGENT_BY_SESSION.put(session, agent)
 
 

@@ -33,7 +33,7 @@ export interface RetryPolicy {
   backoffMaxMs: number;
   /** 0..1: each sleep is `delay × (1 − jitter/2 + random × jitter)`. */
   backoffJitter: number;
-  /** HTTP statuses retried (a 429 is paced, not retried). */
+  /** HTTP statuses retried (a 429 is paced, not retried; a redirect status is never retried). */
   statuses: ReadonlySet<number>;
   /** Retry when the connection failed (Node names a connect-phase error). */
   retryConnectionErrors: boolean;

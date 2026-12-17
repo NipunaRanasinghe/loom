@@ -139,6 +139,7 @@ namespace_register = Operation(
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 
@@ -206,6 +207,7 @@ namespace_join = Operation(
     audit=True,
     # The handler applies the namespace's join rule and writes the grants row.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 
@@ -220,6 +222,7 @@ namespace_leave = Operation(
     audit=True,
     # Handler enforces that the caller has a grant on the target.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 
@@ -234,6 +237,7 @@ namespace_cancel_request = Operation(
     audit=True,
     # Handler is self-only: it always operates on the calling subject.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 
@@ -264,6 +268,7 @@ namespace_mark_seen = Operation(
     audit=False,
     # Touching own visit row — no namespace authz required.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 
@@ -291,6 +296,7 @@ namespace_restore = Operation(
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks the namespace it names
 )
 
 

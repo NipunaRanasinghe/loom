@@ -245,8 +245,13 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         {"role": "assistant", "content": "b"},
         {"role": "user", "content": "d"},
     ]
-    with pytest.raises(ValidationError):
-        runtime.admitted_messages([{"role": "assistant", "content": "no question"}])
+    # What to send instead, in plain words.
+    for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):
+        with pytest.raises(ValidationError) as refused:
+            runtime.admitted_messages(messages)
+        assert refused.value.message == (
+            "send the question as the last message, with role user and some text"
+        )
 
 
 @pytest.fixture

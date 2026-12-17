@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth import local_orgs, tenancy
-from server.core import election_fence, org_admins, org_registry, pg
+from server.core import election_fence, object_store, org_admins, org_registry, pg
 from server.core.errors import caller_text
 from server.erasure.app import backends
 from server.erasure.store import org_deletions as store
@@ -308,6 +308,8 @@ async def _count(work: _Pass) -> None:
             left[org].update(await org_scope.pg_counts(org))
         if objects := await org_scope.object_residue(org):
             left[org][org_scope.bucket_prefix(org)] = objects
+        if parts := await org_scope.part_residue(org):
+            left[org][object_store.scip_org_prefix(org)] = parts
     for record in batch:
         found = left[record.org]
         if not found:

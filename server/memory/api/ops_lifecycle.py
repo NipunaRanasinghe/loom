@@ -107,6 +107,7 @@ memory_cross_promote = Operation(
     # Operates ACROSS namespaces; the handler enforces ADMIN on both ends. The
     # transport check would fail on whichever namespace the JWT doesn't cover.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_copy_to = Operation(
@@ -122,6 +123,7 @@ memory_copy_to = Operation(
     # (no ADMIN). The transport's single-namespace check would fail on whichever
     # side the JWT doesn't directly cover, so it is skipped here.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_evidence = Operation(

@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from server.assistant.domain import context
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.observability.cost_accumulator import CostWatch, watch_costs
@@ -111,7 +112,7 @@ class Tools:
                     "type": "function",
                     "function": {
                         "name": name,
-                        "description": (op.handler.__doc__ or op.name).strip(),
+                        "description": context.DESCRIPTIONS[op.name],
                         "parameters": schema,
                     },
                 }

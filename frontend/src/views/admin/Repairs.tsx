@@ -176,7 +176,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
     <div className="space-y-4">
       {unavailable && <p className="m-0 text-sm text-text-muted">{unavailable}</p>}
       <Panel>
-        <SectionHeading label="Expiry and embeddings" level={2} />
+        <SectionHeading label="Expiry and embeddings" level={3} />
         <div className="mt-2 flex flex-wrap gap-2">
           <Unavailable reason={unavailable}>
             <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void sweep()}>
@@ -193,7 +193,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       <Panel>
         <SectionHeading
           label="Remove an extractor's facts"
-          level={2}
+          level={3}
           caption="For an extractor that wrote wrong graph facts; the memories stay."
         />
         <div className="mt-2 flex flex-wrap items-end gap-2">
@@ -217,7 +217,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         </div>
       </Panel>
       <Panel>
-        <SectionHeading label="Roll back" level={2} caption="Every memory back to how it stood at a time." />
+        <SectionHeading label="Roll back" level={3} caption="Every memory back to how it stood at a time." />
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <DateTimeField
             id="repair-as-of"
@@ -272,7 +272,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         )}
       </Panel>
       <Panel>
-        <SectionHeading label="Snapshot" level={2} caption="The namespace's memories, types and grants as one file." />
+        <SectionHeading label="Snapshot" level={3} caption="The namespace's memories, types and grants as one file." />
         <div className="mt-2 flex flex-wrap gap-2">
           <Unavailable reason={unavailable}>
             <Button

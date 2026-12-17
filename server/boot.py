@@ -549,6 +549,12 @@ def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
     return blobs_boot.uploaders_step(ch, unfinished)
 
 
+def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import projection_repair_boot
+
+    return projection_repair_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -579,6 +585,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:code_scip_batches": _code_scip_batches,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
+    # The active and abandoned projection failures, then the ClickHouse rows deleted but for
+    # the unfinished erasures'.
+    "queue_carried:memory_projection_failures": _memory_projection_failures,
 }
 
 
@@ -1372,6 +1381,9 @@ def register_readiness_checks(ch: Any) -> None:
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)
+        readiness.register(
+            "assistant_provider", assistant_service.provider_readiness_check, required=False
+        )
     if settings.ready_requires_mirrors:
         readiness.register("mirrors", mirrors.readiness_check, ttl_s=5.0)
 

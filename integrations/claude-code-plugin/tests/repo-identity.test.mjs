@@ -114,6 +114,40 @@ test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESP
     process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
     process.env.LOOM_NAMESPACE = "scratch";
     assert.equal(resolveScope(dir).namespace, "scratch");
+    // A blank LOOM_NAMESPACE is unset, as the doctor reads it (intended_namespace).
+    process.env.LOOM_NAMESPACE = "  ";
+    assert.equal(resolveScope(dir).namespace, "u-me");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("resolveScope: the config file's namespace beats saves_to, and a blank one or blank env value is unset", async () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  const cfgFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "loom-cfg-")), "config.json");
+  // A module of its own: loomConfig reads the file once per module.
+  const scopeWith = async (cfg) => {
+    fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+    const m = await import(`../lib/loom-client.mjs?cfg=${Date.now()}-${Math.random()}`);
+    return m.resolveScope(dir);
+  };
+  for (const k of ["LOOM_NAMESPACE", "LOOM_ORG", "LOOM_AGENT", "LOOM_PROJECT_SCOPE", "LOOM_CLIENT_ID"]) {
+    delete process.env[k];
+  }
+  try {
+    process.env.LOOM_CONFIG_FILE = cfgFile;
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal((await scopeWith({ namespace: "ns-cfg" })).namespace, "ns-cfg");
+    assert.equal((await scopeWith({ namespace: "  " })).namespace, "u-me");
+    // The same for the org and the agent: a blank value falls through to the next source.
+    process.env.LOOM_ORG = " ";
+    process.env.LOOM_AGENT = " ";
+    const blank = await scopeWith({ org: " ", agent: "cfg-agent" });
+    assert.equal(blank.org, "acme");
+    assert.equal(blank.agent, "cfg-agent");
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

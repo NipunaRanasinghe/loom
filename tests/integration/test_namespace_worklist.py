@@ -855,7 +855,7 @@ def test_the_totals_add_up_to_the_review_badge(tenant: _Tenant) -> None:
     )
     assert (kinds["proposal"]["settle_op"], kinds["proposal"]["settle_role"]) == (
         "memory.proposal_decide",
-        "writer",
+        "admin",
     )
 
 

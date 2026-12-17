@@ -48,7 +48,11 @@ the session in the file the Python SDK and the CLI share; `logout(profile?)`
 revokes it and `whoami(profile?)` asks the server who it says you are.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
-`user:password@`, a query or a fragment. A
+`user:password@`, a query or a fragment. A session stored under an address that
+holds an `@` is sent nothing: reading its token, renewing it, `whoami()` and a
+client given its `profile` raise an `AuthError` that names the `loom login` to
+run, and `logout()` forgets it here, asks the server nothing and returns
+`false`. A
 refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the
 Python SDK takes too. A process takes it by renaming a private directory that
 holds an owner file (its pid and host) onto that path, and touches it every
@@ -138,7 +142,8 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
-`fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
+`fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
+`redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
@@ -441,6 +446,18 @@ the server sent):
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;
+- an op's answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
+  `LoomError`, not retryable, whose `status` is that status and whose `message` is one
+  fixed sentence, whatever its `Location` header and its body hold: its `code` is empty
+  and its `detail` holds that sentence alone. The client follows no redirect and sends
+  the request once: give `baseUrl` the address the server redirects to. A sign-in
+  request answered a redirect is not followed either: `login()`, the renewal of a stored
+  session and `whoami()` raise that sign-in's `LoomError`, `input` and not retryable, with
+  the same sentence about the redirect, and a bot login raises an `AuthError` that says
+  the server answered one. A client bound to a session protection store withholds a
+  redirect whose body is empty or no JSON object and raises
+  `SessionProtectionUnavailable`. In a browser a client with no store bound is handed a
+  redirect with no status, and the error's `status` is then 0;
 - an `apiKey` (or `LOOM_API_KEY`) that holds a character outside printable ASCII once its
   ends are trimmed, such as a line break inside it, is refused the same way when the
   transport is built. A token that holds one, from a `tokenProvider`, a bot
@@ -547,7 +564,7 @@ rules and runs again, since the server stores no answer of it.
 | -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `maxAttempts`                                | 3              | total attempts including the first                                                                                             |
 | `backoffMs`, `backoffMaxMs`, `backoffJitter` | 250, 5000, 0.5 | exponential backoff between attempts                                                                                           |
-| `statuses`                                   | 408 + 5xx      | statuses retried (a 429 is paced, not retried)                                                                                 |
+| `statuses`                                   | 408 + 5xx      | statuses retried (a 429 is paced, not retried; a redirect status is never retried)                                             |
 | `retryConnectionErrors`                      | true           | the connection failed, so the server never saw the request                                                                     |
 | `retryTimeouts`                              | `"idempotent"` | retry a timeout, a cut-off response or a socket dropped after sending: never, only for idempotent non-read-only ops, or always |
 | `respectRetryAfter`, `maxRetryAfterS`        | true, 60       | honour a `Retry-After` on a retried status (a 503 `OVERLOADED` sends one)                                                      |

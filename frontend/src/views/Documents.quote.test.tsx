@@ -33,7 +33,7 @@ const WAIT = { timeout: 10_000 };
 async function preview(title: string) {
   fireEvent.click(await screen.findByRole("button", { name: `Preview ${title}` }, WAIT));
   const dialog = await screen.findByRole("dialog", { name: title }, WAIT);
-  await within(dialog).findByText("No original file preserved", {}, WAIT);
+  await within(dialog).findByRole("button", { name: "Extracted text (what your agents search)", expanded: true }, WAIT);
   return dialog;
 }
 

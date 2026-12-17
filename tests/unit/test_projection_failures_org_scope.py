@@ -215,7 +215,7 @@ async def test_the_corpus_scope_is_the_one_the_builder_makes(
     from server.auth import sharing
     from server.auth.context import resolve_org_scope
     from tests.analyzer.cases._common import NS, ORG
-    from tests.analyzer.cases.planes import ADMIN_SCOPE, ADMIN_SCOPE_PARAMS
+    from tests.analyzer.cases.planes import ADMIN_ORG_SCOPE
 
     admin = AuthInfo(
         subject="ops", org=ORG, namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
@@ -231,7 +231,7 @@ async def test_the_corpus_scope_is_the_one_the_builder_makes(
     monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
     monkeypatch.setattr(sharing, "readable", readable)
     scope = await resolve_org_scope(ORG)
-    assert (scope.where, scope.params) == (ADMIN_SCOPE, ADMIN_SCOPE_PARAMS)
+    assert scope == ADMIN_ORG_SCOPE
 
 
 @pytest.mark.asyncio

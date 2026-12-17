@@ -84,6 +84,7 @@ from server.memory.store import user_corrections as user_corrections_store
 from server.memory.store import worklist as worklist_store
 from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.operations.base import grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.app import questions as questions_app
@@ -1355,11 +1356,19 @@ def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPat
 
 
 def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_version() -> None:
+    above_op: list[str] = []
     for k in KINDS:
-        # The op a kind names is a registered one that takes the role it names.
-        assert OPERATIONS_BY_NAME[k.settle_op].required_role.name.lower() == k.settle_role
+        # The op a kind names is a registered one, and the role it names is the op's own,
+        # or above it where the op's handler asks more of a caller.
+        declared = OPERATIONS_BY_NAME[k.settle_op].required_role.name.lower()
+        assert grant_rank(k.settle_role) >= grant_rank(declared), k.kind
+        if k.settle_role != declared:
+            above_op.append(k.kind)
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
+    # memory.proposal_decide admits a writer for the session memories it wrote in its own
+    # namespace; an accept takes an admin who did not propose the row.
+    assert above_op == ["proposal"]
     # The kinds of memory rows are listed to every reader of the namespace.
     assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 4
     # A writer saves the text of a fact whose evidence changed.
@@ -1444,6 +1453,19 @@ def test_the_conflict_kind_keeps_the_role_its_operation_declares() -> None:
         "The row contradicts another live row of the namespace; both stay marked as "
         "conflicted until the pair is settled. An admin of the namespace settles it; in an "
         "agent's own namespace that agent settles it too."
+    )
+
+
+def test_the_proposal_kind_names_the_role_that_accepts_it() -> None:
+    # A writer's accept of a proposal is refused (`proposals._gate`): the kind names the
+    # admin, and the writer only where it decides its own session memories.
+    proposal = next(k for k in KINDS if k.kind == "proposal")
+    assert (proposal.settle_op, proposal.settle_role) == ("memory.proposal_decide", "admin")
+    assert proposal.reason.startswith(
+        "The row was written as a proposal and waits for a person to accept or reject it. "
+        "A signed-in admin of the namespace who did not propose it accepts it, and an "
+        "admin rejects it; in a namespace that is its writer's own, the writer keeps or "
+        "drops a session memory it wrote."
     )
 
 
@@ -2321,10 +2343,11 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "conflicts.resolve",
         "admin",
     )
-    # A writer decides the session memories it wrote where the namespace is its own.
+    # An admin decides a proposal; the reason names the writer that decides its own
+    # session memories where the namespace is its own.
     assert (by_kind["proposal"].settle_op, by_kind["proposal"].settle_role) == (
         "memory.proposal_decide",
-        "writer",
+        "admin",
     )
     stale = by_kind["stale_verification"]
     assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")

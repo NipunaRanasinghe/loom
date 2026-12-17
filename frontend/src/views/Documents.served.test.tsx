@@ -155,7 +155,7 @@ describe("Served revisions in the document preview", () => {
     render(<Documents />);
     fireEvent.click(await screen.findByRole("button", { name: "Preview Runbook" }, WAIT));
     const dialog = await screen.findByRole("dialog", { name: "Runbook" }, WAIT);
-    await within(dialog).findByText(/Document not found|No original file preserved/, {}, WAIT);
+    await within(dialog).findByText(/Document not found/, {}, WAIT);
     expect(within(dialog).queryByRole("button", { name: "Served revisions" })).not.toBeInTheDocument();
   });
 });

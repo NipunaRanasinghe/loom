@@ -9,7 +9,13 @@ user, has its own of each, as under an id nobody used: its `initialize` is answe
 the id echoed and names the agent of its own later calls, its `DELETE /mcp` drops its own
 kept agent and reading-rule mark, and its searches use up its own reading rule. A session
 whose calls come from another caller than its `initialize` reads no kept agent: it writes
-as the agent a server-assigned id names, else as the default agent."""
+as the agent a server-assigned id names, else as the default agent.
+
+An `initialize` sent with a verified token draws its caller's rate limit before a session
+id is assigned or anything is kept, and one with no verified token draws nothing. A caller
+keeps the agents of a sixty-fourth of the cache's cap, and at least one: past that share
+its next session drops its own least recently used one first. The cap over all callers
+stays."""
 
 from __future__ import annotations
 
@@ -25,12 +31,14 @@ from pydantic import BaseModel
 
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
-from server.core.ratelimit import CallerCharge
+from server.core import fail_open
+from server.core.ratelimit import CallerCharge, CheckResult
 from server.identity.domain import read_scope
+from server.observability.traffic_class import DEFAULT_CLASS
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
-from server.transport import mcp, mcp_auth, mcp_call, mcp_identity, mcp_runs, mcp_tools
+from server.transport import gates, mcp, mcp_auth, mcp_call, mcp_identity, mcp_runs, mcp_tools
 from server.transport.lean_results import SINGLE_CHANNEL_AGENTS, STRUCTURED_POINTER
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from tests.unit.nesting_transports import probe, tool, wire
@@ -132,6 +140,15 @@ def _charged(name: str, _auth: Any, _args: Any) -> CallerCharge:
     return CallerCharge(None, None, name, "", None)
 
 
+# The handshake's charge as the transport draws it. The fixture stands it in.
+_HANDSHAKE_CHARGE = gates.initialize_rate_limit
+
+
+def _admitted(_auth: Any, _org: str) -> None:
+    """Every handshake admitted, the limiter not asked: the bucket is the process's, and
+    a case that sends handshakes in number would be refused by it past its burst."""
+
+
 def _acting_in_o(monkeypatch: pytest.MonkeyPatch) -> None:
     """Auth on, and `o` the org a token of every org acts in."""
     monkeypatch.setattr(settings, "auth_required", True)
@@ -218,6 +235,7 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> _Sessions:
     monkeypatch.setattr(mcp_auth, "_may_read", _may_read)
     monkeypatch.setattr(mcp_runs, "close_session", _closed)
     monkeypatch.setattr("server.transport.gates.charge_call", _charged)
+    monkeypatch.setattr("server.transport.gates.initialize_rate_limit", _admitted)
     _acting_in_o(monkeypatch)
     return _Sessions(client, write, filed, closed)
 
@@ -334,6 +352,330 @@ def test_with_no_token_one_session_id_is_one_session(
     assert sessions.initialize("", _SINGLE, session) == session
 
     assert sessions.write("", session) == (_SINGLE, STRUCTURED_POINTER)
+
+
+# ---------------------------------------------------------------- the handshake's charge
+
+_ADMITS = CheckResult(allowed=True, retry_after_s=0.0, limit=50.0, remaining=49.0, reset_s=0.1)
+_REFUSES = CheckResult(allowed=False, retry_after_s=2.4, limit=50.0, remaining=0.0, reset_s=5.0)
+_PING = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+# What a refused handshake's error holds: the wait is the limiter's, rounded up.
+_RATE_LIMITED = {
+    "code": "RATE_LIMITED",
+    "message": "initialize rate limit exceeded",
+    "retry_after_s": 3,
+    "status": 429,
+    "category": "capacity",
+    "retryable": True,
+}
+
+
+class _Limiter:
+    """A limiter with one answer for every check (an exception is raised), and the slot,
+    op and org each check named, with the traffic classes the checks named."""
+
+    def __init__(self, answer: CheckResult | Exception) -> None:
+        self.answer = answer
+        self.asked: list[tuple[str, str, str | None]] = []
+        self.classes: set[str] = set()
+
+    def check(
+        self, namespace: str, op_name: str, *, org: str | None = None, traffic_class: str
+    ) -> CheckResult:
+        self.asked.append((namespace, op_name, org))
+        self.classes.add(traffic_class)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _drawing_from(monkeypatch: pytest.MonkeyPatch, answer: CheckResult | Exception) -> _Limiter:
+    """The handshake's own charge, drawn from a limiter that answers `answer`."""
+    limiter = _Limiter(answer)
+    monkeypatch.setattr("server.transport.gates.initialize_rate_limit", _HANDSHAKE_CHARGE)
+    monkeypatch.setattr("server.core.ratelimit.get_limiter", lambda: limiter)
+    return limiter
+
+
+def _kept() -> int:
+    """How many sessions' agents the process keeps, over every caller."""
+    return len(mcp_identity._MCP_AGENT_BY_SESSION)
+
+
+def _kept_agent(bearer: str, session: str) -> str | None:
+    """The agent kept for `session` of the caller `bearer` verifies as."""
+    key = mcp_runs.caller_session(_TOKENS.get(bearer), session)
+    return mcp_identity._MCP_AGENT_BY_SESSION.get(key)
+
+
+@pytest.fixture
+def handshakes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each handshake renders instructions, so one that is admitted files its ledger
+    event: the bearer's subject of each event filed, and "rendered" for each render."""
+    seen: list[str] = []
+
+    async def _rendered(*_a: Any, **_k: Any) -> str:
+        seen.append("rendered")
+        return "primer"
+
+    async def _filed(auth: Any, _client_name: Any) -> None:
+        seen.append(auth.subject)
+
+    monkeypatch.setattr(mcp, "_initialize_instructions", _rendered)
+    monkeypatch.setattr(mcp, "_emit_initialize_event", _filed)
+    return seen
+
+
+def test_a_refused_initialize_answers_rate_limited_and_keeps_nothing(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, handshakes: list[str]
+) -> None:
+    """Past its caller's rate limit a handshake is answered a JSON-RPC error with
+    `RATE_LIMITED`, the wait and status 429. It is assigned no session id, keeps no agent,
+    renders no instructions and files no ledger event; an id the client sent is echoed, as
+    on every answer; the other entry of a batch keeps its answer."""
+    limiter = _drawing_from(monkeypatch, _ADMITS)
+    assert sessions.initialize("alice", _CLIENT, "admitted") == "admitted"
+    assert (handshakes, _kept()) == (["rendered", "alice"], 1)
+    slot = ("mcp-initialize:alice", "context.pack", "o")
+    assert limiter.asked == [slot]
+    limiter.answer = _REFUSES
+
+    unnamed = _initialize(sessions.client, "alice", _CLIENT, None)
+    named = _initialize(sessions.client, "alice", _CLIENT, _CHOSEN)
+    frame = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    batch = sessions.client.post("/mcp", json=[frame, _PING], headers=_headers("alice", None))
+
+    assert "mcp-session-id" not in unnamed.headers and "mcp-session-id" not in batch.headers
+    assert named.headers["mcp-session-id"] == _CHOSEN
+    error = {"code": -32000, "message": "initialize rate limit exceeded", "data": _RATE_LIMITED}
+    refused = {"jsonrpc": "2.0", "id": 1, "error": error}
+    assert [(a.status_code, a.json()) for a in (unnamed, named)] == [(200, refused)] * 2
+    assert batch.json() == [refused, {"jsonrpc": "2.0", "id": 2, "result": {}}]
+    assert limiter.asked == [slot] * 4
+    assert (handshakes, _kept()) == (["rendered", "alice"], 1)
+    assert _kept_agent("alice", _CHOSEN) is None
+
+
+def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_acts_in(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot is the subject's, whatever the token's pin, and the org bucket is that of
+    the org the caller acts in: the token's own, or the sign-up org for a token of every
+    org. A token that names no traffic class draws the class of a call that names none. A
+    batch draws once for each `initialize` entry and not for its other entries."""
+    limiter = _drawing_from(monkeypatch, _ADMITS)
+    for bearer in ("bob", "alice-of-every-org", "alice-of-p", _U1):
+        sessions.initialize(bearer, _CLIENT)
+    assert limiter.asked == [
+        ("mcp-initialize:bob", "context.pack", "o"),
+        ("mcp-initialize:alice", "context.pack", "o"),
+        ("mcp-initialize:alice", "context.pack", "p"),
+        ("mcp-initialize:alice", "context.pack", "o"),
+    ]
+    assert limiter.classes == {DEFAULT_CLASS}
+    del limiter.asked[:]
+    frame = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+
+    batch = sessions.client.post("/mcp", json=[frame, _PING, frame], headers=_headers("bob", None))
+
+    assert [("result" in answer) for answer in batch.json()] == [True, True, True]
+    assert limiter.asked == [("mcp-initialize:bob", "context.pack", "o")] * 2
+
+
+def test_a_limiter_that_fails_admits_the_handshake(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A limiter error is counted as the rate limit's other failures are, and the
+    handshake is answered and its agent kept."""
+    limiter = _drawing_from(monkeypatch, RuntimeError("limiter down"))
+    noted = fail_open.counts().get("rate_limit", 0)
+
+    session = _started(sessions, "alice", assigned=False)
+
+    assert limiter.asked == [("mcp-initialize:alice", "context.pack", "o")]
+    assert fail_open.counts().get("rate_limit", 0) == noted + 1
+    assert sessions.write("alice", session) == (_AGENT, _RESULT)
+
+
+@pytest.mark.parametrize("mode", ["discovery_only", "open"])
+def test_a_handshake_with_no_token_draws_nothing(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """In the modes that serve a handshake with no token, it is answered with the limiter
+    not asked, while the limiter refuses a token's."""
+    monkeypatch.setattr(settings, "mcp_auth_mode", mode)
+    limiter = _drawing_from(monkeypatch, _REFUSES)
+
+    session = sessions.initialize("", _CLIENT)
+
+    assert limiter.asked == [] and _kept_agent("", session) == _AGENT
+    assert "error" in _initialize(sessions.client, "alice", _CLIENT, None).json()
+    assert limiter.asked == [("mcp-initialize:alice", "context.pack", "o")]
+
+
+def test_tools_call_and_session_end_are_charged_as_before(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool call draws its early charge and a session end its own limit, once each; a
+    `ping` draws neither, and none of the three draws the handshake's charge."""
+    drawn: list[tuple[str, ...]] = []
+
+    def _call_charge(name: str, auth: Any, _args: Any) -> CallerCharge:
+        drawn.append(("tools/call", name, auth.subject))
+        return _charged(name, auth, _args)
+
+    def _session_end(auth: Any, org: str) -> None:
+        drawn.append(("DELETE", auth.subject, org))
+
+    def _handshake(auth: Any, org: str) -> None:
+        drawn.append(("initialize", auth.subject, org))
+
+    monkeypatch.setattr("server.transport.gates.charge_call", _call_charge)
+    monkeypatch.setattr("server.transport.gates.session_end_rate_limit", _session_end)
+    monkeypatch.setattr("server.transport.gates.initialize_rate_limit", _handshake)
+    session = _started(sessions, "alice", assigned=False)
+    del drawn[:]
+
+    assert sessions.write("alice", session) == (_AGENT, _RESULT)
+    pong = sessions.client.post("/mcp", json=_PING, headers=_headers("alice", session))
+    assert pong.json() == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert sessions.end("alice", session) == {"session_id": session, "run_closed": False}
+
+    assert drawn == [("tools/call", sessions.op.name, "alice"), ("DELETE", "alice", "o")]
+
+
+# ---------------------------------------------------------------- a caller's share
+
+# The caller whose handshakes arrive in number, and the mode that serves them.
+_MANY = {
+    "no-token-discovery-only": ("", "discovery_only"),
+    "no-token-open": ("", "open"),
+    "another-token-required": ("bob", "required"),
+}
+
+
+@pytest.mark.parametrize(("other", "mode"), _MANY.values(), ids=list(_MANY))
+def test_one_callers_handshakes_leave_another_callers_agent(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, other: str, mode: str
+) -> None:
+    """After as many handshakes of another caller as the cache's cap, each under an id of
+    its own, a caller's write under the id it chose still carries its client's agent: the
+    other caller keeps its share, a sixty-fourth of the cache's cap and at least one."""
+    monkeypatch.setattr(settings, "mcp_auth_mode", mode)
+    cap = mcp_identity._MCP_AGENT_BY_SESSION.maxsize
+    session = _started(sessions, "alice", assigned=False)
+    assert sessions.write("alice", session) == (_AGENT, _RESULT)
+
+    with sessions.client:  # one event loop for the handshakes, not one each
+        for i in range(cap):
+            assert sessions.initialize(other, _SINGLE, f"other-{i}") == f"other-{i}"
+
+    assert sessions.write("alice", session) == (_AGENT, _RESULT)
+    assert (cap, _kept()) == (4096, 65)
+
+
+@pytest.mark.parametrize("assigned", [False, True], ids=["chosen-id", "assigned-id"])
+def test_a_callers_sixty_fifth_session_drops_its_own_least_recently_used(
+    sessions: _Sessions, assigned: bool
+) -> None:
+    """A caller at its share keeps its next session's agent in place of its least recently
+    used one: a session used since is kept, and a handshake under an id already kept drops
+    none. The dropped session writes as the agent its id names, else the default agent,
+    and its drop is counted as a drop for the cap is (`loom.cache.evictions`)."""
+    used = sessions.initialize("alice", _CLIENT, "used-since")
+    idle = _started(sessions, "alice", assigned)
+    rest = [sessions.initialize("alice", _CLIENT, f"session-{i}") for i in range(62)]
+    assert sessions.write("alice", used) == (_AGENT, _RESULT)
+    counted = mcp_identity._MCP_AGENT_BY_SESSION.evicted
+
+    assert sessions.initialize("alice", _CLIENT, rest[0]) == rest[0]
+    assert (_kept(), mcp_identity._MCP_AGENT_BY_SESSION.evicted) == (64, counted)
+    last = sessions.initialize("alice", _CLIENT, "one-more")
+
+    assert mcp_identity._MCP_AGENT_BY_SESSION.evicted == counted + 1
+    assert _kept() == 64 and _kept_agent("alice", idle) is None
+    unnamed = _AGENT if assigned else _DEFAULT_MCP_AGENT
+    assert sessions.write("alice", idle) == (unnamed, _RESULT)
+    for session in (used, *rest, last):
+        assert sessions.write("alice", session) == (_AGENT, _RESULT)
+
+
+def test_a_handshake_under_an_id_already_kept_lists_and_drops_nothing(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A handshake under an id its caller already keeps an agent for keeps the agent it
+    names now, with the cache's keys not listed and none dropped; one under an id not yet
+    kept lists them once."""
+    cache = mcp_identity._MCP_AGENT_BY_SESSION
+    listings: list[int] = []  # the entries the cache held at each listing
+    listed = cache.keys_where
+
+    def _counted(keep: Any) -> list[mcp_runs.CallerSession]:
+        listings.append(len(cache))
+        return listed(keep)
+
+    monkeypatch.setattr(cache, "keys_where", _counted)
+    for session in ("a", "b"):
+        assert sessions.initialize("alice", _CLIENT, session) == session
+    assert listings == [0, 1]
+    counted = cache.evicted
+
+    assert sessions.initialize("alice", _SINGLE, "a") == "a"
+
+    assert (listings, _kept(), cache.evicted) == ([0, 1], 2, counted)
+    assert (_kept_agent("alice", "a"), _kept_agent("alice", "b")) == (_SINGLE, _AGENT)
+
+
+# Two callers, by what sets the second apart from the first.
+_TWO_CALLERS = {
+    **{kind: ("alice", bearer) for kind, bearer in _SECOND.items()},
+    "another-end-user-of-the-subject": (_U1, _U2),
+}
+
+
+@pytest.mark.parametrize(("first", "second"), _TWO_CALLERS.values(), ids=list(_TWO_CALLERS))
+def test_the_share_follows_the_caches_cap(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, first: str, second: str
+) -> None:
+    """The share is a sixty-fourth of the cap as it is now: under a cap of 128 a caller
+    keeps the agents of its two most recent sessions, and the session another caller keeps
+    under one of the same ids stays. A caller is every part of the key but the session id,
+    so a token of another org claim, subject or pinned end user has a share of its own."""
+    if not second:
+        monkeypatch.setattr(settings, "mcp_auth_mode", "discovery_only")
+    monkeypatch.setattr(mcp_identity._MCP_AGENT_BY_SESSION, "_maxsize", 128)
+    assert sessions.initialize(second, _SINGLE, "a") == "a"
+
+    for session in ("a", "b", "c"):
+        assert sessions.initialize(first, _CLIENT, session) == session
+
+    assert [_kept_agent(first, session) for session in ("a", "b", "c")] == [None, _AGENT, _AGENT]
+    assert (_kept_agent(second, "a"), _kept()) == (_SINGLE, 3)
+    assert sessions.write(first, "a") == (_DEFAULT_MCP_AGENT, _RESULT)
+    assert sessions.write(first, "c") == (_AGENT, _RESULT)
+
+
+def test_the_caches_cap_bounds_the_agents_kept_over_all_callers(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a cap of 2 a caller's share is one session, not none: a caller keeps the
+    agent of its most recent session, and so does a second caller. The cap over all
+    callers stays: a third caller's handshake keeps its agent and drops the least
+    recently used entry of the cache, the first caller's, counted as a drop for the cap."""
+    cache = mcp_identity._MCP_AGENT_BY_SESSION
+    monkeypatch.setattr(cache, "_maxsize", 2)
+    for session in ("a", "b"):
+        assert sessions.initialize("alice", _CLIENT, session) == session
+    assert _kept() == 1  # its second session dropped its first; a count reads none as used
+    assert sessions.initialize("bob", _CLIENT, "a") == "a"
+    assert _kept() == 2
+    counted = cache.evicted
+
+    assert sessions.initialize("alice-of-p", _CLIENT, "a") == "a"
+
+    assert (_kept(), cache.evicted) == (2, counted + 1)
+    sessions_of = (("alice", "a"), ("alice", "b"), ("bob", "a"), ("alice-of-p", "a"))
+    assert [_kept_agent(*kept) for kept in sessions_of] == [None, None, _AGENT, _AGENT]
 
 
 # ---------------------------------------------------------------- the reading rule

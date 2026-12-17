@@ -385,7 +385,7 @@ def withheld_note(payload: dict[str, Any]) -> str:
         return ""
     if w.get("reason") == "below_precision_floor":
         return (
-            f" Withheld {', '.join(parts)} memory hit(s): too weak to be an answer "
+            f" Withheld {', '.join(parts)} hit(s): too weak to be an answer "
             "(explain=true shows them)."
         )
     if w.get("reason") == "tracker_verdict_leads":

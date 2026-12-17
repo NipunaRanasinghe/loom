@@ -135,19 +135,12 @@ describe("CollectionPath", () => {
     expect(screen.getByRole("link", { name: "C" })).toBeInTheDocument();
   });
 
-  it("leads a top-level collection back to the place that lists it, and shows nothing without one", () => {
-    const open = vi.fn();
-    path(ROWS[0], ROWS, { home: { label: "My files", collection: "col-me", open } });
-    const nav = screen.getByRole("navigation", { name: "Collection path" });
-    fireEvent.click(within(nav).getByRole("link", { name: "My files" }));
-    expect(open).toHaveBeenCalled();
-    expect(within(nav).queryByText("Team")).toBeNull();
-    cleanup();
+  it("shows no path for a top-level collection before the select that names it", () => {
     path(ROWS[0]);
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 
-  it("beside the tree, names a top-level collection with no place above it by its title alone", () => {
+  it("beside the tree, names a top-level collection by its title alone", () => {
     path(ROWS[0], ROWS, { named: true });
     const nav = screen.getByRole("navigation", { name: "Collection path" });
     expect(within(nav).getAllByRole("listitem")).toHaveLength(1);
@@ -271,35 +264,9 @@ describe("CollectionBack, the path on a phone", () => {
     expect(onPick).toHaveBeenCalledWith("col-q3");
   });
 
-  it("goes back from a top-level collection to the place that lists it, and is absent without one", () => {
-    const open = vi.fn();
-    render(
-      <CollectionBack
-        current={ROWS[0]}
-        byName={byNameOf(ROWS)}
-        home={{ label: "My files", collection: "col-me", open }}
-        onPick={() => {}}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Back to My files" }));
-    expect(open).toHaveBeenCalled();
-    cleanup();
+  it("is absent for a top-level collection, which sits in no other place", () => {
     const { container } = render(<CollectionBack current={ROWS[0]} byName={byNameOf(ROWS)} onPick={() => {}} />);
     expect(container).toBeEmptyDOMElement();
-  });
-
-  it("goes back to the place that lists it when its parent cannot be read", () => {
-    const open = vi.fn();
-    render(
-      <CollectionBack
-        current={ROWS[3]}
-        byName={byNameOf(ROWS)}
-        home={{ label: "My files", collection: "col-me", open }}
-        onPick={() => {}}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Back to My files" }));
-    expect(open).toHaveBeenCalled();
   });
 
   it("says what a parent the caller cannot read is when tapped, with no place to go back to", async () => {

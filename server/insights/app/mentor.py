@@ -154,7 +154,8 @@ _cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCa
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
 )
 # (org, namespace, user, session key) -> the per-call channel's state: the codes shown,
-# the hints sent and how often each key was set, for at most `SET_KEYS_MAX` keys. The
+# the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set, counted
+# under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory key. The
 # first three are the tenant part of the identity the call is filed under, so one session
 # id sent by two of them is two states.
 _sessions: TtlCache[tuple[str, str, str, str], dict[str, Any]] = TtlCache(
@@ -267,7 +268,7 @@ def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[s
     key = (org, namespace, user_id, session_key)
     st = _sessions.get(key)
     if st is None:
-        st = {"shown": set(), "count": 0, "set_keys": {}}
+        st = {"shown": set(), "count": 0, "set_counts": {}}
         _sessions.put(key, st)
     return st
 

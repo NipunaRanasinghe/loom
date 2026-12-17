@@ -171,6 +171,47 @@ describe("dropping into an empty collection", () => {
   });
 });
 
+describe("the empty Library's formats", () => {
+  const formats = (available: Record<string, boolean>) => ({
+    formats: Object.entries(available).map(([format, on]) => ({
+      format,
+      extensions: [format],
+      media_types: [],
+      available: on,
+    })),
+    max_upload_bytes: 1_000_000,
+    refused_extensions: [],
+    default_format: "text",
+  });
+
+  it("names only the kinds of file this deployment reads", async () => {
+    api.knowledgeFormats.mockResolvedValue(formats({ pdf: false, markdown: true, text: true, transcript: true }));
+    render(<Documents />);
+    expect(
+      await screen.findByText(
+        "Upload a Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time.",
+      ),
+    ).toBeInTheDocument();
+    expect(api.knowledgeFormats).toHaveBeenCalledWith({ org: "acme", namespace: "col-runbooks" }, expect.anything());
+  });
+
+  it("says only pasted text is added where no file is read, and Add opens on Paste text", async () => {
+    api.knowledgeFormats.mockResolvedValue(formats({ pdf: false, markdown: false, text: false, transcript: true }));
+    render(<Documents />);
+    expect(
+      await screen.findByText(
+        "This deployment reads no document files yet: add a document by pasting its text, and your agents search it. An operator of this deployment can turn file reading on.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Drop files or folders here")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add document" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add document" });
+    await waitFor(() =>
+      expect(within(dialog).getByRole("tab", { name: "Paste text" })).toHaveAttribute("aria-selected", "true"),
+    );
+  });
+});
+
 describe("a suite's hold on text pasted into the collection shown", () => {
   // Fails if the add dialog is not handed the row the Library holds for the collection it
   // shows: the dialog's own read is the first page of `collection.list`, which ends before

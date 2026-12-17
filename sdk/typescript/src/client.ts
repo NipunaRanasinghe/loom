@@ -20,6 +20,7 @@ import { checkBaseUrl, checkOpName, serverShown } from "./address.js";
 import { type AssistantChat, assistantChat } from "./assistant.js";
 import { type Capabilities, capabilities as fetchCapabilities } from "./capabilities.js";
 import {
+  checkStoredAddress,
   DEFAULT_SERVER,
   LocalCredential,
   loginCommand,
@@ -199,6 +200,8 @@ function withProfile(opts: Omit<LoomClientOptions, "profile">, profile: string):
   const server = signedInServer(profile);
   if (server === undefined)
     throw new AuthError(`not signed in (profile '${profile}'); run \`${loginCommand(profile, opts.baseUrl)}\``);
+  // Before a transport is built on the stored address: the error names the sign-in, not an option.
+  checkStoredAddress(profile, server);
   if (opts.apiKey?.trim() || opts.tokenProvider || (opts.baseUrl && !sameServer(opts.baseUrl, server)))
     throw new LoomError(`profile '${profile}' is a session for ${serverShown(server)}; pass one or the other`);
   return { ...opts, baseUrl: server, apiKey: undefined, tokenProvider: new StoredLogin(profile, server, opts) };

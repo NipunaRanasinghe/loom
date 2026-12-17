@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { protectEventStream } from "./protected-stream.js";
 import { SessionProtection, SessionProtectionUnavailable } from "./session-protection.js";
 import { Transport } from "./transport.js";
 
 const headers = { "content-type": "text/event-stream; charset=utf-8" };
 const encode = (value: string) => new TextEncoder().encode(value);
 
-function client(source: Response) {
+function family() {
   const state = { value: "clean" as "clean" | "protected" };
   const root = new SessionProtection({
     async read() {
@@ -15,6 +16,11 @@ function client(source: Response) {
       state.value = "protected";
     },
   });
+  return { state, root };
+}
+
+function client(source: Response) {
+  const { state, root } = family();
   const transport = new Transport({
     baseUrl: "http://inert.invalid",
     sessionProtection: root,
@@ -79,8 +85,9 @@ describe("protected event framing", () => {
       redirected: { value: true },
       type: { value: "cors" },
     });
-    const { state, response } = client(source);
-    const actual = await response;
+    // The wrapper itself: the transport refuses an answer that came through a redirect.
+    const { state, root } = family();
+    const actual = await protectEventStream(source, [root], 1_000);
     const clone = actual.clone().clone();
     for (const value of [actual, clone]) {
       expect([

@@ -1470,6 +1470,51 @@ def test_a_token_with_ns_write_creates_no_collection_outside_it() -> None:
         context.set_current_auth(None)
 
 
+@pytest.mark.parametrize(
+    ("ns_roles", "creates"),
+    [
+        ((("col-x", "writer"),), True),
+        ((("ns-a", "writer"),), False),
+        ((("col-x", "viewer"), ("ns-a", "writer")), False),
+    ],
+    ids=["named-writer", "unnamed", "named-viewer"],
+)
+def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
+    monkeypatch: pytest.MonkeyPatch, ns_roles: tuple[tuple[str, str], ...], creates: bool
+) -> None:
+    """A token with a role map is its own ceiling, as `namespace.register` holds it: refused
+    before anything about the name is read, by its own name or one a title derives."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import context
+    from server.core.errors import AuthInsufficientError
+    from server.identity.api.models_collections import CollectionCreateInput
+    from server.identity.app import collections
+    from server.identity.app.collections import handle_collection_create
+
+    class _PastTheToken(Exception):
+        pass
+
+    @asynccontextmanager
+    async def _claimed(*_a: Any) -> Any:
+        raise _PastTheToken
+        yield
+
+    monkeypatch.setattr(collections, "account_change", _claimed)
+    monkeypatch.setattr(collections, "resolve_subject", lambda *_a, **_k: "sa:ci")
+    context.set_current_auth(_person(namespaces=tuple(n for n, _ in ns_roles), ns_roles=ns_roles))
+    try:
+        named = handle_collection_create(CollectionCreateInput(org=ORG, namespace="col-x"))
+        with pytest.raises(_PastTheToken if creates else AuthInsufficientError):
+            asyncio.run(named)
+        if not creates:
+            titled = CollectionCreateInput(org=ORG, title="Q4 plans", derive_name=True)
+            with pytest.raises(AuthInsufficientError):
+                asyncio.run(handle_collection_create(titled))
+    finally:
+        context.set_current_auth(None)
+
+
 @pytest.mark.parametrize("call", ["move", "retire"])
 def test_a_tree_write_whose_reply_is_lost_still_moves_the_watermark(
     monkeypatch: pytest.MonkeyPatch, call: str

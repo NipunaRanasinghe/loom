@@ -168,7 +168,7 @@ function CorrectionRate({ rate }: { rate: UserCorrectionRate | null }) {
     <section>
       <SectionHeading
         label="User corrections"
-        level={2}
+        level={3}
         caption="Per 100 user turns and per captured session, by ISO week; totals only."
       />
       {rate === null ? (
@@ -226,7 +226,7 @@ function YourCorrections({ events, reread }: { events: UserCorrectionEvent[]; re
     <section>
       <SectionHeading
         label="Your corrections"
-        level={2}
+        level={3}
         caption="The turns where you corrected your coding agent, as session captures recorded them."
       />
       {events.length === 0 ? (
@@ -272,7 +272,7 @@ function SearchGates({ calibration }: { calibration: Calibration }) {
   const from = CALIBRATION_FROM[calibration.source] ?? `the ${calibration.source} calibration`;
   return (
     <Panel>
-      <SectionHeading label="Search gates" level={2} caption={`From ${from}.`} />
+      <SectionHeading label="Search gates" level={3} caption={`From ${from}.`} />
       <MetaList className="mt-2">
         <MetaRow label="Embedder" mono>
           {calibration.embedder_model || "—"}
@@ -291,7 +291,7 @@ function Extractions({ batches }: { batches: ExtractionBatches }) {
     <section>
       <SectionHeading
         label="Recent extractions"
-        level={2}
+        level={3}
         caption={`${batchCount(batches.batches.length)}: ${batches.pending} waiting, ${batches.failed} failed`}
       />
       {batches.batches.length === 0 ? (

@@ -436,7 +436,7 @@ async def test_under_clickhouse_alone_a_content_send_keeps_its_fence(
 # The statements, each by the primary key or a prefix of it
 
 
-async def test_open_reads_and_deletes_no_row() -> None:
+def test_open_reads_and_deletes_no_row() -> None:
     sql = content_deliveries._OPEN
     assert sql.startswith("INSERT INTO loom.content_deliveries") and "unnest" in sql
     assert "DELETE" not in sql and "WHERE" not in sql

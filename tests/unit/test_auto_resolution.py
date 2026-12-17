@@ -760,7 +760,12 @@ async def _value_updates(
 
     def links(new_id, new_key, *a, **k):
         i = int(new_id[1:])
-        return [vu.UpdateLink(olds[i], new_id, f"old_{new_key}", new_key, 0.9)]
+        stored = SimpleNamespace(value=older.get(olds[i], {}).get("value", "v"))
+        return [
+            vu.UpdateLink(
+                olds[i], new_id, f"old_{new_key}", new_key, 0.9, store.stored_value_text(stored)
+            )
+        ]
 
     wrote: list[str] = []
 

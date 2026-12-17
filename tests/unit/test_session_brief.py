@@ -1448,6 +1448,35 @@ def test_the_row_a_delete_writes_holds_the_repository_without_the_user_info_of_i
     assert written["repo"] == NAMED
 
 
+def test_a_stored_repository_the_type_refuses_is_answered_empty(mem, fleet) -> None:
+    """Fails when a stored repository the wire type of a repository reference refuses (a
+    value that is not read as a URL and may hold user info) is named in `repos` of
+    `session.brief_get`, answered as `repo` or in `repos` by `session.brief_list`,
+    carried forward by a save that sends no `repo`, or written to the row a delete
+    writes."""
+    key, refused = "work/api", "ci:made-up@git.example/acme/api"
+    _save(brief_key=key, repo="org/docs", branch="main", sections={"goal": "g"})
+    _save(brief_key=key, repo=NAMED, branch="feat/x", sections={"status": "s"})
+    mem.rows[-1]["repo"] = mem.revisions[-1]["repo"] = refused
+
+    got = _get(key)
+    assert got.repos == ["org/docs"]
+    [summary] = _list(key_prefixes=[key])
+    assert (summary.repo, summary.repos) == ("", ["org/docs"])
+    assert "made-up" not in got.model_dump_json() + summary.model_dump_json()
+
+    _save(brief_key=key, branch="feat/x", sections={"status": "u"})
+    assert mem.rows[-1]["repo"] == ""
+    mem.rows[-1]["repo"] = mem.revisions[-1]["repo"] = refused
+    out = asyncio.run(
+        h.handle_session_brief_delete(SessionBriefDeleteInput(**IDENT, brief_key=key))
+    )
+    assert out.deleted is True
+    written = mem.rows[-1]
+    assert written["tombstoned_at"] is not None
+    assert written["repo"] == ""
+
+
 def test_mine_is_true_only_for_the_callers_saves(mem, monkeypatch) -> None:
     from server.settings import settings
     from tests.unit.principals import acting_as, principal

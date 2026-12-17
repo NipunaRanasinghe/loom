@@ -456,6 +456,28 @@ def test_a_waiting_request_is_not_printed_as_a_held_role(
     ]
 
 
+def test_a_claim_only_row_prints_the_role_the_token_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A namespace the token names with no grant behind it is served as `jwt`: the cell
+    prints the role the token holds there, or `token` when the server names none, never
+    the marker."""
+    server.rows = [
+        _row("team", True, role="jwt", token_role="writer"),
+        _row("notes", True),
+        _row("ops", True, role="jwt", token_role=None),
+    ]
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    assert out == [
+        "NAMESPACE  ROLE            KIND    IN YOUR SESSIONS",
+        "team       writer (token)  memory  yes",
+        "notes      viewer          memory  yes",
+        "ops        token           memory  yes",
+        "",
+    ]
+
+
 def test_list_notes_go_to_standard_error(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

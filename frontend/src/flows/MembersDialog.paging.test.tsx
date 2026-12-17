@@ -2,6 +2,7 @@
  *  when it stops at its page limit (for members, readers and a parent's members), and stops
  *  reading when it closes. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
 import { useStore } from "../lib/state";
@@ -409,6 +410,13 @@ describe("MembersDialog paging", () => {
     expect(confirm.mock.calls[0][0].title).toBe("Remove Reporter bot from Runbooks?");
   });
 
+  it("names a collection by its title alone, never by its address", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />);
+    const dialog = await screen.findByRole("dialog", { name: "Members of Runbooks" });
+    expect(dialog).not.toHaveTextContent("col-a");
+  });
+
   it("names the place in the Withdraw confirm", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: [] } });
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [{ ...grant("alice"), status: "pending" as const }] });
@@ -435,10 +443,15 @@ describe("MembersDialog paging", () => {
     });
   });
 
-  it("describes a collection's roles by what they do with its documents", async () => {
+  it("shares a collection as viewer unless another role is picked, each described by what it does with documents", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
+    const user = userEvent.setup();
     render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
+    await user.click(await screen.findByRole("button", { name: "Add member" }));
+    expect(screen.getByText("Read its documents")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Role for the new member"));
+    // Click UI's Select items carry no option role; the item is its label.
+    await user.click(await screen.findByText("Writer"));
     expect(screen.getByText("Read, add, move and delete documents, and add collections inside")).toBeInTheDocument();
   });
 
@@ -552,7 +565,7 @@ describe("MembersDialog paging", () => {
     expect(field).toHaveAccessibleDescription(expect.stringContaining("a group group:<id>, an agent agent:<id>"));
     fireEvent.change(field, { target: { value: "group:eng" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added group eng as writer", "ok"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added group eng as viewer", "ok"));
   });
 
   it("names the parents among who keeps access on stopping sharing in a collection that sits in one", async () => {
