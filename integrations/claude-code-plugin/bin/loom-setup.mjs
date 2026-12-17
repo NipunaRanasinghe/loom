@@ -50,7 +50,7 @@ import { lastLookup } from "../lib/repo-scope.mjs";
 
 /** What a step did (`write`) or would do, one line each: a block-only
  *  CLAUDE.md it clears, the block's own change, the import line it adds, a
- *  block-only CLAUDE.md it does not clear because a symbolic link shares it. */
+ *  block-only CLAUDE.md it does not clear because a link shares it. */
 function linesFor(done, write) {
   const { file, action, emptied, cleared, imports, aboveGenerated, target, shadows } = done;
   // The file a change through a symbolic link (the file's or a folder's) lands in, which may be outside the checkout.

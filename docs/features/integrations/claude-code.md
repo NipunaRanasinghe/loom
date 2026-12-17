@@ -639,7 +639,7 @@ an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loo
 that `AGENTS.md` is not read, and `/clickhouse-loom:loom-setup` says to take the block out of that
 `CLAUDE.md` and put it in `AGENTS.md`. With `--write` it makes that change and leaves the
 `CLAUDE.md` empty, for you to delete. A `CLAUDE.md` reached through a symbolic link (the file
-or its `.claude` folder), or one an `AGENTS.md` links to, is a layout of your own: setup
+or its `.claude` folder), one an `AGENTS.md` links to, or one with a hard link, is a layout of your own: setup
 does not clear it, since emptying it would empty the file it shares, and the session-start
 line, the status and setup say that `AGENTS.md` is not read and that you move the block.
 Setup still updates the block in such a file, and takes it out where prompts get pointers. A

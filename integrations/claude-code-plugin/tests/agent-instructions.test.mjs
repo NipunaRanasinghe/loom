@@ -249,11 +249,7 @@ test("where prompts get pointers a checkout holds no block: none is not missing,
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
   assert.equal(pointed(root), "");
-  assert.deepEqual(instructionStatus(root, "claude-code", true), {
-    file,
-    state: "none",
-    client: "claude-code",
-  });
+  assert.deepEqual(instructionStatus(root, "claude-code", true), { file, state: "none", client: "claude-code" });
   const rules = "# House rules\n\nUse tabs.\n";
   fs.writeFileSync(file, rules);
   assert.equal(pointed(root), "");
@@ -616,11 +612,7 @@ test("setup leaves the repository's own instructions among the files Claude Code
       { "AGENTS.md": RULES, "CLAUDE.local.md": "@AGENTS.md\n", "../CLAUDE.md": "Mine.\n" },
       "AGENTS.md",
       "written",
-      {
-        "AGENTS.md": `${RULES}\n${BLOCK}\n`,
-        "CLAUDE.local.md": "@AGENTS.md\n",
-        "../CLAUDE.md": "Mine.\n",
-      },
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.local.md": "@AGENTS.md\n", "../CLAUDE.md": "Mine.\n" },
     ],
     // A file of the person's own keeps AGENTS.md unread: the block goes there all the same, as on a machine
     // without that file, and the root's CLAUDE.md gets the line that imports it, which both machines read.
@@ -642,19 +634,11 @@ test("setup leaves the repository's own instructions among the files Claude Code
       { ".claude/AGENTS.md": RULES, "../CLAUDE.md": "Mine.\n" },
       ".claude/AGENTS.md",
       "imports",
-      {
-        ".claude/AGENTS.md": `${RULES}\n${BLOCK}\n`,
-        "../CLAUDE.md": "Mine.\n",
-        "CLAUDE.md": "@.claude/AGENTS.md\n",
-      },
+      { ".claude/AGENTS.md": `${RULES}\n${BLOCK}\n`, "../CLAUDE.md": "Mine.\n", "CLAUDE.md": "@.claude/AGENTS.md\n" },
     ],
     [
       "AGENTS.md left unread beside a CLAUDE.md that holds a comment: the import goes after it",
-      {
-        "AGENTS.md": RULES,
-        "CLAUDE.md": "<!-- Rules: see AGENTS.md -->\n",
-        "../CLAUDE.md": "Mine.\n",
-      },
+      { "AGENTS.md": RULES, "CLAUDE.md": "<!-- Rules: see AGENTS.md -->\n", "../CLAUDE.md": "Mine.\n" },
       "AGENTS.md",
       "imports",
       {
@@ -800,11 +784,7 @@ test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGE
   const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
   assert.deepEqual(claudeCodeReads(root), [`${BLOCK}\n`], "the repository's text reaches no session");
-  assert.deepEqual(instructionStatus(root, "claude-code"), {
-    file: claude,
-    state: "alone",
-    client: "claude-code",
-  });
+  assert.deepEqual(instructionStatus(root, "claude-code"), { file: claude, state: "alone", client: "claude-code" });
   const tmp = scratch();
   const said = setupNotice(root, { client: "claude-code", tmp });
   assert.equal(
@@ -859,10 +839,10 @@ test("a CLAUDE.md that links to AGENTS.md is that file: setup writes the block t
   assert.equal(fs.realpathSync(again.file), fs.realpathSync(agents), "the link or its target, one file");
 });
 
-/** What to do about a block-only CLAUDE.md a symbolic link shares, which setup does not clear. */
+/** What to do about a block-only CLAUDE.md a link shares, which setup does not clear. */
 const SHARED_BY_LINK =
-  "setup does not clear a CLAUDE.md a symbolic link shares, so move the block into that AGENTS.md and leave the " +
-  "CLAUDE.md without text yourself";
+  "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md " +
+  "without text yourself";
 /** What setup says of such a file. */
 const sharedByLink = (claude, agents) =>
   `${claude} holds only the Loom block, so Claude Code reads it and not ${agents}; ${SHARED_BY_LINK}`;
@@ -999,6 +979,41 @@ test("a removal through a CLAUDE.md that is a link changes the file the link nam
   assert.ok(fs.lstatSync(claude).isSymbolicLink(), "the link stays a link");
 });
 
+test("a block-only CLAUDE.md with a hard link is shared too: clearing it would empty the file's other name", (t) => {
+  const opts = { client: "claude-code" };
+  // An AGENTS.md that is the same file as the CLAUDE.md, beside a .claude/AGENTS.md with rules.
+  const root = plant({ "CLAUDE.md": `${BLOCK}\n`, ".claude/AGENTS.md": RULES });
+  const [claude, agents, rules] = ["CLAUDE.md", "AGENTS.md", path.join(".claude", "AGENTS.md")].map((f) =>
+    path.join(root, f),
+  );
+  try {
+    fs.linkSync(claude, agents);
+  } catch {
+    return t.skip("the system refuses a hard link");
+  }
+  const status = { file: claude, state: "linked", client: "claude-code", shadows: rules };
+  assert.deepEqual(instructionStatus(root, "claude-code"), status);
+  assert.deepEqual(apply(root, opts), { file: claude, action: "unchanged", shadows: rules });
+  assert.deepEqual(
+    [claude, agents].map((f) => fs.readFileSync(f, "utf8")),
+    [`${BLOCK}\n`, `${BLOCK}\n`],
+  );
+  // A CLAUDE.md that is the same file as a copy outside the checkout.
+  const other = plant({ "AGENTS.md": RULES });
+  const copy = path.join(scratch(), "CLAUDE.md");
+  fs.writeFileSync(copy, `${BLOCK}\n`);
+  const otherClaude = path.join(other, "CLAUDE.md");
+  try {
+    fs.linkSync(copy, otherClaude);
+  } catch {
+    return t.skip("the system refuses a hard link between these folders");
+  }
+  const shadows = path.join(other, "AGENTS.md");
+  assert.deepEqual(instructionStatus(other, "claude-code"), { ...status, file: otherClaude, shadows });
+  assert.deepEqual(apply(other, opts), { file: otherClaude, action: "unchanged", shadows });
+  assert.equal(fs.readFileSync(copy, "utf8"), `${BLOCK}\n`);
+});
+
 test("a write or an import line through a link names the file it lands in, also where the link names a missing file", (t) => {
   const opts = { client: "claude-code" };
   // An AGENTS.md that links to a file outside the checkout gets the block there.
@@ -1066,11 +1081,7 @@ test("a CLAUDE.md with a line of the person's own, beside a second CLAUDE.md or 
   for (const files of kept) {
     const root = plant(files);
     const file = path.join(root, "CLAUDE.md");
-    assert.deepEqual(instructionStatus(root, "claude-code"), {
-      file,
-      state: "current",
-      client: "claude-code",
-    });
+    assert.deepEqual(instructionStatus(root, "claude-code"), { file, state: "current", client: "claude-code" });
     assert.deepEqual(apply(root, { client: "claude-code" }), { file, action: "unchanged" });
     assert.deepEqual(tree(root), files);
   }
@@ -1547,11 +1558,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       });
       if (own) continue;
       // Without the import, the session-start notice names the same cause.
-      const known = {
-        HOME: homeFolder,
-        USERPROFILE: homeFolder,
-        CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
-      };
+      const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
       const notice = withEnv(known, () => setupNotice(root, { client: "claude-code", tmp: scratch() }));
       const unread =
         `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
@@ -1674,10 +1681,7 @@ test("loom-setup in agent mode reads the hooks' lookup with the agent token save
   const home = scratch();
   const hooks = "http://hooks.example";
   saveInstall(
-    {
-      CLAUDE_PLUGIN_ROOT: "/plugin",
-      CLAUDE_PLUGIN_OPTION_SERVER_URL: `${hooks}/mcp?toolset=coding`,
-    },
+    { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${hooks}/mcp?toolset=coding` },
     { tmp: home },
   );
   const agent = { LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
@@ -1693,10 +1697,7 @@ test("loom-setup in agent mode reads the hooks' lookup with the agent token save
     token: "agent-token",
   });
   fs.writeFileSync(tokenFile, saved);
-  writeCache(root, { ts: Date.now(), indexed: false }, home, {
-    serverUrl: hooks,
-    token: "agent-token",
-  });
+  writeCache(root, { ts: Date.now(), indexed: false }, home, { serverUrl: hooks, token: "agent-token" });
   // The shell's own base names another server, where no exchange may go.
   const run = setup(root, [], { ...agent, LOOM_BASE_URL: "http://127.0.0.1:9" }, home);
   assert.equal(run.stdout, "loom: no Loom code index holds this checkout: this checkout gets no block\n", run.stderr);
@@ -1875,13 +1876,7 @@ test("the lookup keeps the repository-documents notice code.repos serves, and no
   const tmp = scratch();
   const root = path.join(tmp, "checkout");
   fs.mkdirSync(root);
-  const row = {
-    org: "acme",
-    namespace: "widgets",
-    repo: "acme/widgets",
-    branch: "main",
-    primary_namespace: "widgets",
-  };
+  const row = { org: "acme", namespace: "widgets", repo: "acme/widgets", branch: "main", primary_namespace: "widgets" };
   const lookup = (documents) =>
     resolveIndexedRepo(root, {
       env: { LOOM_CODE_REPO: "acme/widgets" },
@@ -1988,13 +1983,7 @@ test("loom-setup under the Codex plugin prints the block for AGENTS.md, and writ
 
 test("the status check warns about a checkout without the current block and passes with it", async () => {
   const fetchImpl = async () => ({ status: 503, json: async () => ({}) });
-  const base = {
-    serverUrl: "http://127.0.0.1:9",
-    token: "",
-    scope: {},
-    fetchImpl,
-    tempDirectory: scratch(),
-  };
+  const base = { serverUrl: "http://127.0.0.1:9", token: "", scope: {}, fetchImpl, tempDirectory: scratch() };
   const line = async (instructions) =>
     (await clientStatus({ ...base, instructions })).checks.find((c) => c.name === "instructions");
   assert.equal(await line(undefined), undefined, "outside a checkout: no line");
@@ -2033,12 +2022,7 @@ test("the status check warns about a checkout without the current block and pass
     (await line({ file: "/r/AGENTS.md", state: "current", client: "codex" })).detail,
     "/r/AGENTS.md holds the Loom instruction block",
   );
-  const unread = {
-    file: "/r/AGENTS.md",
-    state: "unread",
-    client: "claude-code",
-    because: "/CLAUDE.md",
-  };
+  const unread = { file: "/r/AGENTS.md", state: "unread", client: "claude-code", because: "/CLAUDE.md" };
   assert.deepEqual(await line(unread), {
     name: "instructions",
     grade: "WARN",
@@ -2068,11 +2052,7 @@ test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link insi
   fs.writeFileSync(local, "Mine.\n");
   assert.equal(instructionStatus(root, "claude-code").state, "unread");
   fs.writeFileSync(local, "Mine.\n@config/AGENTS.md\n");
-  assert.deepEqual(instructionStatus(root, "claude-code"), {
-    file: agents,
-    state: "current",
-    client: "claude-code",
-  });
+  assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "current", client: "claude-code" });
   assert.deepEqual(apply(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
   // Another letter case reads the file only where the file system ignores letter case, through the link too.

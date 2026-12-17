@@ -27,7 +27,7 @@
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely
 // acts on alone.
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -349,14 +349,16 @@ function blockOnlyClaude(root, client, view = DISK) {
 
 /** The AGENTS.md with the repository's own text that a block-only `claude`
  *  (`blockOnlyClaude`) keeps unread, where setup does not clear that
- *  CLAUDE.md; "" where it does. Setup writes no symbolic link: a CLAUDE.md
- *  reached through one (the file or its `.claude` folder), or one an
- *  AGENTS.md links to, is the person's layout, and emptying it would empty a
- *  file the layout shares, an AGENTS.md or one outside the repository. */
+ *  CLAUDE.md; "" where it does. Setup writes no link: a CLAUDE.md reached
+ *  through a symbolic one (the file or its `.claude` folder), one an
+ *  AGENTS.md links to, or one with a hard link is the person's layout, and
+ *  emptying it, which truncates the file in place, would empty a file the
+ *  layout shares, an AGENTS.md or one outside the repository. */
 function sharedByLink(root, claude, view = DISK) {
   const real = linksResolved(claude);
   const agents = agentsFiles(root, view);
-  if (!throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
+  const hardLinked = (tried(() => statSync(claude).nlink) ?? 1) > 1;
+  if (!hardLinked && !throughLink(root, claude) && !agents.some((f) => linksResolved(f) === real)) return "";
   return agents.find((f) => ownText(f, view));
 }
 
@@ -472,11 +474,7 @@ export function instructionStatus(root, client, pointers = false, shared = false
   const state = blockState(DISK.read(file));
   if (pointers) {
     if (state === "missing") return { file, state: "none", client };
-    return {
-      file,
-      state: shared && state === "current" && !alone ? "current" : "unneeded",
-      client,
-    };
+    return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
   }
   const shadows = alone && sharedByLink(root, alone);
   if (shadows) return { file, state: "linked", client, shadows };
@@ -500,7 +498,7 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  Where a CLAUDE.md held only the block beside the repository's AGENTS.md,
  *  the block goes in that AGENTS.md and comes out of that CLAUDE.md
  *  (`cleared`), so Claude Code reads the repository's instructions again;
- *  where a symbolic link shares that CLAUDE.md, the step does not clear it
+ *  where a link shares that CLAUDE.md, the step does not clear it
  *  and `shadows` names the AGENTS.md it keeps unread (`sharedByLink`).
  *  Where a file of the person's own keeps the AGENTS.md that holds the block
  *  unread (`missingImport`), the root's CLAUDE.md ends with the line that
@@ -614,7 +612,7 @@ export function unreadCause({ because, spelled }) {
 
 /** What to do about a block-only CLAUDE.md that setup does not clear (`sharedByLink`). */
 export const SHARED_BY_LINK =
-  "setup does not clear a CLAUDE.md a symbolic link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
+  "setup does not clear a CLAUDE.md a link shares, so move the block into that AGENTS.md and leave the CLAUDE.md without text yourself";
 
 /** What a check says about a repository whose block is not as setup leaves
  *  it (`instructionStatus`), with the command the person types: the skill
