@@ -692,6 +692,15 @@ async def test_an_export_right_after_a_move_keeps_the_usage_counts(
         } == expected
 
 
+async def _active_parts(stores: Any) -> list[dict[str, Any]]:
+    """The active parts of the fingerprinted tables, which a pass's part sets hash."""
+    return await stores.query_all(
+        "SELECT table, name FROM system.parts WHERE database = {db:String} "
+        "AND table IN {t:Array(String)} AND active ORDER BY table, name",
+        params={"db": settings.ch_database, "t": list(mover.FINGERPRINTED)},
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
     stores: Any, monkeypatch: pytest.MonkeyPatch
@@ -717,28 +726,24 @@ async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
         # one whose rows another test's deletion took out, has no mover row to record its
         # part set on, so each pass reads it again.
         await _write_knowledge(org, (NAMESPACES[0],))
-        # Another test's mutation can leave an active part holding no row, which ClickHouse
-        # drops in the background, merges stopped or not: that changes its partition's part
-        # set between two passes. Each such part goes first.
-        for part in await stores.query_all(
-            "SELECT table, name FROM system.parts WHERE database = {db:String} "
-            "AND table IN {t:Array(String)} AND active AND rows = 0",
-            params={"db": settings.ch_database, "t": list(mover.FINGERPRINTED)},
-        ):
-            await stores.execute(
-                f"ALTER TABLE {settings.ch_database}.{part['table']} DROP PART {{p:String}}",
-                params={"p": part["name"]},
-            )
-        # A pass that deferred a scope or the org (a replica that lost its Keeper session,
-        # a mutation started after its wait) records no part set for that partition, which
-        # the next pass then reads again by design.
-        for _ in range(3):
-            if (await _pass(stores)).deferred == 0:
-                break
-        else:
-            pytest.fail("every settling pass deferred a scope or the org's refusals")
         monkeypatch.setattr(mover, "_partition_fingerprints", counted)
-        report = await _pass(stores)
+        # A pass that deferred a scope or the org (a replica that lost its Keeper session,
+        # a mutation started after its wait) records no part set for that partition, and
+        # ClickHouse drops a part holding no row in the background, merges stopped or not
+        # (another test's mutation leaves such parts): either way the next pass reads the
+        # partition again by design. The pass counted is the first after a pass that
+        # deferred nothing and met no part set change, while it meets none either.
+        settled = None
+        for _ in range(5):
+            before = await _active_parts(stores)
+            read.clear()
+            report = await _pass(stores)
+            after = await _active_parts(stores)
+            if settled == before == after:
+                break
+            settled = after if report.deferred == 0 and before == after else None
+        else:
+            pytest.fail("no two passes in a row met unchanged part sets")
         assert read == [], report
         # A write changes its partition's part set: that partition is read again.
         await handle_memory_set(_set(org, NAMESPACES[0], "later", "a later fact"))
